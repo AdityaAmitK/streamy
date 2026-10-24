@@ -13,6 +13,10 @@ struct StreamyApp: App {
         .commands {
             StreamyCommands(store: store, favorites: favorites)
         }
+
+        Settings {
+            SettingsView()
+        }
     }
 }
 
@@ -64,6 +68,9 @@ struct StreamyCommands: Commands {
                 store.showWatchlist()
             }
             .keyboardShortcut("w", modifiers: [.command, .shift])
+
+            Button("Home") { store.showHome() }
+                .keyboardShortcut("0", modifiers: .command)
         }
     }
 }

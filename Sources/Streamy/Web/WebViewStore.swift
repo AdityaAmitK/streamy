@@ -9,6 +9,7 @@ import WebKit
 final class WebViewStore {
     private(set) var selectedService: StreamingService = .netflix
     private(set) var showsWatchlist = false
+    private(set) var showsHome = false
 
     @ObservationIgnored private var controllers: [StreamingService: ServiceWebController] = [:]
 
@@ -41,14 +42,22 @@ final class WebViewStore {
     func select(_ service: StreamingService) {
         selectedService = service
         showsWatchlist = false
+        showsHome = false
     }
 
     func showWatchlist() {
         showsWatchlist = true
+        showsHome = false
+    }
+
+    func showHome() {
+        showsWatchlist = false
+        showsHome = true
     }
 
     func show(_ section: AppSection) {
         switch section {
+        case .home: showHome()
         case .service(let service): select(service)
         case .watchlist: showWatchlist()
         }
