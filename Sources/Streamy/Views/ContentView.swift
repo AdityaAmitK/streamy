@@ -30,8 +30,7 @@ struct ContentView: View {
                 .navigationSplitViewStyle(.balanced)
             }
         }
-        .toolbar { toolbarContent }
-        .toolbar(focusMode ? .hidden : .visible, for: .windowToolbar)
+        .toolbar(.hidden, for: .windowToolbar)
         .background(.windowBackground)
         .onAppear {
             store.restoreSelection(from: defaultStartService)
@@ -45,7 +44,7 @@ struct ContentView: View {
         }
         .background {
             Button("") { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
-                .keyboardShortcut("s", modifiers: [.command, .control])
+                .keyboardShortcut("s", modifiers: .command)
                 .hidden()
             Button("") { focusMode.toggle() }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
@@ -112,25 +111,6 @@ struct ContentView: View {
     }
 
     private var showingHome: Bool { store.showsHome }
-
-    @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
-            Button { store.goBack() } label: { Image(systemName: "chevron.backward") }.help("Back").accessibilityLabel("Back").disabled(store.showsWatchlist || showingHome || !store.selectedController.canGoBack)
-            Button { store.goForward() } label: { Image(systemName: "chevron.forward") }.help("Forward").accessibilityLabel("Forward").disabled(store.showsWatchlist || showingHome || !store.selectedController.canGoForward)
-            Button { store.reload() } label: { Image(systemName: "arrow.clockwise") }.help("Reload").accessibilityLabel("Reload").disabled(store.showsWatchlist || showingHome)
-        }
-        ToolbarItemGroup(placement: .primaryAction) {
-            if !store.showsWatchlist && !showingHome {
-                let saved = favorites.contains(url: store.selectedController.currentURL)
-                Button { if saved { if let item = favorites.items.first(where: { $0.url == store.selectedController.currentURL }) { favorites.remove(id: item.id) } } else { store.addCurrentPageToWatchlist(favorites) } } label: { Image(systemName: saved ? "star.fill" : "star") }
-                    .help(saved ? "Remove from Watchlist" : "Add to Watchlist").accessibilityLabel(saved ? "Remove from Watchlist" : "Add to Watchlist")
-                ShareLink(item: store.selectedController.currentURL) { Image(systemName: "square.and.arrow.up") }.help("Share").accessibilityLabel("Share")
-                Button { store.openCurrentInSafari() } label: { Image(systemName: "safari") }.help("Open in Safari").accessibilityLabel("Open in Safari")
-            }
-            Button { focusMode.toggle() } label: { Image(systemName: focusMode ? "arrow.down.right.and.arrow.up.left" : "viewfinder") }
-                .help(focusMode ? "Exit Focus Mode" : "Focus Mode").accessibilityLabel(focusMode ? "Exit Focus Mode" : "Focus Mode")
-        }
-    }
 
     private var sidebarSelection: Binding<AppSection?> {
         Binding(get: { store.showsWatchlist ? .watchlist : (store.showsHome ? .home : .service(store.selectedService)) }, set: { section in

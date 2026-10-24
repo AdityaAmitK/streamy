@@ -9,6 +9,7 @@ struct StreamyApp: App {
         WindowGroup("Streamy") {
             ContentView(store: store, favorites: favorites)
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 800)
         .commands {
             StreamyCommands(store: store, favorites: favorites)
