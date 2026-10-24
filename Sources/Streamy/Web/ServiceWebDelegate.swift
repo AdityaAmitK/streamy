@@ -1,0 +1,95 @@
+import AppKit
+import WebKit
+
+/// Navigation and UI delegate for one service's web view.
+/// Routing decisions other than "stay" are passed to `route`, which the store handles.
+@MainActor
+final class ServiceWebDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
+    private let service: StreamingService
+    private let route: @MainActor (RouteDecision, URL) -> Void
+
+    init(service: StreamingService, route: @escaping @MainActor (RouteDecision, URL) -> Void) {
+        self.service = service
+        self.route = route
+        super.init()
+    }
+
+    // MARK: WKNavigationDelegate
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        // Only user-clicked top-level links are routed. Subframes, form posts, scripted and
+        // redirect navigations stay put so sign-in flows and embedded players keep working.
+        guard navigationAction.navigationType == .linkActivated,
+              navigationAction.targetFrame?.isMainFrame ?? true,
+              let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+
+        let decision = NavigationPolicy.decide(for: url, current: service)
+        if decision == .stay {
+            decisionHandler(.allow)
+        } else {
+            decisionHandler(.cancel)
+            route(decision, url)
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        webView.reload()
+    }
+
+    // MARK: WKUIDelegate
+
+    /// Handles window.open and target=_blank. Opens same-service links in this view and
+    /// never creates a second window.
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        guard let url = navigationAction.request.url,
+              url.absoluteString != "about:blank" else {
+            return nil
+        }
+
+        let decision = NavigationPolicy.decide(for: url, current: service)
+        if decision == .stay {
+            webView.load(navigationAction.request)
+        } else {
+            route(decision, url)
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor () -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+        completionHandler()
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor (Bool) -> Void
+    ) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        completionHandler(alert.runModal() == .alertFirstButtonReturn)
+    }
+}
