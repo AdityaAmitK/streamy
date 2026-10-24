@@ -74,7 +74,7 @@ enum VideoPreferences {
     }
 
     static var autoFitWindow: Bool {
-        get { UserDefaults.standard.bool(forKey: autoFitKey) }
+        get { UserDefaults.standard.object(forKey: autoFitKey) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: autoFitKey) }
     }
 }

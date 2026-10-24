@@ -5,6 +5,11 @@ struct StreamyApp: App {
     @State private var store = WebViewStore()
     @State private var favorites = FavoritesStore()
 
+    init() {
+        // ⌃⌘F is "Fit Window to Video"; move the system full-screen item to ⌥⌃⌘F (Globe+F still works).
+        UserDefaults.standard.set(["Enter Full Screen": "@~^f", "Exit Full Screen": "@~^f"], forKey: "NSUserKeyEquivalents")
+    }
+
     var body: some Scene {
         WindowGroup("Streamy") {
             ContentView(store: store, favorites: favorites)
@@ -91,7 +96,7 @@ struct StreamyCommands: Commands {
             .disabled(store.activeVideo?.hasVideo != true)
 
             Button("Fit Window to Video") { store.fitWindowToVideo() }
-                .keyboardShortcut("f", modifiers: [.command, .option])
+                .keyboardShortcut("f", modifiers: [.command, .control])
                 .disabled(store.activeVideo?.aspectRatio == nil || store.activeVideo?.inFullscreen == true)
 
             Divider()
