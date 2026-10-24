@@ -71,3 +71,14 @@ enum StreamingService: String, CaseIterable, Identifiable, Hashable, Codable, Se
         }
     }
 }
+
+extension StreamingService {
+    /// Services in the user's saved order (comma-separated raw values); unknown or missing ones are appended.
+    static func ordered(_ savedOrder: String) -> [StreamingService] {
+        var result: [StreamingService] = []
+        for raw in savedOrder.split(separator: ",") {
+            if let service = StreamingService(rawValue: String(raw)), !result.contains(service) { result.append(service) }
+        }
+        return result + allCases.filter { !result.contains($0) }
+    }
+}

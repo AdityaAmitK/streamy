@@ -24,10 +24,16 @@ struct StreamyApp: App {
 struct StreamyCommands: Commands {
     let store: WebViewStore
     let favorites: FavoritesStore
+    @AppStorage("serviceOrder") private var serviceOrder = ""
 
     var body: some Commands {
+        CommandGroup(replacing: .saveItem) {
+            Button("Close") { store.closeCurrent() }
+                .keyboardShortcut("w", modifiers: .command)
+        }
+
         CommandGroup(after: .sidebar) {
-            ForEach(Array(StreamingService.allCases.enumerated()), id: \.element) { index, service in
+            ForEach(Array(StreamingService.ordered(serviceOrder).prefix(9).enumerated()), id: \.element) { index, service in
                 Button(service.displayName) {
                     store.select(service)
                 }

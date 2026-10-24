@@ -7,14 +7,15 @@ struct ContentView: View {
     let favorites: FavoritesStore
 
     @AppStorage("lastSelectedService") private var lastSelectedService = StreamingService.netflix.rawValue
-    @AppStorage("defaultStartService") private var defaultStartService = StreamingService.netflix.rawValue
+    @AppStorage("defaultStartService") private var defaultStartService = "home"
+    @AppStorage("serviceOrder") private var serviceOrder = ""
     @AppStorage("visibleServices") private var visibleServices = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
     @State private var focusMode = false
     @State private var columnVisibility = NavigationSplitViewVisibility.all
 
     private var servicesInSidebar: [StreamingService] {
         let values = Set(visibleServices.split(separator: ",").map(String.init))
-        return StreamingService.allCases.filter { values.contains($0.rawValue) }
+        return StreamingService.ordered(serviceOrder).filter { values.contains($0.rawValue) }
     }
 
     var body: some View {
@@ -33,8 +34,8 @@ struct ContentView: View {
         .toolbar(.hidden, for: .windowToolbar)
         .background(.windowBackground)
         .onAppear {
-            store.restoreSelection(from: defaultStartService)
-            if !servicesInSidebar.contains(store.selectedService), let first = servicesInSidebar.first {
+            if defaultStartService == "home" { store.showHome() } else { store.restoreSelection(from: defaultStartService) }
+            if !store.showsHome, !servicesInSidebar.contains(store.selectedService), let first = servicesInSidebar.first {
                 store.select(first)
             }
         }
@@ -64,11 +65,17 @@ struct ContentView: View {
                         if controller.isLoading {
                             ProgressView().controlSize(.small).scaleEffect(0.7).accessibilityLabel("Loading \(service.displayName)")
                         }
-                        if let index = StreamingService.allCases.firstIndex(of: service) {
+                        if let index = StreamingService.ordered(serviceOrder).firstIndex(of: service), index < 9 {
                             Text("⌘\(index + 1)").font(.caption2.monospaced()).foregroundStyle(.tertiary)
                         }
                     }
                     .tag(AppSection.service(service))
+                }
+                .onMove { source, destination in
+                    var visible = servicesInSidebar
+                    visible.move(fromOffsets: source, toOffset: destination)
+                    let hidden = StreamingService.ordered(serviceOrder).filter { !visible.contains($0) }
+                    serviceOrder = (visible + hidden).map(\.rawValue).joined(separator: ",")
                 }
             }
             Section("Library") {
@@ -99,14 +106,7 @@ struct ContentView: View {
             WebViewContainer(webView: store.webView(for: store.selectedService))
                 .id(store.selectedService)
                 .ignoresSafeArea(edges: .top)
-                .overlay(alignment: .top) { LoadingBar(controller: controller) }
                 .navigationTitle(controller.title)
-                .toolbar { ToolbarItem(placement: .principal) {
-                    VStack(spacing: 1) {
-                        Text(controller.service.displayName).font(.caption).foregroundStyle(.secondary)
-                        Text(controller.title).font(.headline).lineLimit(1)
-                    }.accessibilityElement(children: .combine)
-                } }
         }
     }
 
@@ -179,15 +179,5 @@ private struct HomeDashboard: View {
                 }
             }.padding(.horizontal, 30).padding(.bottom, 30)
         }.background(.windowBackground).navigationTitle("Home")
-    }
-}
-
-private struct LoadingBar: View {
-    let controller: ServiceWebController
-    var body: some View {
-        if controller.isLoading {
-            ProgressView(value: controller.estimatedProgress).progressViewStyle(.linear).tint(controller.service.accentColor)
-                .frame(height: 2).background(.clear).accessibilityLabel("Loading \(controller.service.displayName)")
-        }
     }
 }

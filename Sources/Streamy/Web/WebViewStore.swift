@@ -77,6 +77,16 @@ final class WebViewStore {
 
     // MARK: Navigation commands for the selected service
 
+    /// ⌘W: pause the current service and return to Home; on Home or Watchlist, close the window.
+    func closeCurrent() {
+        if showsHome || showsWatchlist {
+            NSApp.keyWindow?.performClose(nil)
+        } else {
+            selectedController.pauseMedia()
+            showHome()
+        }
+    }
+
     func goBack() {
         guard !showsWatchlist else { return }
         selectedController.goBack()

@@ -2,7 +2,7 @@ import SwiftUI
 import WebKit
 
 struct SettingsView: View {
-    @AppStorage("defaultStartService") private var defaultStartService = StreamingService.netflix.rawValue
+    @AppStorage("defaultStartService") private var defaultStartService = "home"
     @AppStorage("visibleServices") private var visibleServices = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
     @State private var pendingClear: StreamingService?
     @State private var clearMessage: String?
@@ -12,7 +12,8 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("On launch") {
-                Picker("Default service", selection: $defaultStartService) {
+                Picker("Open on launch", selection: $defaultStartService) {
+                    Text("Home").tag("home")
                     ForEach(StreamingService.allCases) { service in Text(service.displayName).tag(service.rawValue) }
                 }
             }

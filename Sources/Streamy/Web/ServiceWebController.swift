@@ -55,6 +55,10 @@ final class ServiceWebController {
         storedWebView?.goForward()
     }
 
+    func pauseMedia() {
+        storedWebView?.pauseAllMediaPlayback()
+    }
+
     func reload() {
         storedWebView?.reload()
     }
