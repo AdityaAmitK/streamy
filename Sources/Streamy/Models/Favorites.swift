@@ -1,6 +1,63 @@
 import Foundation
 import Observation
 
+struct RecentPage: Identifiable, Codable, Hashable, Sendable {
+    var id: String { url.absoluteString }
+    var service: StreamingService
+    var title: String
+    var url: URL
+    var date: Date
+}
+
+@MainActor
+@Observable
+final class RecentsStore {
+    private(set) var items: [RecentPage] = []
+    @ObservationIgnored private let fileURL: URL
+
+    init(fileURL: URL? = nil) {
+        self.fileURL = fileURL ?? FavoritesStore.defaultFileURL().deletingLastPathComponent().appendingPathComponent("recents.json")
+        if let data = try? Data(contentsOf: self.fileURL), let decoded = try? JSONDecoder().decode([RecentPage].self, from: data) {
+            items = decoded
+        }
+    }
+
+    func record(service: StreamingService, title: String, url: URL) {
+        guard let host = url.host, service.owns(host: host), !isRoot(url, for: service) else { return }
+        let clean = Self.cleanTitle(title, service: service)
+        guard !clean.isEmpty, clean != service.displayName else { return }
+        items.removeAll { $0.url.absoluteString == url.absoluteString }
+        items.insert(RecentPage(service: service, title: clean, url: url, date: Date()), at: 0)
+        items = Array(items.prefix(12))
+        save()
+    }
+
+    func remove(_ page: RecentPage) { items.removeAll { $0.id == page.id }; save() }
+
+    private func isRoot(_ url: URL, for service: StreamingService) -> Bool {
+        guard let root = URLComponents(url: service.homeURL, resolvingAgainstBaseURL: false),
+              let current = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        return root.host == current.host && root.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == current.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    private static func cleanTitle(_ title: String, service: StreamingService) -> String {
+        var result = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suffixes = [" - YouTube", " | Netflix", " - Netflix", " | Prime Video", " - Prime Video", " | SonyLIV", " - SonyLIV", " | ZEE5", " - ZEE5", " | JioHotstar", " - JioHotstar"]
+        for suffix in suffixes where result.localizedCaseInsensitiveHasSuffix(suffix) { result.removeLast(suffix.count); break }
+        if result.localizedCaseInsensitiveHasSuffix(" - \(service.displayName)") { result.removeLast(service.displayName.count + 3) }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func save() {
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(items) { try? data.write(to: fileURL, options: .atomic) }
+    }
+}
+
+private extension String {
+    func localizedCaseInsensitiveHasSuffix(_ suffix: String) -> Bool { range(of: suffix, options: [.caseInsensitive, .anchored, .backwards]) != nil }
+}
+
 /// A saved page in the watchlist. Stores only the page title and URL, never media.
 struct FavoriteItem: Identifiable, Codable, Hashable, Sendable {
     let id: UUID

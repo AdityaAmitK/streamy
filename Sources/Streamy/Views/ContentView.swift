@@ -40,6 +40,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: store.selectedService) { _, newValue in lastSelectedService = newValue.rawValue }
+        .onReceive(NotificationCenter.default.publisher(for: .streamyShowWatchlist)) { _ in store.showWatchlist() }
         .onChange(of: visibleServices) { _, _ in
             if !servicesInSidebar.contains(store.selectedService), let first = servicesInSidebar.first { store.select(first) }
         }
@@ -93,6 +94,7 @@ struct ContentView: View {
             }
         }
         .listStyle(.sidebar)
+        .padding(.top, 38)
         .navigationSplitViewColumnWidth(min: 185, ideal: 220, max: 280)
     }
 
@@ -100,7 +102,7 @@ struct ContentView: View {
         if store.showsWatchlist {
             WatchlistView(favorites: favorites) { item in store.open(item.url, in: item.service) }
         } else if store.showsHome {
-            HomeDashboard(favorites: favorites, onOpenService: store.select, onOpenItem: { store.open($0.url, in: $0.service) })
+            HomeDashboard(favorites: favorites, recents: store.recents, onOpenService: store.select, onOpenItem: { store.open($0.url, in: $0.service) })
         } else {
             let controller = store.selectedController
             WebViewContainer(webView: store.webView(for: store.selectedService))
@@ -124,60 +126,116 @@ struct ServiceBadge: View {
     let service: StreamingService
     var size: CGFloat = 34
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                .fill(LinearGradient(colors: [service.accentColor.opacity(0.88), service.accentColor.opacity(0.48)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            Image(systemName: service.symbolName).font(.system(size: size * 0.48, weight: .semibold)).foregroundStyle(.white)
+        Group {
+            if let icon = service.iconImage {
+                Image(nsImage: icon).resizable().aspectRatio(contentMode: .fill)
+                    .frame(width: service == .jiohotstar && size > 48 ? size * 0.45 : size,
+                           height: service == .jiohotstar && size > 48 ? size * 0.45 : size)
+                    .frame(width: size, height: size)
+                    .background(service.accentColor, in: RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 0.7))
+                    .shadow(color: .black.opacity(size >= 64 ? 0.16 : 0.09), radius: size >= 64 ? 7 : 2, y: size >= 64 ? 3 : 1)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: size * 0.22, style: .continuous).fill(service.accentColor)
+                    Image(systemName: service.symbolName).font(.system(size: size * 0.48, weight: .semibold)).foregroundStyle(.white)
+                }.overlay(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous).strokeBorder(.white.opacity(0.2), lineWidth: 0.7))
+            }
         }.frame(width: size, height: size).accessibilityHidden(true)
     }
 }
 
 private struct HomeDashboard: View {
     let favorites: FavoritesStore
+    let recents: RecentsStore
     let onOpenService: (StreamingService) -> Void
     let onOpenItem: (FavoriteItem) -> Void
-    private let columns = [GridItem(.adaptive(minimum: 210), spacing: 16)]
+    @AppStorage("serviceOrder") private var serviceOrder = ""
+    @AppStorage("visibleServices") private var visibleServices = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hoveredService: StreamingService?
+    private var services: [StreamingService] {
+        let visible = Set(visibleServices.split(separator: ",").map(String.init))
+        return StreamingService.ordered(serviceOrder).filter { visible.contains($0.rawValue) }
+    }
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 30) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Your screen, your way.").font(.largeTitle.bold())
-                    Text("Pick up where you left off across your streaming services.").font(.title3).foregroundStyle(.secondary)
-                }.padding(.top, 28)
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Services").font(.title2.bold())
-                    LazyVGrid(columns: columns, spacing: 16) {
-                        ForEach(StreamingService.allCases) { service in
-                            Button { onOpenService(service) } label: {
-                                VStack(alignment: .leading, spacing: 20) {
-                                    ServiceBadge(service: service, size: 44)
-                                    HStack { VStack(alignment: .leading, spacing: 3) { Text(service.displayName).font(.title3.bold()); Text("Open service").font(.subheadline).foregroundStyle(.white.opacity(0.75)) }; Spacer(); Image(systemName: "arrow.up.right").font(.headline) }
-                                }.foregroundStyle(.white).padding(20).frame(maxWidth: .infinity, minHeight: 140, alignment: .leading)
-                                    .background(LinearGradient(colors: [service.accentColor, service.accentColor.opacity(0.55), Color.black.opacity(0.65)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                }
-                if !favorites.items.isEmpty {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text("Recently saved").font(.title2.bold())
+            VStack(alignment: .leading, spacing: 36) {
+                if !services.isEmpty {
+                    VStack(alignment: .leading, spacing: 22) {
+                        Text("Services").font(.largeTitle.weight(.semibold))
                         ScrollView(.horizontal) {
-                            HStack(spacing: 14) {
-                                ForEach(favorites.items.prefix(8)) { item in
-                                    Button { onOpenItem(item) } label: {
-                                        VStack(alignment: .leading, spacing: 12) {
-                                            ServiceBadge(service: item.service, size: 38)
-                                            Text(item.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
-                                            Text(item.service.displayName).font(.caption).foregroundStyle(.secondary)
-                                        }.padding(16).frame(width: 190, height: 150, alignment: .leading)
-                                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                                    }.buttonStyle(.plain)
+                            HStack(alignment: .top, spacing: 25) {
+                                ForEach(services) { service in
+                                    Button { onOpenService(service) } label: {
+                                        VStack(spacing: 11) {
+                                            ServiceBadge(service: service, size: 104)
+                                                .scaleEffect(hoveredService == service && !reduceMotion ? 1.045 : 1)
+                                                .shadow(color: .black.opacity(hoveredService == service ? 0.14 : 0), radius: 12, y: 6)
+                                            Text(service.displayName).font(.body).foregroundStyle(.primary).lineLimit(1)
+                                        }.frame(width: 120)
+                                    }.buttonStyle(.plain).onHover { inside in withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { hoveredService = inside ? service : nil } }
                                 }
-                            }
+                            }.padding(.vertical, 8)
                         }.scrollIndicators(.hidden)
                     }
                 }
-            }.padding(.horizontal, 30).padding(.bottom, 30)
+                if !recents.items.isEmpty {
+                    HomeCardSection(title: "Continue Watching") {
+                        ForEach(recents.items.prefix(8)) { page in
+                            Button { onOpenItem(FavoriteItem(id: UUID(), title: page.title, service: page.service, url: page.url, dateAdded: page.date)) } label: {
+                                homeCard(title: page.title, service: page.service, date: page.date)
+                            }.buttonStyle(.plain).contextMenu {
+                                Button("Open", systemImage: "arrow.up.right") { onOpenService(page.service); onOpenItem(FavoriteItem(id: UUID(), title: page.title, service: page.service, url: page.url, dateAdded: page.date)) }
+                                Button("Remove", systemImage: "trash", role: .destructive) { recents.remove(page) }
+                            }
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        Text("Watchlist").font(.largeTitle.weight(.semibold))
+                        Spacer()
+                        Button("See All") { NotificationCenter.default.post(name: .streamyShowWatchlist, object: nil) }.buttonStyle(.plain).foregroundStyle(.secondary)
+                    }
+                    if favorites.items.isEmpty {
+                        Text("Pages you save will appear here.").font(.body).foregroundStyle(.secondary)
+                    } else {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 14) {
+                                ForEach(favorites.items.prefix(8)) { item in
+                                    Button { onOpenItem(item) } label: { homeCard(title: item.title, service: item.service, date: item.dateAdded) }.buttonStyle(.plain)
+                                }
+                            }.padding(.vertical, 3)
+                        }.scrollIndicators(.hidden)
+                    }
+                }
+            }.padding(.horizontal, 34).padding(.top, 20).padding(.bottom, 32)
         }.background(.windowBackground).navigationTitle("Home")
     }
+
+    private func homeCard(title: String, service: StreamingService, date: Date) -> some View {
+        VStack(alignment: .leading, spacing: 15) {
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.quaternary.opacity(0.55))
+                ServiceBadge(service: service, size: 28).padding(11)
+            }.frame(height: 96)
+            Text(title).font(.headline).lineLimit(2).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            Text(date, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
+        }.padding(12).frame(width: 208, alignment: .leading).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
 }
+
+private struct HomeCardSection<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(title).font(.largeTitle.weight(.semibold))
+            ScrollView(.horizontal) { HStack(alignment: .top, spacing: 14) { content }.padding(.vertical, 3) }.scrollIndicators(.hidden)
+        }
+    }
+}
+
+extension Notification.Name { static let streamyShowWatchlist = Notification.Name("streamyShowWatchlist") }

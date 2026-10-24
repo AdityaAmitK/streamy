@@ -10,14 +10,19 @@ final class WebViewStore {
     private(set) var selectedService: StreamingService = .netflix
     private(set) var showsWatchlist = false
     private(set) var showsHome = false
+    let recents = RecentsStore()
 
     @ObservationIgnored private var controllers: [StreamingService: ServiceWebController] = [:]
 
     init() {
         for service in StreamingService.allCases {
-            controllers[service] = ServiceWebController(service: service) { [weak self] decision, url in
+            controllers[service] = ServiceWebController(service: service, route: { [weak self] decision, url in
                 self?.handleRoute(decision, url: url)
-            }
+            }, onPageChange: { [weak self] service, title, url in
+                self?.recents.record(service: service, title: title, url: url)
+            }, onVideoStart: { [weak self] service, _ in
+                self?.handleVideoStart(service)
+            })
         }
     }
 
@@ -118,6 +123,35 @@ final class WebViewStore {
         guard !showsWatchlist else { return false }
         let controller = selectedController
         return favorites.add(title: controller.title, service: controller.service, url: controller.currentURL)
+    }
+
+    // MARK: Video
+
+    /// The selected service's video, or nil on Home and Watchlist.
+    var activeVideo: VideoState? {
+        showsHome || showsWatchlist ? nil : selectedController.video
+    }
+
+    func setFillsVideo(_ enabled: Bool) {
+        selectedController.setFillsVideo(enabled)
+    }
+
+    func setAmbientGlow(_ enabled: Bool) {
+        VideoPreferences.ambientGlow = enabled
+        for service in StreamingService.allCases {
+            controller(for: service).applyVideoSettings()
+        }
+    }
+
+    /// Resizes the window to the selected service's video. Does nothing when no video or in full screen.
+    func fitWindowToVideo() {
+        guard let video = activeVideo, !video.inFullscreen, let aspectRatio = video.aspectRatio else { return }
+        WindowFitter.fit(webView: selectedController.webView, aspectRatio: aspectRatio)
+    }
+
+    private func handleVideoStart(_ service: StreamingService) {
+        guard VideoPreferences.autoFitWindow, service == selectedService else { return }
+        fitWindowToVideo()
     }
 
     // MARK: Routing

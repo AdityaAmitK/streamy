@@ -25,6 +25,8 @@ struct StreamyCommands: Commands {
     let store: WebViewStore
     let favorites: FavoritesStore
     @AppStorage("serviceOrder") private var serviceOrder = ""
+    @AppStorage(VideoPreferences.autoFitKey) private var autoFitWindow = false
+    @AppStorage(VideoPreferences.ambientKey) private var ambientGlow = true
 
     var body: some Commands {
         CommandGroup(replacing: .saveItem) {
@@ -78,6 +80,28 @@ struct StreamyCommands: Commands {
 
             Button("Home") { store.showHome() }
                 .keyboardShortcut("0", modifiers: .command)
+        }
+
+        CommandMenu("Video") {
+            Toggle("Zoom to Fill", isOn: Binding(
+                get: { store.selectedController.fillsVideo },
+                set: { store.setFillsVideo($0) }
+            ))
+            .keyboardShortcut("z", modifiers: [.command, .control])
+            .disabled(store.activeVideo?.hasVideo != true)
+
+            Button("Fit Window to Video") { store.fitWindowToVideo() }
+                .keyboardShortcut("f", modifiers: [.command, .option])
+                .disabled(store.activeVideo?.aspectRatio == nil || store.activeVideo?.inFullscreen == true)
+
+            Divider()
+
+            Toggle("Auto-Fit Window to Video", isOn: $autoFitWindow)
+
+            Toggle("Ambient Glow", isOn: Binding(
+                get: { ambientGlow },
+                set: { store.setAmbientGlow($0) }
+            ))
         }
     }
 }

@@ -10,7 +10,7 @@ struct WatchlistView: View {
     var body: some View {
         Group {
             if favorites.items.isEmpty {
-                ContentUnavailableView("Your watchlist is empty", systemImage: "bookmark", description: Text("Press ⌘D on any page to save it here."))
+                Text("Pages you save will appear here.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 16) {
@@ -35,7 +35,7 @@ struct WatchlistView: View {
                 HStack {
                     Text(item.service.displayName).font(.subheadline).foregroundStyle(item.service.accentColor)
                     Spacer()
-                    Text(item.dateAdded, style: .relative).font(.caption).foregroundStyle(.secondary)
+                    Text(item.dateAdded, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
                 }
             }.padding(18).frame(minHeight: 138).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }

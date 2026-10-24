@@ -17,15 +17,65 @@ final class ServiceWebController {
     private(set) var estimatedProgress = 0.0
     private(set) var canGoBack = false
     private(set) var canGoForward = false
+    /// The primary video reported by the page script. `hasVideo` is false when none is detected.
+    private(set) var video = VideoState()
+    /// Zoom to Fill for this service, persisted per service.
+    private(set) var fillsVideo: Bool
 
     @ObservationIgnored private var storedWebView: WKWebView?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private let delegate: ServiceWebDelegate
+    @ObservationIgnored private let onPageChange: @MainActor (StreamingService, String, URL) -> Void
+    @ObservationIgnored private let onVideoStart: @MainActor (StreamingService, VideoState) -> Void
 
-    init(service: StreamingService, route: @escaping @MainActor (RouteDecision, URL) -> Void) {
+    init(
+        service: StreamingService,
+        route: @escaping @MainActor (RouteDecision, URL) -> Void,
+        onPageChange: @escaping @MainActor (StreamingService, String, URL) -> Void,
+        onVideoStart: @escaping @MainActor (StreamingService, VideoState) -> Void
+    ) {
         self.service = service
+        self.onPageChange = onPageChange
+        self.onVideoStart = onVideoStart
         self.title = service.displayName
+        self.fillsVideo = UserDefaults.standard.bool(forKey: VideoPreferences.fillKey(for: service))
         self.delegate = ServiceWebDelegate(service: service, route: route)
+    }
+
+    /// Turns Zoom to Fill on or off for this service and applies it to the page.
+    func setFillsVideo(_ enabled: Bool) {
+        fillsVideo = enabled
+        UserDefaults.standard.set(enabled, forKey: VideoPreferences.fillKey(for: service))
+        applyVideoSettings()
+    }
+
+    /// Pushes the current fill, ambient and accent settings to the page script. Safe to call before the page loads.
+    func applyVideoSettings() {
+        guard let storedWebView else { return }
+        let accent = VideoAccent.hex(for: service)
+        let config = "{\"fill\":\(fillsVideo),\"ambient\":\(VideoPreferences.ambientGlow),\"accent\":\"\(accent)\"}"
+        storedWebView.evaluateJavaScript(
+            "window.__streamyVideo&&window.__streamyVideo.configure(\(config))",
+            in: nil,
+            in: .defaultClient,
+            completionHandler: nil
+        )
+    }
+
+    /// Handles a message from the page script. Called on the main actor by `VideoMessageProxy`.
+    func receiveVideo(_ message: VideoMessage) {
+        switch message {
+        case .ready:
+            applyVideoSettings()
+        case .state(let state):
+            let previous = video
+            video = state
+            // Resuming after a pause keeps the same video, so only a new video or a new frame size counts.
+            let isNewVideo = !previous.hasVideo || previous.videoWidth != state.videoWidth || previous.videoHeight != state.videoHeight
+            if state.hasVideo, state.playing, isNewVideo {
+                onVideoStart(service, state)
+            }
+        }
     }
 
     /// The service's web view. Created with the home page on first access.
@@ -70,6 +120,8 @@ final class ServiceWebController {
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.preferences.isElementFullscreenEnabled = true
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        configuration.userContentController.addUserScript(VideoScript.userScript())
+        configuration.userContentController.add(VideoMessageProxy(target: self), contentWorld: .defaultClient, name: VideoScript.messageName)
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.customUserAgent = Self.userAgent
@@ -114,5 +166,6 @@ final class ServiceWebController {
         estimatedProgress = webView.estimatedProgress
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
+        if let url = webView.url { onPageChange(service, title, url) }
     }
 }
