@@ -156,6 +156,13 @@ struct LibraryHome: View {
             } else {
                 posterShelf("Films", catalog.discoveryFilms)
                 posterShelf("Series", catalog.discoverySeries)
+                if !catalog.discoveryGenres.isEmpty {
+                    SectionHeader("Browse by Genre")
+                        .padding(.top, 12)
+                    ForEach(catalog.discoveryGenres) { genre in
+                        posterShelf(genre.name, genre.titles, showsKind: true)
+                    }
+                }
             }
             if hasResults, let error = catalog.discoveryError {
                 retryNote("Couldn’t update: \(error)")
@@ -184,13 +191,13 @@ struct LibraryHome: View {
         return "\(names) \(scope.unmatched.count == 1 ? "isn’t" : "aren’t") in the catalog’s provider list for \(region)."
     }
 
-    @ViewBuilder private func posterShelf(_ title: String, _ titles: [CatalogTitle]) -> some View {
+    @ViewBuilder private func posterShelf(_ title: String, _ titles: [CatalogTitle], showsKind: Bool = false) -> some View {
         if !titles.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
                 Shelf {
                     ForEach(titles, id: \.key) { title in
-                        Button { selectedTitle = title } label: { CatalogPoster(title: title) }.buttonStyle(.plain)
+                        Button { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: showsKind) }.buttonStyle(.plain)
                     }
                 }
             }

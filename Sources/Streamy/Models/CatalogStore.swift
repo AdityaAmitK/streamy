@@ -13,6 +13,7 @@ struct CatalogTitle: Codable, Identifiable, Hashable, Sendable {
     let first_air_date: String?
     var original_language: String? = nil
     var popularity: Double? = nil
+    var genre_ids: [Int]? = nil
     var displayTitle: String { title ?? name ?? "Untitled" }
     var kind: String { media_type == "tv" ? "tv" : "movie" }
     var key: String { "\(kind):\(id)" }
@@ -22,12 +23,23 @@ struct CatalogTitle: Codable, Identifiable, Hashable, Sendable {
     /// Discover endpoints omit `media_type`; record it so detail and availability use the right path.
     func withKind(_ kind: DiscoveryKind) -> CatalogTitle {
         CatalogTitle(id: id, media_type: kind.rawValue, title: title, name: name, overview: overview,
-                     poster_path: poster_path, release_date: release_date, first_air_date: first_air_date, original_language: original_language, popularity: popularity)
+                     poster_path: poster_path, release_date: release_date, first_air_date: first_air_date, original_language: original_language, popularity: popularity, genre_ids: genre_ids)
     }
 }
 
 enum DiscoveryKind: String, CaseIterable, Sendable {
     case movie, tv
+}
+
+struct CatalogGenre: Decodable, Sendable {
+    let id: Int
+    let name: String
+}
+
+struct GenreShelf: Identifiable {
+    let name: String
+    let titles: [CatalogTitle]
+    var id: String { name }
 }
 
 /// A provider entry from the catalog's official per-region watch-provider list.
@@ -110,6 +122,27 @@ final class CatalogStore {
     let destinations = StreamingDestinationsStore()
     private(set) var discoveryFilms: [CatalogTitle] = []
     private(set) var discoverySeries: [CatalogTitle] = []
+    @ObservationIgnored private var genreNames: [String: [Int: String]] = [:]
+
+    /// Group the already filtered discovery pool; genre rows never spend destination API quota.
+    var discoveryGenres: [GenreShelf] {
+        var groups: [String: [CatalogTitle]] = [:]
+        for title in discoveryFilms + discoverySeries {
+            for id in Set(title.genre_ids ?? []) {
+                if let name = genreNames[title.kind]?[id] { groups[name, default: []].append(title) }
+            }
+        }
+        return groups.filter { $0.value.count >= 2 }.map { name, titles in
+            GenreShelf(name: name, titles: titles.sorted {
+                if $0.popularity == $1.popularity { return $0.key < $1.key }
+                return ($0.popularity ?? 0) > ($1.popularity ?? 0)
+            })
+        }.sorted {
+            if $0.titles.count == $1.titles.count { return $0.name < $1.name }
+            return $0.titles.count > $1.titles.count
+        }.prefix(8).map { $0 }
+    }
+
     private(set) var discoveryScope: DiscoveryScope?
     private(set) var discoveryError: String?
     private(set) var discoveryLoading = false
@@ -212,7 +245,7 @@ final class CatalogStore {
         guard configured else { clearDiscovery(); return }
         let key = "\(country)|\(sources.map(\.rawValue).joined(separator: ","))|\(filter?.rawValue ?? "")|\(languages.sorted().joined(separator: ","))"
         let hasResults = !discoveryFilms.isEmpty || !discoverySeries.isEmpty
-        if !force, key == discoveryKey, hasResults, Date().timeIntervalSince(discoveryFetchedAt) < 3600 { return }
+        if !force, genreNames.count == 2, key == discoveryKey, hasResults, Date().timeIntervalSince(discoveryFetchedAt) < 3600 { return }
         if key != discoveryKey { discoveryFilms = []; discoverySeries = []; discoveryScope = nil }
         let id = UUID(); discoveryID = id
         discoveryLoading = true; discoveryError = nil
@@ -246,20 +279,35 @@ final class CatalogStore {
         }
 
         do {
+            async let genresLoaded = loadGenreLists()
             async let films = discoverTitles(.movie, country: country, providerIDs: providerIDs, languages: languages)
             async let series = discoverTitles(.tv, country: country, providerIDs: providerIDs, languages: languages)
-            let (filmResults, seriesResults) = try await (films, series)
+            let (filmResults, seriesResults, loadedGenres) = try await (films, series, genresLoaded)
             try Task.checkCancellation()
             guard discoveryID == id, configured else { return }
             discoveryFilms = filmResults
             discoverySeries = seriesResults
             discoveryScope = scope
+            if !loadedGenres { discoveryError = "Some genre shelves couldn’t load. Try again to refresh them." }
             // An error fallback is not cached, so returning to Home tries to personalize again.
             discoveryKey = scope.retryable ? "" : key
             discoveryFetchedAt = Date()
         } catch {
             if !Task.isCancelled && discoveryID == id { discoveryError = error.localizedDescription }
         }
+    }
+
+    /// Official movie and TV genre namespaces differ; keep their ID/name maps separate.
+    private func loadGenreLists() async -> Bool {
+        if genreNames.count == 2 { return true }
+        struct Response: Decodable { let genres: [CatalogGenre] }
+        async let films: Response? = try? request("genre/movie/list")
+        async let series: Response? = try? request("genre/tv/list")
+        let (movieList, tvList) = await (films, series)
+        guard !Task.isCancelled else { return false }
+        if let movieList { genreNames["movie"] = Dictionary(movieList.genres.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }) }
+        if let tvList { genreNames["tv"] = Dictionary(tvList.genres.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first }) }
+        return genreNames.count == 2
     }
 
     private func discoverTitles(_ kind: DiscoveryKind, country: String, providerIDs: [Int], languages: [String]) async throws -> [CatalogTitle] {
