@@ -119,7 +119,8 @@ struct UpcomingEpisode: Identifiable, Sendable {
 /// Optional metadata integration. Playback and library search work without an API token.
 @MainActor @Observable
 final class CatalogStore {
-    let destinations = StreamingDestinationsStore()
+    let destinations: StreamingDestinationsStore
+    private let followedStore: FollowedSeriesStore
     private(set) var discoveryFilms: [CatalogTitle] = []
     private(set) var discoverySeries: [CatalogTitle] = []
     @ObservationIgnored private var genreNames: [String: [Int: String]] = [:]
@@ -154,25 +155,25 @@ final class CatalogStore {
     private(set) var resultQuery = ""
     private(set) var results: [CatalogTitle] = []
     private(set) var upcoming: [UpcomingEpisode] = []
-    private(set) var followed: [CatalogTitle] = []
+    var followed: [CatalogTitle] { followedStore.items }
     private(set) var isLoading = false
     private(set) var error: String?
     private(set) var configured = false
     private(set) var upcomingError: String?
     @ObservationIgnored private var metadataCache: [String: (date: Date, details: CatalogMetadata)] = [:]
     @ObservationIgnored private var searchID = UUID()
-    @ObservationIgnored private let file = FavoritesStore.defaultFileURL().deletingLastPathComponent().appendingPathComponent("followed-series.json")
     @ObservationIgnored private let session: URLSession
     @ObservationIgnored private let keychainService = "Streamy.TMDB"
     @ObservationIgnored private let keychainAccount = "read-access-token"
 
-    init() {
+    init(destinations: StreamingDestinationsStore = StreamingDestinationsStore(), followed: FollowedSeriesStore = FollowedSeriesStore()) {
+        self.destinations = destinations
+        self.followedStore = followed
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 20
         config.urlCache = URLCache(memoryCapacity: 10_000_000, diskCapacity: 30_000_000)
         session = URLSession(configuration: config)
         configured = readToken() != nil
-        if let data = try? Data(contentsOf: file), let stored = try? JSONDecoder().decode([CatalogTitle].self, from: data) { followed = stored }
         if let data = try? Data(contentsOf: providerFile), let stored = try? JSONDecoder().decode(ProviderCache.self, from: data) { providerCache = stored }
     }
 
@@ -193,6 +194,7 @@ final class CatalogStore {
         } else { finalStatus = status }
         guard finalStatus == errSecSuccess else { error = "Keychain could not save the token (\(finalStatus))."; return false }
         configured = true; error = nil
+        NotificationCenter.default.post(name: Self.credentialsChanged, object: nil)
         return true
     }
 
@@ -203,6 +205,7 @@ final class CatalogStore {
         searchID = UUID(); configured = false; results = []; upcoming = []; error = nil; isLoading = false
         clearDiscovery()
         metadataCache.removeAll()
+        NotificationCenter.default.post(name: Self.credentialsChanged, object: nil)
     }
 
     private func readToken() -> String? {
@@ -386,12 +389,17 @@ final class CatalogStore {
         return response.results[country]
     }
 
-    func toggleFollow(_ title: CatalogTitle) {
-        if followed.contains(where: { $0.key == title.key }) { followed.removeAll { $0.key == title.key } }
-        else if followed.count < 20 { followed.append(title) }
-        else { error = "You can follow up to 20 series."; return }
-        do { try JSONEncoder().encode(followed).write(to: file, options: .atomic) }
-        catch { self.error = "Followed series could not be saved." }
+    func toggleFollow(_ title: CatalogTitle) { error = followedStore.toggle(title) }
+
+    static let credentialsChanged = Notification.Name("StreamyCatalogCredentialsChanged")
+
+    func refreshCredentials() {
+        let enabled = readToken() != nil
+        error = nil
+        guard enabled != configured else { return }
+        configured = enabled
+        searchID = UUID(); results = []; upcoming = []; isLoading = false
+        clearDiscovery(); metadataCache.removeAll()
     }
 
     func refreshUpcoming() async {

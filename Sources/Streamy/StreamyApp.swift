@@ -2,9 +2,7 @@ import SwiftUI
 
 @main
 struct StreamyApp: App {
-    @State private var store = WebViewStore()
-    @State private var favorites = FavoritesStore()
-    @State private var catalog = CatalogStore()
+    @State private var workspace = StreamyWorkspace()
 
     init() {
         // ⌃⌘F is "Fit Window to Video"; move the system full-screen item to ⌥⌃⌘F (Globe+F still works).
@@ -12,19 +10,30 @@ struct StreamyApp: App {
     }
 
     var body: some Scene {
-        Window("Streamy", id: "main") {
-            ContentView(store: store, favorites: favorites, catalog: catalog)
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in store.flushHistory() }
+        WindowGroup("Streamy", id: "main", for: UUID.self) { $windowID in
+            StreamyWindow(workspace: workspace, restoresSession: windowID == nil)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 800)
         .commands {
-            StreamyCommands(store: store, favorites: favorites)
+            StreamyWindowCommands(workspace: workspace)
         }
 
         Settings {
-            SettingsView(catalog: catalog, store: store)
+            SettingsView(catalog: workspace.settingsCatalog, store: workspace.activeStore ?? workspace.settingsStore)
         }
+    }
+}
+
+struct StreamyWindowCommands: Commands {
+    let workspace: StreamyWorkspace
+    @Environment(\.openWindow) private var openWindow
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Window") { openWindow(id: "main", value: UUID()) }
+                .keyboardShortcut("n", modifiers: .command)
+        }
+        StreamyCommands(store: workspace.activeStore ?? workspace.settingsStore, favorites: workspace.favorites)
     }
 }
 

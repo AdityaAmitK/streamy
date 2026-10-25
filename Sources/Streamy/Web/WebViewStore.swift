@@ -11,9 +11,11 @@ final class WebViewStore {
     private(set) var selectedService: StreamingService = .netflix
     private(set) var showsWatchlist = false
     private(set) var showsHome = true
-    let recents = RecentsStore()
-    let history = PlaybackHistory()
-    let sessions = SessionStore()
+    let recents: RecentsStore
+    let history: PlaybackHistory
+    let sessions: SessionStore
+    var onActivate: (() -> Void)?
+    @ObservationIgnored private var handlesMediaKeys = false
     var showsSources = false
     private(set) var sourcesRevision = 0
     var services: [StreamingService] { _ = sourcesRevision; return StreamingService.allCases }
@@ -29,8 +31,8 @@ final class WebViewStore {
 
     @ObservationIgnored private var controllers: [StreamingService: ServiceWebController] = [:]
 
-    init() {
-        configureRemoteCommands()
+    init(recents: RecentsStore = RecentsStore(), history: PlaybackHistory = PlaybackHistory(), sessions: SessionStore = SessionStore()) {
+        self.recents = recents; self.history = history; self.sessions = sessions
         maintenance = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
@@ -44,6 +46,32 @@ final class WebViewStore {
                 self.sessions.flush()
             }
         }
+    }
+
+    func activateMediaControls() {
+        guard !handlesMediaKeys else { return }
+        handlesMediaKeys = true
+        configureRemoteCommands()
+        if let state = activeVideo { updateNowPlaying(service: selectedService, state: state) }
+        else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+    }
+
+    func deactivateMediaControls() {
+        if handlesMediaKeys {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
+        }
+        handlesMediaKeys = false
+        for (command, target) in remoteTargets { command.removeTarget(target) }
+        remoteTargets.removeAll()
+    }
+
+    func closeWindowSession() {
+        deactivateMediaControls()
+        maintenance?.cancel(); maintenance = nil
+        endWatchalong()
+        for controller in controllers.values { controller.pauseMedia(); controller.setSuspended(true) }
+        flushHistory()
     }
 
     var selectedController: ServiceWebController {
@@ -117,7 +145,7 @@ final class WebViewStore {
         guard let service = companionService else { return }
         companionDetached = true
         if companionWindow == nil {
-            companionWindow = WatchalongWindowController(controller: controller(for: service), onClose: { [weak self] in self?.endWatchalong() })
+            companionWindow = WatchalongWindowController(controller: controller(for: service), onClose: { [weak self] in self?.endWatchalong() }, onActivate: { [weak self] in self?.onActivate?() })
         }
         companionWindow?.show(on: screen)
     }
@@ -376,6 +404,7 @@ final class WebViewStore {
     }
 
     private func updateNowPlaying(service: StreamingService, state: VideoState) {
+        guard handlesMediaKeys else { return }
         let controller = controller(for: service)
         if state.hasVideo {
             nowPlayingService = service

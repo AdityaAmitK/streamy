@@ -76,8 +76,10 @@ struct WatchalongMenu: View {
 @MainActor
 final class WatchalongWindowController: NSWindowController, NSWindowDelegate {
     var onClose: (() -> Void)?
+    private let onActivate: () -> Void
 
-    init(controller: ServiceWebController, onClose: @escaping () -> Void) {
+    init(controller: ServiceWebController, onClose: @escaping () -> Void, onActivate: @escaping () -> Void) {
+        self.onActivate = onActivate
         self.onClose = onClose
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 650),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -102,6 +104,8 @@ final class WatchalongWindowController: NSWindowController, NSWindowDelegate {
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
     }
+
+    func windowDidBecomeKey(_ notification: Notification) { onActivate() }
 
     func windowWillClose(_ notification: Notification) { onClose?() }
 }

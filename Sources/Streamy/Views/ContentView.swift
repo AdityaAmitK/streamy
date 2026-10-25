@@ -6,14 +6,14 @@ struct ContentView: View {
     let store: WebViewStore
     let favorites: FavoritesStore
     let catalog: CatalogStore
+    var restoresSession = true
 
     @AppStorage("lastSelectedService") private var lastSelectedService = StreamingService.netflix.rawValue
     @AppStorage("defaultStartService") private var defaultStartService = "lastSession"
     @AppStorage("serviceOrder") private var serviceOrder = ""
     @AppStorage("visibleServices") private var visibleServices = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
     @State private var focusMode = false
-    @State private var playbackSidebarOpen = false
-    @State private var playbackViewportPinned = false
+    @State private var sidebarOpen = false
     @AppStorage("automaticViewingMode") private var automaticViewing = true
     @State private var automaticModeDismissed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -21,7 +21,6 @@ struct ContentView: View {
     @State private var controlsHaveFocus = false
     @State private var pointerActive = true
     @State private var hideControls: Task<Void, Never>?
-    @State private var columnVisibility = NavigationSplitViewVisibility.all
 
     private var servicesInSidebar: [StreamingService] {
         let values = Set(visibleServices.split(separator: ",").map(String.init))
@@ -29,44 +28,36 @@ struct ContentView: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: Binding(
-            get: { usesPlaybackDrawer ? .detailOnly : columnVisibility },
-            set: { if !usesPlaybackDrawer { columnVisibility = $0 } }
-        )) {
-            sidebar
-        } detail: {
-            HSplitView {
-                detail.frame(minWidth: 320)
-                if let service = store.companionService, !store.companionDetached {
-                    WatchalongPane(controller: store.controller(for: service), onClose: { store.endWatchalong() }) {
-                        WatchalongMenu(store: store)
-                    }
-                    .frame(minWidth: 320, idealWidth: 440)
+        HSplitView {
+            detail.frame(minWidth: 320)
+            if let service = store.companionService, !store.companionDetached {
+                WatchalongPane(controller: store.controller(for: service), onClose: { store.endWatchalong() }) {
+                    WatchalongMenu(store: store)
                 }
+                .frame(minWidth: 320, idealWidth: 440)
             }
-            .frame(minWidth: store.companionService != nil && !store.companionDetached ? 680 : 320)
         }
-        .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: store.companionService != nil && !store.companionDetached ? 680 : 320)
         .overlay(alignment: .leading) {
-            if playbackSidebarOpen && (usesPlaybackDrawer || columnVisibility == .detailOnly) {
+            if sidebarOpen {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
-                        HStack { Text("Navigation").font(.headline); Spacer(); Button { playbackSidebarOpen = false } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }.buttonStyle(.plain).help("Close navigation").accessibilityLabel("Close navigation") }.padding(.horizontal, 16).frame(height: 44)
+                        HStack { Text("Navigation").font(.headline); Spacer(); Button { sidebarOpen = false } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }.buttonStyle(.plain).help("Close navigation").accessibilityLabel("Close navigation") }.padding(.horizontal, 16).frame(height: 44)
                         sidebar
                     }
                     .frame(width: 240).frame(maxHeight: .infinity)
                     .background(.regularMaterial)
                     .overlay(alignment: .trailing) { Divider() }
                     .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Playback navigation")
-                    .onExitCommand { playbackSidebarOpen = false }
-                    Color.clear.contentShape(Rectangle()).onTapGesture { playbackSidebarOpen = false }.accessibilityHidden(true)
+                    .accessibilityLabel("Navigation")
+                    .onExitCommand { sidebarOpen = false }
+                    Color.clear.contentShape(Rectangle()).onTapGesture { sidebarOpen = false }.accessibilityHidden(true)
                 }
             }
         }
         .overlay(alignment: .leading) {
-            if (usesPlaybackDrawer || columnVisibility == .detailOnly) && !playbackSidebarOpen {
-                Button { playbackSidebarOpen = true } label: {
+            if !sidebarOpen {
+                Button { sidebarOpen = true } label: {
                     Image(systemName: "sidebar.left")
                         .frame(width: 26, height: 64)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
@@ -74,24 +65,22 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .help("Show navigation (⌘S)")
                 .accessibilityLabel("Show navigation")
-                .onHover { hovering in if hovering { playbackSidebarOpen = true } }
             }
         }
         .toolbar(.hidden, for: .windowToolbar)
         .background(ViewingWindowMode(mini: store.miniPlayer))
         .sheet(isPresented: Binding(get: { store.showsSources }, set: { store.showsSources = $0 })) { SourcesView(store: store) }
         .sheet(isPresented: Binding(get: { store.showsDiagnostics }, set: { store.showsDiagnostics = $0 })) { PlaybackDiagnostics(store: store) }
-        .onChange(of: store.selectedService) { _, _ in automaticModeDismissed = false; focusMode = false; playbackSidebarOpen = false; playbackViewportPinned = store.activeVideo?.hasVideo == true }
-        .onChange(of: usesPlaybackDrawer) { _, active in if !active { playbackSidebarOpen = false; playbackViewportPinned = false } }
+        .onChange(of: store.selectedService) { _, _ in automaticModeDismissed = false; focusMode = false; sidebarOpen = false }
         .onChange(of: store.selectedController.video.hasVideo) { _, hasVideo in
-            if hasVideo { playbackViewportPinned = true }
-            else { automaticModeDismissed = false }
+            if !hasVideo { automaticModeDismissed = false }
         }
         .onChange(of: store.selectedController.video.ended) { _, ended in if ended { automaticModeDismissed = false } }
         .onDisappear { hideControls?.cancel(); store.flushHistory() }
         .background(.windowBackground)
         .onAppear {
-            if defaultStartService == "lastSession" { store.restoreLastSession() }
+            if !restoresSession { store.showHome() }
+            else if defaultStartService == "lastSession" { store.restoreLastSession() }
             else if defaultStartService == "home" { store.showHome() }
             else { store.restoreSelection(from: defaultStartService) }
             if !store.showsHome, !servicesInSidebar.contains(store.selectedService), let first = servicesInSidebar.first {
@@ -154,7 +143,6 @@ struct ContentView: View {
         }
         .listStyle(.sidebar)
         .padding(.top, 18)
-        .navigationSplitViewColumnWidth(min: 185, ideal: 220, max: 280)
     }
 
     @ViewBuilder private var detail: some View {
@@ -177,7 +165,7 @@ struct ContentView: View {
                     // Only the overlay animates; the web view underneath is never resized or moved.
                     ZStack {
                         if showsControls {
-                            PlaybackControls(store: store, onToggleSidebar: toggleSidebar, onExitViewing: { if isViewing { exitViewing() } else { focusMode = true } }, isViewing: isViewing, sidebarVisible: usesPlaybackDrawer && playbackSidebarOpen, onFocusChanged: { controlsHaveFocus = $0 })
+                            PlaybackControls(store: store, onToggleSidebar: toggleSidebar, onExitViewing: { if isViewing { exitViewing() } else { focusMode = true } }, isViewing: isViewing, sidebarVisible: sidebarOpen, onFocusChanged: { controlsHaveFocus = $0 })
                                 .frame(maxWidth: 780)
                                 .padding(.horizontal, 20).padding(.bottom, 18)
                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
@@ -222,13 +210,7 @@ struct ContentView: View {
         }
     }
 
-    /// While a video is loaded, navigation must not resize the provider's viewport.
-    private var usesPlaybackDrawer: Bool { store.activeVideo.map { playbackViewportPinned || $0.hasVideo } ?? false }
-
-    private func toggleSidebar() {
-        if usesPlaybackDrawer { playbackSidebarOpen.toggle() }
-        else { playbackSidebarOpen = false; columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
-    }
+    private func toggleSidebar() { sidebarOpen.toggle() }
 
     private var isViewing: Bool {
         guard !store.showsHome && !store.showsWatchlist && !store.showsSearch else { return false }
@@ -283,7 +265,7 @@ struct ContentView: View {
     private var sidebarSelection: Binding<AppSection?> {
         Binding(get: { store.showsSearch ? .search : (store.showsWatchlist ? .watchlist : (store.showsHome ? .home : .service(store.selectedService))) }, set: { section in
             guard let section else { return }
-            playbackSidebarOpen = false
+            sidebarOpen = false
             store.show(section)
         })
     }
