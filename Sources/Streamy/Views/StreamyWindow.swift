@@ -93,6 +93,9 @@ struct StreamyWindow: View {
     var body: some View {
         ContentView(store: store, favorites: workspace.favorites, catalog: catalog, restoresSession: restoresSession)
             .background(WindowLifecycle(onAttach: { workspace.attach($0, to: store, id: id) }, onActivate: { workspace.activate(store) }, onClose: { workspace.close(store) }, onFullscreenTransition: { store.setFullscreenTransitioning($0) }))
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+                if let window = notification.object as? NSWindow, store.ownsPresentation(window) { workspace.activate(store) }
+            }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in store.flushHistory() }
             .onReceive(NotificationCenter.default.publisher(for: CatalogStore.credentialsChanged)) { _ in catalog.refreshCredentials() }
             .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in store.sourcesChanged() }

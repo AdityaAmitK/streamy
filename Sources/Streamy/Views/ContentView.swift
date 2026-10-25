@@ -79,13 +79,7 @@ struct ContentView: View {
         .onDisappear { hideControls?.cancel(); store.flushHistory() }
         .background(.windowBackground)
         .onAppear {
-            if !restoresSession { store.showHome() }
-            else if defaultStartService == "lastSession" { store.restoreLastSession() }
-            else if defaultStartService == "home" { store.showHome() }
-            else { store.restoreSelection(from: defaultStartService) }
-            if !store.showsHome, !servicesInSidebar.contains(store.selectedService), let first = servicesInSidebar.first {
-                store.select(first)
-            }
+            store.beginWindowSession(restoresSession: restoresSession, startService: defaultStartService, visibleServices: servicesInSidebar)
         }
         .onChange(of: store.selectedService) { _, newValue in lastSelectedService = newValue.rawValue }
         .onChange(of: visibleServices) { _, _ in

@@ -55,15 +55,16 @@ struct WatchalongMenu: View {
             if store.companionService != nil {
                 Divider()
                 if store.companionDetached {
-                    Button("Return to Split View") { store.returnWatchalongToSplit() }
+                    Button("Return to Split View") { store.returnWatchalongToSplit() }.disabled(!store.canMoveWatchalong)
                 } else {
-                    Button("Open in Separate Window") { store.detachWatchalong() }
+                    Button("Open in Separate Window") { store.detachWatchalong() }.disabled(!store.canMoveWatchalong)
                 }
                 Menu("Move Watchalong to Display") {
                     ForEach(Array(NSScreen.screens.enumerated()), id: \.offset) { _, screen in
                         Button(screen.localizedName) { store.detachWatchalong(to: screen) }
                     }
                 }
+                .disabled(!store.canMoveWatchalong)
                 Button("Close Watchalong") { store.endWatchalong() }
             }
         } label: {

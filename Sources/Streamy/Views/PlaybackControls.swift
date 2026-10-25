@@ -121,7 +121,7 @@ struct PlaybackControls: View {
             Button("Retry Playback") { store.selectedController.retryPlayback() }
             Button("Picture in Picture") { store.playbackCommand("pip") }.disabled(!video.canPictureInPicture)
             Button(store.miniPlayer ? "Exit Mini-player" : "Mini-player") { store.toggleMiniPlayer() }
-            Button("Full Screen") { store.playbackCommand("fullscreen") }
+            Button("Full Screen Video") { store.playbackCommand("fullscreen") }
             Divider()
             Toggle("Zoom to Fill", isOn: Binding(get: { store.selectedController.fillsVideo }, set: { store.setFillsVideo($0) }))
             WatchalongMenu(store: store)

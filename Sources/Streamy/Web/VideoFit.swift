@@ -150,7 +150,7 @@ enum WindowFitter {
     @MainActor
     @discardableResult
     static func fit(webView: WKWebView, aspectRatio: CGFloat) -> Bool {
-        guard aspectRatio > 0,
+        guard aspectRatio > 0, webView.fullscreenState == .notInFullscreen,
               let window = webView.window,
               !window.styleMask.contains(.fullScreen),
               let contentView = window.contentView,

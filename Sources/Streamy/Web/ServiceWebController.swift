@@ -19,6 +19,10 @@ final class ServiceWebController {
     private(set) var canGoForward = false
     /// The primary video reported by the page script. `hasVideo` is false when none is detected.
     private(set) var video = VideoState()
+    private(set) var fullscreenState: WKWebView.FullscreenState = .notInFullscreen
+    var onPresentationChange: (() -> Void)?
+    var presentationWindow: NSWindow? { storedWebView?.window }
+    var fullscreenTransitioning: Bool { fullscreenState == .enteringFullscreen || fullscreenState == .exitingFullscreen }
     /// Zoom to Fill for this service, persisted per service.
     private(set) var fillsVideo: Bool
 
@@ -100,7 +104,7 @@ final class ServiceWebController {
     private func configureVideo(in frame: WKFrameInfo?) {
         guard let storedWebView else { return }
         let settings: [String: Any] = [
-            "active": !isSuspended, "fill": fillsVideo,
+            "active": !isSuspended, "fill": fillsVideo, "inlineFill": service == .fancode,
         ]
         storedWebView.callAsyncJavaScript("window.__streamyVideo?.configure(config);",
                                          arguments: ["config": settings], in: frame, in: .defaultClient, completionHandler: nil)
@@ -112,6 +116,7 @@ final class ServiceWebController {
         case .ready:
             configureVideo(in: frame)
         case .state(var state):
+            state.inFullscreen = state.inFullscreen || fullscreenState != .notInFullscreen
             if frames.count >= 32, frames[state.frameID] == nil,
                let stale = frames.keys.first(where: { $0 != activeFrameID }) { frames.removeValue(forKey: stale) }
             frames[state.frameID] = frame
@@ -372,8 +377,7 @@ final class ServiceWebController {
         configuration.websiteDataStore = .default()
         configuration.allowsAirPlayForMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
-        // Use the owning macOS window for fullscreen; avoid WebKit auxiliary fullscreen windows.
-        configuration.preferences.isElementFullscreenEnabled = false
+        configuration.preferences.isElementFullscreenEnabled = true
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.userContentController.addUserScript(VideoScript.userScript())
         configuration.userContentController.add(VideoMessageProxy(target: self), contentWorld: .defaultClient, name: VideoScript.messageName)
@@ -394,6 +398,7 @@ final class ServiceWebController {
 
     private func makeObservations(for webView: WKWebView) -> [NSKeyValueObservation] {
         [
+            webView.observe(\.fullscreenState, options: [.new]) { [weak self] _, _ in self?.scheduleSync() },
             webView.observe(\.title, options: [.new]) { [weak self] _, _ in self?.scheduleSync() },
             webView.observe(\.url, options: [.new]) { [weak self] _, _ in self?.scheduleSync() },
             webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in self?.scheduleSync() },
@@ -412,6 +417,9 @@ final class ServiceWebController {
     }
 
     private func syncState(from webView: WKWebView) {
+        let oldFullscreen = fullscreenState
+        fullscreenState = webView.fullscreenState
+        if oldFullscreen != fullscreenState { onPresentationChange?() }
         let previousURL = url
         let previousTitle = title
         if let pageTitle = webView.title, !pageTitle.isEmpty {

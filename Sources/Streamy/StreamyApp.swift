@@ -107,9 +107,10 @@ struct StreamyCommands: Commands {
         CommandMenu("Video") {
             WatchalongMenu(store: store)
             Divider()
-            Button("Toggle Full Screen") { store.toggleFullScreen() }
+            Button("Full Screen Video") { store.toggleFullScreen() }
                 .keyboardShortcut("f", modifiers: [.command, .option])
-                .disabled(store.fullscreenTransitioning)
+                .disabled(store.fullscreenTransitioning || !store.navigationController.video.hasVideo)
+            Button("Full Screen Window") { store.toggleWindowFullScreen() }.disabled(store.fullscreenTransitioning)
             Button("Play / Pause") { store.playbackCommand("toggle") }.keyboardShortcut("p", modifiers: [.command, .option])
             Button("Back 10 Seconds") { store.playbackCommand("seek", value: -10) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
             Button("Forward 10 Seconds") { store.playbackCommand("seek", value: 10) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])

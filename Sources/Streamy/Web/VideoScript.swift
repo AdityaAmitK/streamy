@@ -26,8 +26,10 @@ enum VideoScript {
       `;
       installStyles(sheetText);
 
-      const config = { fill: true, active: true };
+      const config = { fill: true, active: true, inlineFill: false };
       let primary = null;
+      let fillStyles = null;
+      const fillObserver = new MutationObserver(() => updateInlineFill());
       let scanTimer = 0;
       let reportTimer = 0;
       let lastReport = '';
@@ -86,7 +88,35 @@ enum VideoScript {
         return best;
       }
 
+      function restoreInlineFill() {
+        fillObserver.disconnect();
+        if (!primary || !fillStyles) return;
+        for (const [name, saved] of Object.entries(fillStyles)) {
+          if (primary.style.getPropertyValue(name) !== saved.applied || primary.style.getPropertyPriority(name) !== 'important') continue;
+          if (saved.value) primary.style.setProperty(name, saved.value, saved.priority);
+          else primary.style.removeProperty(name);
+        }
+        fillStyles = null;
+      }
+
+      function updateInlineFill() {
+        if (!primary) return;
+        if (!config.fill || !config.inlineFill) { restoreInlineFill(); return; }
+        // FanCode can size the video independently of its player box. Affect the video only;
+        // never move/fix the player container or alter document scrolling.
+        const overrides = { 'object-fit': 'cover', width: '100%', height: '100%', 'max-width': 'none', 'max-height': 'none' };
+        if (!fillStyles) fillStyles = {};
+        for (const [name, applied] of Object.entries(overrides)) {
+          const value = primary.style.getPropertyValue(name);
+          const priority = primary.style.getPropertyPriority(name);
+          if (!fillStyles[name] || value !== applied || priority !== 'important') fillStyles[name] = { value, priority, applied };
+          if (value !== applied || priority !== 'important') primary.style.setProperty(name, applied, 'important');
+        }
+        fillObserver.observe(primary, { attributes: true, attributeFilter: ['style'] });
+      }
+
       function detach() {
+        restoreInlineFill();
         if (primary) primary.removeAttribute('data-streamy-primary');
         primary = null;
       }
@@ -154,6 +184,7 @@ enum VideoScript {
           stalls = 0; waiting = false;
           if (primary) primary.setAttribute('data-streamy-primary', '');
         }
+        updateInlineFill();
         const nextKey = primary ? location.href + '|' + primary.currentSrc : '';
         if (mediaKey !== nextKey) { mediaKey = nextKey; mediaIsLive = false; stalls = 0; waiting = false; }
         scheduleReport();
@@ -166,12 +197,13 @@ enum VideoScript {
       function configure(next) {
         if (typeof next.active === 'boolean') config.active = next.active;
         if (typeof next.fill === 'boolean') config.fill = next.fill;
+        if (typeof next.inlineFill === 'boolean') config.inlineFill = next.inlineFill;
         root.toggleAttribute('data-streamy-fill', config.fill);
         scan();
       }
 
       async function command(action, value) {
-        if (!primary) return 'No accessible video was found. Use the service’s player controls.';
+        if (!primary && action !== 'exitFullscreen') return 'No accessible video was found. Use the service’s player controls.';
         try {
           switch (action) {
             case 'toggle': if (primary.paused) await primary.play(); else primary.pause(); break;
@@ -207,6 +239,10 @@ enum VideoScript {
               else if (primary.webkitSupportsPresentationMode?.('picture-in-picture'))
                 primary.webkitSetPresentationMode(primary.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
               else return 'Picture in Picture is unavailable for this player. Try Mini-player.';
+              break;
+            case 'exitFullscreen':
+              if (document.fullscreenElement) await document.exitFullscreen();
+              else if (primary?.webkitPresentationMode === 'fullscreen') primary.webkitSetPresentationMode('inline');
               break;
             case 'fullscreen':
               if (document.fullscreenElement) await document.exitFullscreen();
