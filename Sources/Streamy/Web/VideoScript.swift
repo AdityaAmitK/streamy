@@ -51,6 +51,8 @@ enum VideoScript {
       let lastProgressReport = 0;
       let framesReadable = true;
       let mediaKey = '';
+      let mediaIsLive = false;
+      let telemetryTimer = 0;
 
       function installStyles(text) {
         try {
@@ -190,6 +192,10 @@ enum VideoScript {
         }
         const quality = video?.getVideoPlaybackQuality?.();
         const tracks = video ? Array.from(video.textTracks).filter(t => ['captions', 'subtitles'].includes(t.kind)) : [];
+        if (video?.duration === Infinity) mediaIsLive = true;
+        const rangeCount = video?.seekable.length || 0;
+        const seekableStart = rangeCount ? video.seekable.start(0) : null;
+        const seekableEnd = rangeCount ? video.seekable.end(rangeCount - 1) : null;
         const metadata = navigator.mediaSession?.metadata;
         const artwork = video?.poster || metadata?.artwork?.[0]?.src || document.querySelector('meta[property="og:image"]')?.content || '';
         const pageTitle = metadata?.title || document.querySelector('meta[property="og:title"]')?.content || document.title;
@@ -202,6 +208,7 @@ enum VideoScript {
           inFullscreen: !!document.fullscreenElement,
           position: video && Number.isFinite(video.currentTime) ? video.currentTime : 0,
           duration: video && Number.isFinite(video.duration) ? video.duration : 0,
+          isLive: mediaIsLive, seekableStart, seekableEnd, errorCode: video?.error?.code ?? null,
           buffered, droppedFrames: quality?.droppedVideoFrames ?? null,
           totalFrames: quality?.totalVideoFrames ?? null, stalls, waiting,
           pageURL: location.href, pageTitle,
@@ -215,6 +222,9 @@ enum VideoScript {
 
       function report() {
         const body = snapshot();
+        const needsTelemetry = config.active && !document.hidden && primary && (body.isLive || body.waiting);
+        if (needsTelemetry && !telemetryTimer) telemetryTimer = setInterval(report, 2000);
+        if (!needsTelemetry && telemetryTimer) { clearInterval(telemetryTimer); telemetryTimer = 0; }
         const key = JSON.stringify(body);
         if (key === lastReport) return;
         lastReport = key;
@@ -236,7 +246,7 @@ enum VideoScript {
           if (primary) primary.setAttribute('data-streamy-primary', '');
         }
         const nextKey = primary ? location.href + '|' + primary.currentSrc : '';
-        if (mediaKey !== nextKey) { mediaKey = nextKey; stalls = 0; waiting = false; framesReadable = true; }
+        if (mediaKey !== nextKey) { mediaKey = nextKey; mediaIsLive = false; stalls = 0; waiting = false; framesReadable = true; }
         if (primary && config.ambient && (!canvas || !canvas.isConnected)) {
           unmountAmbient();
           mountAmbient();
@@ -277,6 +287,13 @@ enum VideoScript {
               primary.currentTime = Math.min(end, Math.max(primary.seekable.start(0), target));
               break;
             }
+            case 'live':
+              if (!mediaIsLive || !primary.seekable.length) return 'This player does not expose a live seek range.';
+              const liveEnd = primary.seekable.end(primary.seekable.length - 1);
+              if (!Number.isFinite(liveEnd)) return 'The live edge is not available yet.';
+              primary.currentTime = Math.max(primary.seekable.start(0), liveEnd - 1);
+              await primary.play();
+              break;
             case 'volume': primary.volume = Math.min(1, Math.max(0, value)); primary.muted = false; break;
             case 'mute': primary.muted = !primary.muted; break;
             case 'captions': {
@@ -315,11 +332,12 @@ enum VideoScript {
       for (const event of ['playing', 'canplay', 'pause', 'ended']) document.addEventListener(event, e => {
         if (e.target === primary) { waiting = false; report(); }
       }, true);
-      const MEDIA_EVENTS = ['loadedmetadata', 'resize', 'durationchange', 'play', 'playing', 'pause', 'ended', 'emptied', 'fullscreenchange', 'volumechange', 'enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged', 'seeked'];
+      const MEDIA_EVENTS = ['loadedmetadata', 'resize', 'durationchange', 'play', 'playing', 'pause', 'ended', 'emptied', 'fullscreenchange', 'volumechange', 'enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged', 'seeked', 'progress', 'error'];
       for (const name of MEDIA_EVENTS) document.addEventListener(name, scheduleScan, true);
       document.addEventListener('visibilitychange', () => {
         if (document.hidden) stopSampling();
         else ensureSampling();
+        report();
       });
       window.addEventListener('resize', scheduleScan, { passive: true });
       document.addEventListener('scroll', scheduleScan, { capture: true, passive: true });

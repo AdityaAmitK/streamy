@@ -13,6 +13,7 @@ final class WebViewStore {
     private(set) var showsHome = true
     let recents = RecentsStore()
     let history = PlaybackHistory()
+    let sessions = SessionStore()
     var showsSources = false
     private(set) var sourcesRevision = 0
     var services: [StreamingService] { _ = sourcesRevision; return StreamingService.allCases }
@@ -37,6 +38,7 @@ final class WebViewStore {
                     }
                 }
                 self.history.flush()
+                self.sessions.flush()
             }
         }
     }
@@ -51,9 +53,11 @@ final class WebViewStore {
             self?.handleRoute(decision, url: url)
         }, onPageChange: { [weak self] service, title, url in
             self?.recents.record(service: service, title: title, url: url)
+            self?.sessions.recordPage(service: service, title: title, url: url)
         }, onVideoUpdate: { [weak self] service, state in
             self?.handleVideoUpdate(service, state)
         }, onVideoStart: { [weak self] service, _ in self?.handleVideoStart(service) })
+        if let saved = sessions.source(service) { controller.restoreSession(saved) }
         controllers[service] = controller
         return controller
     }
@@ -106,6 +110,7 @@ final class WebViewStore {
         }
         controller(for: service).setSuspended(false)
         selectedService = service
+        sessions.select(section: "source", source: service)
         showsWatchlist = false
         showsHome = false
         showsSearch = false
@@ -115,6 +120,7 @@ final class WebViewStore {
     }
 
     func showWatchlist() {
+        sessions.select(section: "watchlist")
         pauseForLibrary()
         miniPlayer = false
         showsSearch = false
@@ -123,6 +129,7 @@ final class WebViewStore {
     }
 
     func showHome() {
+        sessions.select(section: "home")
         pauseForLibrary()
         miniPlayer = false
         showsSearch = false
@@ -137,6 +144,19 @@ final class WebViewStore {
         case .service(let service): select(service)
         case .watchlist: showWatchlist()
         }
+    }
+
+    /// Called once on launch. Explicit Home/source launch preferences still take precedence.
+    @discardableResult func restoreLastSession() -> Bool {
+        switch sessions.section {
+        case "source":
+            guard let service = sessions.selectedSource, services.contains(service) else { showHome(); return false }
+            selectInternally(service)
+        case "watchlist": showWatchlist()
+        case "search": showSearch()
+        default: showHome()
+        }
+        return true
     }
 
     /// Restores the last-selected service from persisted storage.
@@ -175,16 +195,17 @@ final class WebViewStore {
         controller(for: item.service).resume(item)
     }
 
-    func showSearch() { pauseForLibrary(); showsSearch = true; showsHome = false; showsWatchlist = false; miniPlayer = false }
+    func showSearch() { sessions.select(section: "search"); pauseForLibrary(); showsSearch = true; showsHome = false; showsWatchlist = false; miniPlayer = false }
 
     func playbackCommand(_ action: String, value: Double = 0) {
-        if action == "play" || action == "toggle" { selectedController.setSuspended(false) }
+        if action == "play" || action == "toggle" || action == "live" { selectedController.setSuspended(false) }
         selectedController.command(action, value: value)
     }
 
     private func pauseForLibrary() {
         if !selectedController.video.pictureInPicture { selectedController.setSuspended(true) }
         history.flush()
+        sessions.flush()
     }
 
     func toggleMiniPlayer() {
@@ -196,7 +217,7 @@ final class WebViewStore {
         miniPlayer.toggle()
     }
 
-    func flushHistory() { history.flush() }
+    func flushHistory() { history.flush(); sessions.flush() }
 
     // MARK: Navigation commands for the selected service
 
@@ -276,6 +297,7 @@ final class WebViewStore {
     private func handleVideoUpdate(_ service: StreamingService, _ state: VideoState) {
         let controller = controller(for: service)
         if !controller.isAwaitingResume {
+            sessions.recordVideo(service: service, state: state, url: state.pageURL ?? controller.currentURL, title: state.pageTitle.isEmpty ? controller.title : state.pageTitle)
             history.record(service: service, url: state.pageURL ?? controller.currentURL, title: state.pageTitle.isEmpty ? controller.title : state.pageTitle, state: state)
         }
         if service != selectedService {
@@ -295,13 +317,17 @@ final class WebViewStore {
         let controller = controller(for: service)
         if state.hasVideo {
             nowPlayingService = service
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            var info: [String: Any] = [
                 MPMediaItemPropertyTitle: state.pageTitle.isEmpty ? controller.title : state.pageTitle,
                 MPMediaItemPropertyArtist: service.displayName,
-                MPMediaItemPropertyPlaybackDuration: state.duration,
-                MPNowPlayingInfoPropertyElapsedPlaybackTime: state.position,
+                MPNowPlayingInfoPropertyIsLiveStream: state.isLive,
                 MPNowPlayingInfoPropertyPlaybackRate: state.playing ? 1.0 : 0.0,
             ]
+            if !state.isLive {
+                info[MPMediaItemPropertyPlaybackDuration] = state.duration
+                info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = state.position
+            }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
             MPNowPlayingInfoCenter.default().playbackState = state.playing ? .playing : .paused
         } else {
             nowPlayingService = nil
@@ -312,7 +338,7 @@ final class WebViewStore {
 
     private func remotePlaybackCommand(_ action: String, value: Double = 0) {
         let target = controller(for: nowPlayingService ?? selectedService)
-        if action == "play" || action == "toggle" { target.setSuspended(false) }
+        if action == "play" || action == "toggle" || action == "live" { target.setSuspended(false) }
         target.command(action, value: value)
     }
 

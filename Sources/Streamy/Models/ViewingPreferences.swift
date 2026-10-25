@@ -59,6 +59,7 @@ extension StreamingService {
     /// Avoid treating short catalog trailers as a viewing session.
     func isViewingPage(_ url: URL, video: VideoState) -> Bool {
         guard owns(host: url.host ?? ""), video.hasVideo else { return false }
+        if video.isLive { return true }
         if self == .youtube { return url.path == "/watch" || url.path.hasPrefix("/shorts/") || url.path.hasPrefix("/live/") }
         if self == .netflix { return url.path.hasPrefix("/watch/") }
         if self == .fancode, video.duration == 0 { return video.playing || video.position > 0 }

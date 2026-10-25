@@ -12,6 +12,10 @@ struct VideoState: Equatable, Sendable {
     var inFullscreen = false
     var position = 0.0
     var duration = 0.0
+    var isLive = false
+    var seekableStart: Double?
+    var seekableEnd: Double?
+    var errorCode: Int?
     var buffered = 0.0
     var droppedFrames: Int?
     var totalFrames: Int?
@@ -29,7 +33,16 @@ struct VideoState: Equatable, Sendable {
     var artwork: URL?
 
     var resolution: String { videoWidth > 0 && videoHeight > 0 ? "\(videoWidth) × \(videoHeight)" : "Not reported" }
-    var timeLabel: String { Duration.seconds(position).formatted(.time(pattern: .hourMinuteSecond)) }
+    var liveDelay: Double? { isLive ? seekableEnd.map { max(0, $0 - position) } : nil }
+    var atLiveEdge: Bool { liveDelay.map { $0 <= 3 } ?? false }
+    var canGoLive: Bool { isLive && (seekableEnd ?? 0) > (seekableStart ?? 0) }
+    var timeLabel: String {
+        if isLive {
+            guard let delay = liveDelay else { return "Live" }
+            return delay <= 3 ? "Live" : "−\(Int(delay))s from live"
+        }
+        return Duration.seconds(position).formatted(.time(pattern: .hourMinuteSecond))
+    }
 
 
     /// Width divided by height of the video's intrinsic frame, or nil before metadata has loaded.
@@ -60,6 +73,10 @@ enum VideoMessage: Sendable {
                 inFullscreen: dictionary["inFullscreen"] as? Bool ?? false,
                 position: Self.seconds(dictionary["position"]),
                 duration: Self.seconds(dictionary["duration"]),
+                isLive: dictionary["isLive"] as? Bool ?? false,
+                seekableStart: Self.optionalSeconds(dictionary["seekableStart"]),
+                seekableEnd: Self.optionalSeconds(dictionary["seekableEnd"]),
+                errorCode: dictionary["errorCode"] as? Int,
                 buffered: Self.seconds(dictionary["buffered"]),
                 droppedFrames: dictionary["droppedFrames"] as? Int,
                 totalFrames: dictionary["totalFrames"] as? Int,
@@ -82,6 +99,10 @@ enum VideoMessage: Sendable {
         default:
             return nil
         }
+    }
+    private static func optionalSeconds(_ value: Any?) -> Double? {
+        guard let number = value as? Double, number.isFinite, number >= 0 else { return nil }
+        return number
     }
     private static func seconds(_ value: Any?) -> Double {
         guard let number = value as? Double, number.isFinite else { return 0 }

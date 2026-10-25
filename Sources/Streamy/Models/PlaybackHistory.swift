@@ -33,7 +33,7 @@ final class PlaybackHistory {
     var continuing: [PlaybackItem] { items.filter { !$0.completed && $0.position > 5 } }
 
     func record(service: StreamingService, url: URL, title: String, state: VideoState) {
-        guard service.isViewingPage(url, video: state), state.duration > 30,
+        guard !state.isLive, state.errorCode == nil, service.isViewingPage(url, video: state), state.duration > 30,
               state.position > 0, !title.isEmpty else { return }
         let url = Self.normalizedURL(url, service: service)
         let id = "\(service.rawValue):\(url.absoluteString)"

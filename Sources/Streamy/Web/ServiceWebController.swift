@@ -22,15 +22,22 @@ final class ServiceWebController {
     /// Zoom to Fill for this service, persisted per service.
     private(set) var fillsVideo: Bool
 
+    private(set) var playbackIssue: String?
+    private(set) var isRecovering = false
     private(set) var commandMessage: String?
     private(set) var isSuspended = false
     private(set) var lastUsed = Date()
+    @ObservationIgnored private var restoredSession: SourceSession?
+    @ObservationIgnored private var recoverySession: SourceSession?
+    @ObservationIgnored private var pendingLivePause = false
+    @ObservationIgnored private var bufferingTask: Task<Void, Never>?
+    @ObservationIgnored private var retryURL: URL?
     @ObservationIgnored private var pendingSearch: String?
     @ObservationIgnored private var frames: [String: WKFrameInfo] = [:]
     @ObservationIgnored private var activeFrame: WKFrameInfo?
     @ObservationIgnored private var activeFrameID: String?
     @ObservationIgnored private var pageArtwork: URL?
-    @ObservationIgnored private var pendingResume: (url: URL, position: Double, duration: Double, deadline: Date)?
+    @ObservationIgnored private var pendingResume: (url: URL, position: Double, duration: Double, deadline: Date, play: Bool)?
     @ObservationIgnored private var restoreURL: URL?
     @ObservationIgnored private var storedWebView: WKWebView?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
@@ -53,10 +60,25 @@ final class ServiceWebController {
         self.title = service.displayName
         self.fillsVideo = UserDefaults.standard.object(forKey: VideoPreferences.fillKey(for: service)) as? Bool ?? true
         self.delegate = ServiceWebDelegate(service: service, route: route)
-        self.delegate.onFinish = { [weak self] in self?.applySearchTerm() }
+        self.delegate.onFinish = { [weak self] in
+            self?.isRecovering = false
+            self?.applySearchTerm()
+        }
+        self.delegate.onFailure = { [weak self] error in self?.navigationFailed(error) }
+        self.delegate.onTermination = { [weak self] in
+            guard let self else { return }
+            self.bufferingTask?.cancel(); self.bufferingTask = nil
+            self.isLoading = false; self.isRecovering = false
+            self.playbackIssue = "The player stopped unexpectedly. Retry to reopen this title and restore its saved position."
+            self.retryURL = self.currentURL
+            self.frames.removeAll(); self.activeFrame = nil; self.activeFrameID = nil
+            self.video = VideoState()
+            self.onVideoUpdate(self.service, self.video)
+        }
         self.delegate.onNavigation = { [weak self] in
             guard let self else { return }
             self.frames.removeAll(); self.activeFrame = nil; self.activeFrameID = nil
+            self.bufferingTask?.cancel(); self.bufferingTask = nil; self.playbackIssue = nil
             self.pageArtwork = nil; self.video = VideoState()
             self.onVideoUpdate(self.service, self.video)
         }
@@ -110,6 +132,18 @@ final class ServiceWebController {
             } else if video.hasVideo && activeFrameID != state.frameID { return }
             let previous = video
             video = state
+            updatePlaybackHealth(state)
+            if !isAwaitingResume, state.errorCode == nil, state.hasVideo, service.isViewingPage(state.pageURL ?? currentURL, video: state),
+               state.isLive || state.duration > 30 {
+                recoverySession = SourceSession(service: service, url: state.pageURL ?? currentURL,
+                                                title: state.pageTitle.isEmpty ? title : state.pageTitle,
+                                                position: state.isLive ? nil : state.position, duration: state.isLive ? nil : state.duration,
+                                                isLive: state.isLive, wasPlaying: state.playing)
+            }
+            if pendingLivePause, state.isLive {
+                pendingLivePause = false
+                command("pause")
+            }
             // Resuming after a pause keeps the same video, so only a new video or a new frame size counts.
             let isNewVideo = !previous.hasVideo || previous.videoWidth != state.videoWidth || previous.videoHeight != state.videoHeight
             if let pending = pendingResume, Date() > pending.deadline {
@@ -117,7 +151,7 @@ final class ServiceWebController {
                 commandMessage = "The service did not expose the saved episode in time. Resume using its player controls."
             }
             onVideoUpdate(service, state)
-            if let pending = pendingResume, !isSuspended, state.hasVideo, state.duration > 0,
+            if let pending = pendingResume, !isSuspended, state.hasVideo, !state.isLive, state.duration > 0,
                PlaybackHistory.normalizedURL(state.pageURL ?? currentURL, service: service) == pending.url,
                abs(state.duration - pending.duration) < max(5, pending.duration * 0.02) {
                 pendingResume = nil
@@ -125,7 +159,7 @@ final class ServiceWebController {
                 if state.position + 5 < pending.position, pending.position < state.duration - 5 {
                     command("position", value: pending.position)
                 }
-                command("play")
+                command(pending.play ? "play" : "pause")
             }
             if state.hasVideo, state.playing, isNewVideo {
                 onVideoStart(service, state)
@@ -137,19 +171,24 @@ final class ServiceWebController {
     var webView: WKWebView {
         if let storedWebView { return storedWebView }
         let webView = createWebView()
+        if let restoredSession { prepareRestore(restoredSession, play: false); self.restoredSession = nil }
         webView.load(URLRequest(url: restoreURL ?? service.homeURL))
         return webView
     }
 
     /// The current page URL, or the home page before anything has loaded.
     var currentURL: URL {
-        url ?? service.homeURL
+        url ?? restoreURL ?? service.homeURL
     }
 
     /// Loads `url` in this service's view, creating the view if needed.
     func load(_ url: URL) {
         pendingResume = nil
+        pendingLivePause = false
+        restoredSession = nil
         pendingSearch = nil
+        playbackIssue = nil
+        bufferingTask?.cancel(); bufferingTask = nil
         video = VideoState()
         commandMessage = nil
         let webView = storedWebView ?? createWebView()
@@ -207,7 +246,7 @@ final class ServiceWebController {
     func resume(_ item: PlaybackItem) {
         let current = PlaybackHistory.normalizedURL(currentURL, service: service)
         if current != item.url || storedWebView == nil { load(item.url) }
-        pendingResume = (item.url, item.position, item.duration, Date().addingTimeInterval(90))
+        pendingResume = (PlaybackHistory.normalizedURL(item.url, service: service), item.position, item.duration, Date().addingTimeInterval(90), true)
         if video.hasVideo, abs(video.duration - item.duration) < max(5, item.duration * 0.02), current == item.url {
             pendingResume = nil
             command("position", value: item.position)
@@ -218,6 +257,8 @@ final class ServiceWebController {
     func setSuspended(_ suspended: Bool) {
         guard suspended != isSuspended else { return }
         isSuspended = suspended
+        if suspended { bufferingTask?.cancel(); bufferingTask = nil }
+        else if video.waiting { updatePlaybackHealth(video) }
         lastUsed = Date()
         storedWebView?.setAllMediaPlaybackSuspended(suspended)
         applyVideoSettings()
@@ -258,9 +299,69 @@ final class ServiceWebController {
         storedWebView?.pauseAllMediaPlayback()
     }
 
-    func reload() {
-        pendingResume = nil
-        storedWebView?.reload()
+    func reload() { retryPlayback() }
+
+    func restoreSession(_ session: SourceSession) {
+        guard storedWebView == nil, SessionStore.canSave(session.url, service: service) else { return }
+        restoreURL = session.url
+        restoredSession = session
+        recoverySession = session
+    }
+
+    private func prepareRestore(_ session: SourceSession, play: Bool) {
+        if session.isLive { pendingLivePause = !play; return }
+        if let position = session.position, let duration = session.duration, position > 0, duration > 30, position < duration - 5 {
+            pendingResume = (PlaybackHistory.normalizedURL(session.url, service: service), position, duration, Date().addingTimeInterval(90), play)
+        }
+    }
+
+    func retryPlayback() {
+        let target = retryURL ?? currentURL
+        let snapshot = recoverySession
+        setSuspended(false)
+        load(target)
+        if let snapshot, PlaybackHistory.normalizedURL(snapshot.url, service: service) == PlaybackHistory.normalizedURL(target, service: service) {
+            prepareRestore(snapshot, play: snapshot.wasPlaying)
+        }
+        retryURL = nil
+        isRecovering = true
+    }
+
+    func dismissPlaybackIssue() { playbackIssue = nil }
+
+    private func navigationFailed(_ error: Error) {
+        let error = error as NSError
+        guard error.code != NSURLErrorCancelled else { return }
+        bufferingTask?.cancel(); bufferingTask = nil; isLoading = false; isRecovering = false
+        let candidate = error.userInfo[NSURLErrorFailingURLErrorKey] as? URL
+        retryURL = candidate.flatMap { service.owns(host: $0.host ?? "") ? $0 : nil } ?? currentURL
+        switch error.code {
+        case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut:
+            playbackIssue = "The connection was interrupted. Reconnect, then retry this title."
+        default: playbackIssue = "This page could not load. Retry, or open it in Safari."
+        }
+    }
+
+    private func updatePlaybackHealth(_ state: VideoState) {
+        if let code = state.errorCode, code > 1 {
+            bufferingTask?.cancel(); bufferingTask = nil; isRecovering = false; retryURL = currentURL
+            switch code {
+            case 2: playbackIssue = "The video connection failed. Reconnect, then retry playback."
+            case 3: playbackIssue = "The player could not decode this video. Retry, or try Safari."
+            default: playbackIssue = "This player could not load the video format. Try its controls or open the title in Safari."
+            }
+        } else if state.playing && !state.waiting {
+            bufferingTask?.cancel(); bufferingTask = nil; playbackIssue = nil; isRecovering = false
+        } else if state.waiting && !isSuspended && bufferingTask == nil {
+            bufferingTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(12))
+                guard !Task.isCancelled, let self, self.video.waiting, !self.isSuspended else { return }
+                self.playbackIssue = "Playback is taking longer to buffer. You can keep waiting or retry."
+                self.retryURL = self.currentURL
+            }
+        } else if !state.waiting {
+            bufferingTask?.cancel(); bufferingTask = nil
+        }
     }
 
     private func createWebView() -> WKWebView {
