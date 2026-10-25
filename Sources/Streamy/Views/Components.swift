@@ -90,12 +90,13 @@ struct Shelf<Content: View>: View {
 
 /// Lifts a card slightly on pointer hover and shows the pointing-hand cursor.
 struct HoverHighlight: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
     func body(content: Content) -> some View {
         content
             .brightness(hovering ? 0.03 : 0)
-            .scaleEffect(hovering ? 1.015 : 1)
-            .animation(.easeOut(duration: 0.15), value: hovering)
+            .scaleEffect(hovering && !reduceMotion ? 1.015 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovering)
             .onHover { hovering = $0 }
     }
 }

@@ -95,6 +95,11 @@ struct StreamyCommands: Commands {
             Button("Play / Pause") { store.playbackCommand("toggle") }.keyboardShortcut("p", modifiers: [.command, .option])
             Button("Back 10 Seconds") { store.playbackCommand("seek", value: -10) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
             Button("Forward 10 Seconds") { store.playbackCommand("seek", value: 10) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+            Button("Go Live") { store.playbackCommand("live") }
+                .keyboardShortcut("l", modifiers: [.command, .option])
+                .disabled(store.activeVideo?.canGoLive != true)
+            Button("Retry Playback") { store.selectedController.retryPlayback() }
+                .disabled(store.showsHome || store.showsSearch || store.showsWatchlist)
             Button("Picture in Picture") { store.playbackCommand("pip") }.disabled(store.activeVideo?.canPictureInPicture != true)
             Button(store.miniPlayer ? "Exit Mini-player" : "Mini-player") { store.toggleMiniPlayer() }.disabled(store.activeVideo?.hasVideo != true)
             Button("Playback Quality…") { store.showsDiagnostics = true }

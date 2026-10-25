@@ -8,7 +8,7 @@ struct ContentView: View {
     let catalog: CatalogStore
 
     @AppStorage("lastSelectedService") private var lastSelectedService = StreamingService.netflix.rawValue
-    @AppStorage("defaultStartService") private var defaultStartService = "home"
+    @AppStorage("defaultStartService") private var defaultStartService = "lastSession"
     @AppStorage("serviceOrder") private var serviceOrder = ""
     @AppStorage("visibleServices") private var visibleServices = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
     @State private var focusMode = false
@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var playbackViewportPinned = false
     @AppStorage("automaticViewingMode") private var automaticViewing = true
     @State private var automaticModeDismissed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var controlsHaveFocus = false
     @State private var pointerActive = true
@@ -68,7 +69,9 @@ struct ContentView: View {
         .onDisappear { hideControls?.cancel(); store.flushHistory() }
         .background(.windowBackground)
         .onAppear {
-            if defaultStartService == "home" { store.showHome() } else { store.restoreSelection(from: defaultStartService) }
+            if defaultStartService == "lastSession" { store.restoreLastSession() }
+            else if defaultStartService == "home" { store.showHome() }
+            else { store.restoreSelection(from: defaultStartService) }
             if !store.showsHome, !servicesInSidebar.contains(store.selectedService), let first = servicesInSidebar.first {
                 store.select(first)
             }
@@ -155,10 +158,10 @@ struct ContentView: View {
                             PlaybackControls(store: store, onToggleSidebar: toggleSidebar, onExitViewing: { if isViewing { exitViewing() } else { focusMode = true } }, isViewing: isViewing, sidebarVisible: usesPlaybackDrawer && playbackSidebarOpen, onFocusChanged: { controlsHaveFocus = $0 })
                                 .frame(maxWidth: 780)
                                 .padding(.horizontal, 20).padding(.bottom, 18)
-                                .transition(.opacity.combined(with: .offset(y: 6)))
+                                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
                         }
                     }
-                    .animation(.easeOut(duration: 0.2), value: showsControls)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: showsControls)
                 }
                 .overlay(alignment: .top) {
                     if let message = controller.commandMessage {
@@ -175,6 +178,11 @@ struct ContentView: View {
                         .padding(.top, isViewing ? 14 : 48).padding(.horizontal, 20)
                         .frame(maxWidth: 640)
                         .transition(.opacity)
+                    }
+                }
+                .overlay(alignment: .center) {
+                    if controller.playbackIssue != nil || controller.isRecovering {
+                        PlaybackRecoveryBanner(controller: controller, onOpenInSafari: { store.openCurrentInSafari() }).padding(20)
                     }
                 }
                 .onContinuousHover { phase in

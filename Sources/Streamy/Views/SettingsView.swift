@@ -11,7 +11,7 @@ struct SettingsView: View {
     @State private var token = ""
     @State private var destinationKey = ""
     @AppStorage("destinationMonthlyCap") private var destinationCap = 900
-    @AppStorage("defaultStartService") private var defaultStartService = "home"
+    @AppStorage("defaultStartService") private var defaultStartService = "lastSession"
     @AppStorage("visibleServices") private var visibleServices = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
     @State private var pendingClear: StreamingService?
     @State private var clearMessage: String?
@@ -40,9 +40,13 @@ struct SettingsView: View {
         Form {
             Section {
                 Picker("Open on launch", selection: $defaultStartService) {
+                    Text("Last session").tag("lastSession")
                     Text("Home").tag("home")
                     ForEach(store.services) { service in Text(service.displayName).tag(service.rawValue) }
                 }
+            }
+            if let error = store.sessions.error {
+                Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
             }
             Section("Viewing") {
                 Toggle(isOn: $automaticViewing) {

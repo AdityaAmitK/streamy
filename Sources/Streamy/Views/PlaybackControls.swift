@@ -16,11 +16,13 @@ struct PlaybackControls: View {
 
     private var video: VideoState { store.selectedController.video }
     /// A finite duration means a seekable timeline; live or unreported streams report zero.
-    private var hasTimeline: Bool { video.duration > 0 }
+    private var hasTimeline: Bool { !video.isLive && video.duration > 0 }
 
     var body: some View {
         VStack(spacing: 6) {
-            if hasTimeline { timeline }
+            if video.isLive {
+                LivePlaybackStatus(video: video) { store.playbackCommand("live") }
+            } else if hasTimeline { timeline }
             ViewThatFits(in: .horizontal) {
                 controls(compact: store.miniPlayer)
                 controls(compact: true)
@@ -70,7 +72,7 @@ struct PlaybackControls: View {
                 if !compact {
                     Text(store.selectedController.title).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                         .frame(maxWidth: 220, alignment: .leading)
-                } else if !hasTimeline && video.position > 0 {
+                } else if !video.isLive && !hasTimeline && video.position > 0 {
                     Text(video.timeLabel).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
@@ -90,7 +92,7 @@ struct PlaybackControls: View {
             .fixedSize()
 
             HStack(spacing: 10) {
-                if !compact && !hasTimeline && video.position > 0 {
+                if !compact && !video.isLive && !hasTimeline && video.position > 0 {
                     Text(video.timeLabel).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 iconButton(video.muted || video.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill",
@@ -113,6 +115,10 @@ struct PlaybackControls: View {
             Button(isViewing ? "Exit Viewing Mode" : "Enter Viewing Mode", action: onExitViewing)
             Divider()
             Button(video.captionsEnabled ? "Hide Captions" : "Show Captions") { store.playbackCommand("captions") }.disabled(!video.hasCaptions)
+            if video.isLive {
+                Button("Go Live") { store.playbackCommand("live") }.disabled(!video.canGoLive)
+            }
+            Button("Retry Playback") { store.selectedController.retryPlayback() }
             Button("Picture in Picture") { store.playbackCommand("pip") }.disabled(!video.canPictureInPicture)
             Button(store.miniPlayer ? "Exit Mini-player" : "Mini-player") { store.toggleMiniPlayer() }
             Button("Full Screen") { store.playbackCommand("fullscreen") }

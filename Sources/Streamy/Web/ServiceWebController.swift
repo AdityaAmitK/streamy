@@ -188,6 +188,8 @@ final class ServiceWebController {
         restoredSession = nil
         pendingSearch = nil
         playbackIssue = nil
+        retryURL = nil
+        isRecovering = false
         bufferingTask?.cancel(); bufferingTask = nil
         video = VideoState()
         commandMessage = nil
