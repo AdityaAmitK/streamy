@@ -4,6 +4,7 @@ import SwiftUI
 struct StreamyApp: App {
     @State private var store = WebViewStore()
     @State private var favorites = FavoritesStore()
+    @State private var catalog = CatalogStore()
 
     init() {
         // ⌃⌘F is "Fit Window to Video"; move the system full-screen item to ⌥⌃⌘F (Globe+F still works).
@@ -11,8 +12,9 @@ struct StreamyApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Streamy") {
-            ContentView(store: store, favorites: favorites)
+        Window("Streamy", id: "main") {
+            ContentView(store: store, favorites: favorites, catalog: catalog)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in store.flushHistory() }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 800)
@@ -21,7 +23,7 @@ struct StreamyApp: App {
         }
 
         Settings {
-            SettingsView()
+            SettingsView(catalog: catalog, store: store)
         }
     }
 }
@@ -40,7 +42,7 @@ struct StreamyCommands: Commands {
         }
 
         CommandGroup(after: .sidebar) {
-            ForEach(Array(StreamingService.ordered(serviceOrder).prefix(9).enumerated()), id: \.element) { index, service in
+            ForEach(Array(StreamingService.ordered(serviceOrder).filter { store.services.contains($0) }.prefix(9).enumerated()), id: \.element) { index, service in
                 Button(service.displayName) {
                     store.select(service)
                 }
@@ -49,6 +51,8 @@ struct StreamyCommands: Commands {
         }
 
         CommandMenu("Navigate") {
+            Button("Search Titles") { store.showSearch() }.keyboardShortcut("k", modifiers: .command)
+            Divider()
             Button("Back") {
                 store.goBack()
             }
@@ -88,6 +92,13 @@ struct StreamyCommands: Commands {
         }
 
         CommandMenu("Video") {
+            Button("Play / Pause") { store.playbackCommand("toggle") }.keyboardShortcut("p", modifiers: [.command, .option])
+            Button("Back 10 Seconds") { store.playbackCommand("seek", value: -10) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+            Button("Forward 10 Seconds") { store.playbackCommand("seek", value: 10) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+            Button("Picture in Picture") { store.playbackCommand("pip") }.disabled(store.activeVideo?.canPictureInPicture != true)
+            Button(store.miniPlayer ? "Exit Mini-player" : "Mini-player") { store.toggleMiniPlayer() }.disabled(store.activeVideo?.hasVideo != true)
+            Button("Playback Quality…") { store.showsDiagnostics = true }
+            Divider()
             Toggle("Zoom to Fill", isOn: Binding(
                 get: { store.selectedController.fillsVideo },
                 set: { store.setFillsVideo($0) }

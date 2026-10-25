@@ -1,0 +1,92 @@
+# Streamy viewing experience
+
+## What is included
+
+1. Playback diagnostics: intrinsic resolution, seconds buffered, dropped/total frames when reported, and buffering-event count. Bitrate, HDR status, DRM limits, and network speed are explicitly unknown.
+2. Saved quality targets per service, with provider-specific guidance and a Netflix playback-settings link. These are advisory targets; there is no supported universal API to force a provider's stream quality.
+3. Remembered Streamy/Safari destinations per service, with a Safari comparison action and Netflix UHD compatibility guidance.
+4. Local playback history, progress, completion, and resume. History requires a detected viewing page and finite video duration. Catalog previews are excluded by viewing-page heuristics. Ads are not reliably distinguishable from content, so resume waits for a matching URL and approximately matching duration. Live streams are not saved as resumable episodes.
+5. A content-first Home, with Continue Watching, artwork, Watchlist, followed series, upcoming episode dates, and compact service shortcuts. Existing Watchlist data is preserved. Existing page visits do not become fabricated playback progress.
+6. Native search across playback history and Watchlist, provider search actions, and optional TMDB movie/series discovery with regional JustWatch availability. TMDB's provided watch link supplies provider links; service search actions are labeled as searches, not direct playback or proof of availability.
+7. App-level play/pause, ten-second seek, volume, mute, exposed captions, macOS Now Playing, and media-key handlers. Provider controls remain the fallback for unsupported operations.
+8. Picture in Picture when exposed by the player, plus a floating mini-player using the existing window and web view. Mini-player restores the previous window frame on exit. Leave full screen before entering it.
+9. Suspension of background media, prevention of overlapping playback, inactive ambient-sampling suppression, fewer recents writes, and optional unloading after 30 idle minutes. Unloading is off by default and discards in-memory website state, while keeping cookies and the last URL. There are no measured performance claims yet.
+10. Automatic viewing mode for detected viewing pages, with hidden app navigation, pointer-revealed controls, keyboard access, and an explicit navigation exit. VoiceOver and focused controls prevent automatic control hiding. Provider layouts, deeply nested frames, shadow-root players, and protected media can limit integration.
+
+## Setup and shortcuts
+
+Open Settings → Catalog discovery and enter a TMDB **API Read Access Token** from https://www.themoviedb.org/settings/api. It is saved in macOS Keychain, not in preferences or repository files. Select the country used for provider availability. Without a token, playback, local library search, and provider search remain usable.
+
+Search terms and selected title IDs are sent to TMDB when catalog discovery is enabled. Posters load from TMDB or provider-supplied artwork URLs. Local viewing history is not uploaded to the catalog. Upcoming episode air dates are not guarantees of regional streaming release dates.
+
+- ⌘K: Search titles.
+- ⌘⌥P: Play/pause the selected service.
+- ⌘⌥← / ⌘⌥→: Seek backward/forward ten seconds.
+- ⇧⌘F: Enter/leave viewing mode.
+- Video menu: PiP, Mini-player, Playback Quality, window fitting, and existing video preferences.
+- Space: the website's normal playback behavior when its player has focus; app-wide controls are available from the Video menu and media keys.
+
+Quality preferences do not bypass provider restrictions. Netflix's documented UHD requirements are at https://help.netflix.com/en/node/55764. A Safari user-agent string alone does not establish equivalent embedded-WebKit playback support.
+
+## Validation and manual review
+
+Only compile, JavaScript syntax, diff, packaging, and signing checks are performed during implementation. No test code or runtime self-check scaffolding is added. No signed-in provider playback is exercised.
+
+Recommended manual checks before release:
+
+- Play one real title per service; distinguish title playback from trailers and ads. Check diagnostics and compare the same title in Safari on the same display, plan, and quality setting. Record startup time, stalls, resolution, and CPU before claiming an improvement.
+- Pause and resume through Home, service switching, window close/reopen, and app relaunch. Confirm the correct episode and position; verify ads do not receive the saved seek. Check completed titles and live playback separately.
+- Exercise media keys and Now Playing while Streamy is active, while another app has focus, and while PiP continues during browsing. Confirm one audible service at a time.
+- Exercise PiP, viewing mode, provider captions, full screen, mini-player entry/exit, resizing, and display changes. Confirm the provider's controls are recoverable when an app action is unavailable.
+- Try each provider search action, including SonyLIV, ZEE5, and JioHotstar; their web routes may change independently of Streamy. Use the provider's own search if its query URL stops working.
+- Enter/remove/replace a TMDB token, search rapidly, switch availability country, follow/unfollow a series, and disconnect the network. Check cancellation, empty/error states, subscription versus rental labels, and episode-date caveats.
+- With idle unloading enabled, leave a background service suspended for 30 minutes, reopen it, and confirm cookies persist and Continue Watching can restore recorded progress.
+- Check narrow windows, light/dark appearance, keyboard navigation, VoiceOver labels, focus while controls auto-hide, and larger system text.
+
+## Credits
+
+Catalog data and posters: TMDB. Regional availability: JustWatch through TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+The bundled TMDB logo is the official blue short logo, downloaded from https://www.themoviedb.org/assets/2/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg and converted to PNG without changing its colors or aspect ratio. Attribution appears in Settings → Credits and catalog views.
+
+## Sources and catalog handoff
+
+Home now uses a prominent resume card and popular-film discovery, hides empty library shelves, and keeps source shortcuts compact. Discovery is catalog popularity, not a promise that a film is included in your subscriptions. Title details check availability for the selected country.
+
+Use **Manage sources** in the sidebar (or **Settings → Sources**) to enable FanCode, hide/show sources, or add a custom HTTPS website. Custom sources support a name, a home URL, optional search URL containing `{query}`, additional sign-in domains, and alternate TMDB provider names. Edit preserves the source ID. Existing watchlist/history source strings are retained by the new source model. Each source keeps its existing web view during normal switching.
+
+**Find** opens the named source inside Streamy and fills an exposed search field when possible. If no field is exposed, the app shows the title to search manually. This is a search action, not a fabricated title deep link.
+
+**Choose provider** opens TMDB's supplied watch page in an app sheet. Actual provider navigations, including redirects and new-window links, are handed to the matching persistent Streamy source. Unsupported app-only schemes and network errors have an explicit fallback. Provider availability and deep-link data are documented at https://developer.themoviedb.org/reference/tv-series-watch-providers. A per-source Safari destination still takes precedence.
+
+Additional manual review: add and edit a source, relaunch and confirm it persists, toggle FanCode, check sign-in/subdomains, and open a Loki provider link from the guide. Check both the direct-source search fallback and guide errors. Inspect Home at wide and narrow sizes, including discovery loading/failure and an empty library. These runtime checks have not been performed during implementation.
+
+FanCode's bundled favicon comes from its official homepage: https://www.fancode.com/skillup-uploads/fc-web-logo/favicon.png.
+
+## Movie of the Night destinations and request budget
+
+Enter your **Movie of the Night developer-portal** API key in Settings → Exact streaming links. The key is saved in Keychain. This integration uses `https://api.movieofthenight.com/v4` with the documented `X-API-Key` header, not RapidAPI. No key is accepted in chat, logs, or repository configuration.
+
+TMDB remains the search/discovery source. Only opening a catalog title detail can request paid availability. The lookup uses its existing `movie/<id>` or `tv/<id>` TMDB identity as an encoded path parameter and `series_granularity=show`; there is no paid title search, country/service discovery, Home prefetch, or episode lookup. The returned `link` is preserved, including its query parameters, and opened directly in a matching Streamy source or in the default browser for an unconfigured provider. An Open button opens the provider page; it does not purchase a rental or subscription. Bookmarks can save the exact provider link. Catalog search fallbacks remain explicitly labeled.
+
+The on-disk `streaming-destinations-v1.json` stores minimal availability fields for up to 500 titles, including all returned countries. Results are reused for seven days across relaunches and country changes. A 404 is cached for one day. Expired offers are excluded. Failed requests do not overwrite successful cached data. Stale cached links remain usable if refresh fails, with their age/error visible. Refresh links is an explicit action labeled as one request.
+
+Concurrent requests for the same title share one task. Closing the sheet does not cancel a paid lookup and cause another request on reopen. No automatic retries or redirects are followed. Per-title failures have a 60-second cooldown, invalid keys pause new calls until replaced, and a 429 pauses calls using Retry-After seconds or a conservative 24-hour default.
+
+A local cap defaults to **900 attempts per UTC calendar month**, configurable up to 1,000. Every attempt, including failed requests/timeouts, is reserved to disk before sending. A storage failure blocks new requests. Replacing/removing the key does not reset usage. This is a local estimate: it excludes use by other apps/devices, can differ from the provider's billing period, and is not the authoritative provider quota. Cached links still work after the cap is reached. No billable requests were made during implementation.
+
+Official contract: https://docs.movieofthenight.com/resource/shows and https://github.com/movieofthenight/streaming-availability-api/blob/main/openapi.yaml.
+
+## Playback layout corrections
+
+Zoom to Fill is now on by default for every source; an explicit per-source override remains available. Window auto-fitting defaults to off, matching its menu setting, so a short or vertical video does not unexpectedly resize the entire app. Viewing mode keeps the same NavigationSplitView/detail host and persistent web view, changing only sidebar visibility. Forced fixed-position theater CSS was removed because it can conflict with provider clipping and player layout.
+
+Browsing uses a single compact navigation row. Transport controls live in an adaptive bottom overlay, with secondary actions in the overflow menu. The web content respects the window safe area. TMDB and availability attribution appear only in Settings → Credits.
+
+Recommended manual checks: add the key through Settings; search and scroll Home while confirming the local attempt count stays unchanged; click one title (one attempt); reopen it and change country (zero new attempts); relaunch and reopen it (cached); use explicit Refresh (one attempt); open and bookmark the exact returned provider URL. Check a missing title, offline stale-cache fallback, cooldown, key rejection, and quota limits when practical. For playback, verify FanCode live video, YouTube shorts, and JioHotstar remain visible when entering/leaving viewing mode; check bottom controls and narrow windows. No runtime/provider validation or test code was added.
+
+## Sidebar during playback
+
+Once video is detected, the split-view sidebar stays collapsed for that source visit. Show navigation, the top-bar sidebar button, and ⌘S open a temporary 240-point navigation drawer over the existing viewport. The drawer does not exit viewing mode, add a header, resize/reparent the web view, or send a playback command. A brief loss of video metadata does not change the viewport width. Close navigation with its close button, by clicking outside, or Escape when the drawer has focus. Selecting a source/library destination closes the drawer. Browsing the library retains the regular split-view sidebar.
+
+Recommended manual check: play a JioHotstar live stream, open/close navigation repeatedly with its button and ⌘S, and confirm the web view's dimensions, playback position, and audio do not change. Check pause/resume, metadata transitions, narrow windows, choosing a source, and returning Home. Only compile/package/signature checks are performed for this change.

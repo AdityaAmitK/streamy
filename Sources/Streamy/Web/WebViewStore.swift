@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import WebKit
+import MediaPlayer
 
 /// Holds one persistent web view controller per streaming service and tracks which one is shown.
 /// Views read state from here; they should not own web views or routing logic.
@@ -9,20 +10,34 @@ import WebKit
 final class WebViewStore {
     private(set) var selectedService: StreamingService = .netflix
     private(set) var showsWatchlist = false
-    private(set) var showsHome = false
+    private(set) var showsHome = true
     let recents = RecentsStore()
+    let history = PlaybackHistory()
+    var showsSources = false
+    private(set) var sourcesRevision = 0
+    var services: [StreamingService] { _ = sourcesRevision; return StreamingService.allCases }
+    var showsSearch = false
+    var miniPlayer = false
+    var showsDiagnostics = false
+    @ObservationIgnored private var nowPlayingService: StreamingService?
+    @ObservationIgnored private var maintenance: Task<Void, Never>?
+    @ObservationIgnored private var remoteTargets: [(MPRemoteCommand, Any)] = []
 
     @ObservationIgnored private var controllers: [StreamingService: ServiceWebController] = [:]
 
     init() {
-        for service in StreamingService.allCases {
-            controllers[service] = ServiceWebController(service: service, route: { [weak self] decision, url in
-                self?.handleRoute(decision, url: url)
-            }, onPageChange: { [weak self] service, title, url in
-                self?.recents.record(service: service, title: title, url: url)
-            }, onVideoStart: { [weak self] service, _ in
-                self?.handleVideoStart(service)
-            })
+        configureRemoteCommands()
+        maintenance = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled, let self else { return }
+                if UserDefaults.standard.bool(forKey: "unloadIdleServices") {
+                    for service in StreamingService.allCases where service != self.selectedService {
+                        self.controller(for: service).unloadIfIdle(before: Date().addingTimeInterval(-1800))
+                    }
+                }
+                self.history.flush()
+            }
         }
     }
 
@@ -31,10 +46,34 @@ final class WebViewStore {
     }
 
     func controller(for service: StreamingService) -> ServiceWebController {
-        guard let controller = controllers[service] else {
-            preconditionFailure("No controller registered for \(service)")
-        }
+        if let controller = controllers[service] { return controller }
+        let controller = ServiceWebController(service: service, route: { [weak self] decision, url in
+            self?.handleRoute(decision, url: url)
+        }, onPageChange: { [weak self] service, title, url in
+            self?.recents.record(service: service, title: title, url: url)
+        }, onVideoUpdate: { [weak self] service, state in
+            self?.handleVideoUpdate(service, state)
+        }, onVideoStart: { [weak self] service, _ in self?.handleVideoStart(service) })
+        controllers[service] = controller
         return controller
+    }
+
+    func sourcesChanged() { sourcesRevision += 1 }
+
+    func saveSource(_ source: SourceDefinition) throws {
+        var sources = SourceDefinition.load()
+        if let index = sources.firstIndex(where: { $0.id == source.id }) { sources[index] = source }
+        else { sources.append(source) }
+        try SourceDefinition.save(sources)
+        let previous = UserDefaults.standard.string(forKey: "visibleServices") ?? StreamingService.builtIns.map(\.rawValue).joined(separator: ",")
+        var visible = previous.split(separator: ",").map(String.init)
+        if !visible.contains(source.id) { visible.append(source.id) }
+        UserDefaults.standard.set(visible.joined(separator: ","), forKey: "visibleServices")
+        if let service = StreamingService(rawValue: source.id) {
+            controllers[service]?.setSuspended(true)
+            controllers.removeValue(forKey: service)
+        }
+        sourcesChanged()
     }
 
     /// The service's persistent web view, created on first access.
@@ -45,23 +84,55 @@ final class WebViewStore {
     // MARK: Selection
 
     func select(_ service: StreamingService) {
+        if service.prefersSafari {
+            openInSafari(controller(for: service).currentURL)
+            return
+        }
+        selectInternally(service)
+    }
+
+    func enableSource(_ service: StreamingService) {
+        let saved = UserDefaults.standard.string(forKey: "visibleServices") ?? services.map(\.rawValue).joined(separator: ",")
+        if !saved.split(separator: ",").contains(Substring(service.rawValue)) {
+            UserDefaults.standard.set(saved.isEmpty ? service.rawValue : saved + "," + service.rawValue, forKey: "visibleServices")
+        }
+    }
+
+    private func selectInternally(_ service: StreamingService) {
+        enableSource(service)
+        for other in StreamingService.allCases where other != service {
+            let controller = controller(for: other)
+            if !controller.video.pictureInPicture { controller.setSuspended(true) }
+        }
+        controller(for: service).setSuspended(false)
         selectedService = service
         showsWatchlist = false
         showsHome = false
+        showsSearch = false
+        if nowPlayingService == nil || nowPlayingService == service || !controller(for: nowPlayingService ?? service).video.pictureInPicture {
+            updateNowPlaying(service: service, state: controller(for: service).video)
+        }
     }
 
     func showWatchlist() {
+        pauseForLibrary()
+        miniPlayer = false
+        showsSearch = false
         showsWatchlist = true
         showsHome = false
     }
 
     func showHome() {
+        pauseForLibrary()
+        miniPlayer = false
+        showsSearch = false
         showsWatchlist = false
         showsHome = true
     }
 
     func show(_ section: AppSection) {
         switch section {
+        case .search: showSearch()
         case .home: showHome()
         case .service(let service): select(service)
         case .watchlist: showWatchlist()
@@ -76,15 +147,62 @@ final class WebViewStore {
 
     /// Switches to `service` and loads `url` in its view.
     func open(_ url: URL, in service: StreamingService) {
+        if service.prefersSafari { openInSafari(url); return }
+        selectInternally(service)
         controller(for: service).load(url)
-        select(service)
     }
+
+    func source(for destination: StreamingDestination) -> StreamingService? {
+        if let host = destination.url?.host, let source = services.first(where: { $0.owns(host: host) }) { return source }
+        return services.first { $0.matchesCatalogProvider(destination.service.name) }
+    }
+
+    func openDestination(_ destination: StreamingDestination) {
+        guard let url = destination.url else { return }
+        if let source = source(for: destination) { open(url, in: source) }
+        else { ExternalLinks.openInDefaultBrowser(url) }
+    }
+
+    func searchTitle(_ title: String, in service: StreamingService) {
+        if service.prefersSafari { openInSafari(service.searchURL(for: title)); return }
+        selectInternally(service)
+        controller(for: service).searchTitle(title)
+    }
+
+    func resume(_ item: PlaybackItem) {
+        if item.service.prefersSafari { openInSafari(item.url); return }
+        selectInternally(item.service)
+        controller(for: item.service).resume(item)
+    }
+
+    func showSearch() { pauseForLibrary(); showsSearch = true; showsHome = false; showsWatchlist = false; miniPlayer = false }
+
+    func playbackCommand(_ action: String, value: Double = 0) {
+        if action == "play" || action == "toggle" { selectedController.setSuspended(false) }
+        selectedController.command(action, value: value)
+    }
+
+    private func pauseForLibrary() {
+        if !selectedController.video.pictureInPicture { selectedController.setSuspended(true) }
+        history.flush()
+    }
+
+    func toggleMiniPlayer() {
+        guard activeVideo?.hasVideo == true else { return }
+        if selectedController.webView.window?.styleMask.contains(.fullScreen) == true || selectedController.video.inFullscreen {
+            selectedController.showMessage("Exit full screen before entering Mini-player.")
+            return
+        }
+        miniPlayer.toggle()
+    }
+
+    func flushHistory() { history.flush() }
 
     // MARK: Navigation commands for the selected service
 
     /// ⌘W: pause the current service and return to Home; on Home or Watchlist, close the window.
     func closeCurrent() {
-        if showsHome || showsWatchlist {
+        if showsHome || showsWatchlist || showsSearch {
             NSApp.keyWindow?.performClose(nil)
         } else {
             selectedController.pauseMedia()
@@ -93,22 +211,28 @@ final class WebViewStore {
     }
 
     func goBack() {
-        guard !showsWatchlist else { return }
+        guard !showsWatchlist && !showsHome && !showsSearch else { return }
         selectedController.goBack()
     }
 
     func goForward() {
-        guard !showsWatchlist else { return }
+        guard !showsWatchlist && !showsHome && !showsSearch else { return }
         selectedController.goForward()
     }
 
     func reload() {
-        guard !showsWatchlist else { return }
+        guard !showsWatchlist && !showsHome && !showsSearch else { return }
         selectedController.reload()
     }
 
     func openCurrentInSafari() {
-        ExternalLinks.openInSafari(selectedController.currentURL)
+        openInSafari(selectedController.currentURL)
+    }
+
+    private func openInSafari(_ url: URL) {
+        for service in StreamingService.allCases { controller(for: service).setSuspended(true) }
+        history.flush()
+        ExternalLinks.openInSafari(url)
     }
 
     func copyCurrentLink() {
@@ -120,16 +244,16 @@ final class WebViewStore {
     /// Saves the selected service's current page to the watchlist. Returns `false` if it was already saved.
     @discardableResult
     func addCurrentPageToWatchlist(_ favorites: FavoritesStore) -> Bool {
-        guard !showsWatchlist else { return false }
+        guard !showsWatchlist && !showsHome && !showsSearch else { return false }
         let controller = selectedController
-        return favorites.add(title: controller.title, service: controller.service, url: controller.currentURL)
+        return favorites.add(title: controller.title, service: controller.service, url: controller.currentURL, artwork: controller.video.artwork)
     }
 
     // MARK: Video
 
     /// The selected service's video, or nil on Home and Watchlist.
     var activeVideo: VideoState? {
-        showsHome || showsWatchlist ? nil : selectedController.video
+        showsHome || showsWatchlist || showsSearch ? nil : selectedController.video
     }
 
     func setFillsVideo(_ enabled: Bool) {
@@ -147,6 +271,69 @@ final class WebViewStore {
     func fitWindowToVideo() {
         guard let video = activeVideo, !video.inFullscreen, let aspectRatio = video.aspectRatio else { return }
         WindowFitter.fit(webView: selectedController.webView, aspectRatio: aspectRatio)
+    }
+
+    private func handleVideoUpdate(_ service: StreamingService, _ state: VideoState) {
+        let controller = controller(for: service)
+        if !controller.isAwaitingResume {
+            history.record(service: service, url: state.pageURL ?? controller.currentURL, title: state.pageTitle.isEmpty ? controller.title : state.pageTitle, state: state)
+        }
+        if service != selectedService {
+            if state.playing && selectedController.video.playing { controller.setSuspended(true); return }
+            if state.pictureInPicture && state.playing || nowPlayingService == service {
+                updateNowPlaying(service: service, state: state)
+            }
+            return
+        }
+        if state.playing {
+            for other in StreamingService.allCases where other != service { self.controller(for: other).setSuspended(true) }
+        }
+        updateNowPlaying(service: service, state: state)
+    }
+
+    private func updateNowPlaying(service: StreamingService, state: VideoState) {
+        let controller = controller(for: service)
+        if state.hasVideo {
+            nowPlayingService = service
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+                MPMediaItemPropertyTitle: state.pageTitle.isEmpty ? controller.title : state.pageTitle,
+                MPMediaItemPropertyArtist: service.displayName,
+                MPMediaItemPropertyPlaybackDuration: state.duration,
+                MPNowPlayingInfoPropertyElapsedPlaybackTime: state.position,
+                MPNowPlayingInfoPropertyPlaybackRate: state.playing ? 1.0 : 0.0,
+            ]
+            MPNowPlayingInfoCenter.default().playbackState = state.playing ? .playing : .paused
+        } else {
+            nowPlayingService = nil
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
+        }
+    }
+
+    private func remotePlaybackCommand(_ action: String, value: Double = 0) {
+        let target = controller(for: nowPlayingService ?? selectedService)
+        if action == "play" || action == "toggle" { target.setSuspended(false) }
+        target.command(action, value: value)
+    }
+
+    private func configureRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        for (command, action) in [(center.togglePlayPauseCommand, "toggle"), (center.playCommand, "play"), (center.pauseCommand, "pause")] {
+            let target = command.addTarget { [weak self] _ in
+                Task { @MainActor in self?.remotePlaybackCommand(action) }
+                return .success
+            }
+            remoteTargets.append((command, target))
+        }
+        center.skipForwardCommand.preferredIntervals = [10]
+        center.skipBackwardCommand.preferredIntervals = [10]
+        for (command, seconds) in [(center.skipForwardCommand, 10.0), (center.skipBackwardCommand, -10.0)] {
+            let target = command.addTarget { [weak self] _ in
+                Task { @MainActor in self?.remotePlaybackCommand("seek", value: seconds) }
+                return .success
+            }
+            remoteTargets.append((command, target))
+        }
     }
 
     private func handleVideoStart(_ service: StreamingService) {

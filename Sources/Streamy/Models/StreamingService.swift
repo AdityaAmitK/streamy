@@ -1,17 +1,29 @@
 import AppKit
 import SwiftUI
 
-/// The streaming services Streamy hosts. Each one maps to a persistent web view
-/// that loads the service's official website.
-enum StreamingService: String, CaseIterable, Identifiable, Hashable, Codable, Sendable {
-    case netflix
-    case youtube
-    case sonyliv
-    case primevideo
-    case zee5
-    case jiohotstar
-
+/// A stable source identity. String coding preserves existing watchlists and history.
+struct StreamingService: RawRepresentable, CaseIterable, Identifiable, Hashable, Codable, Sendable {
+    let rawValue: String
+    init?(rawValue: String) {
+        guard !rawValue.isEmpty else { return nil }
+        self.rawValue = rawValue
+    }
+    private init(_ value: String) { rawValue = value }
+    static let netflix = Self("netflix")
+    static let youtube = Self("youtube")
+    static let sonyliv = Self("sonyliv")
+    static let primevideo = Self("primevideo")
+    static let zee5 = Self("zee5")
+    static let jiohotstar = Self("jiohotstar")
+    static let fancode = Self("fancode")
+    static let builtIns: [Self] = [.netflix, .youtube, .sonyliv, .primevideo, .zee5, .jiohotstar, .fancode]
+    static var allCases: [Self] { builtIns + SourceDefinition.load().filter { !$0.archived }.compactMap { Self(rawValue: $0.id) } }
     var id: String { rawValue }
+    var isCustom: Bool { !Self.builtIns.contains(self) }
+    var definition: SourceDefinition? { SourceDefinition.load().first { $0.id == rawValue } }
+
+    init(from decoder: Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
+    func encode(to encoder: Encoder) throws { var container = encoder.singleValueContainer(); try container.encode(rawValue) }
 
     var displayName: String {
         switch self {
@@ -21,9 +33,10 @@ enum StreamingService: String, CaseIterable, Identifiable, Hashable, Codable, Se
         case .primevideo: "Prime Video"
         case .zee5: "ZEE5"
         case .jiohotstar: "JioHotstar"
+        case .fancode: "FanCode"
+        default: definition?.name ?? "Removed source"
         }
     }
-
     var homeURL: URL {
         switch self {
         case .netflix: URL(string: "https://www.netflix.com/browse")!
@@ -32,11 +45,10 @@ enum StreamingService: String, CaseIterable, Identifiable, Hashable, Codable, Se
         case .primevideo: URL(string: "https://www.primevideo.com")!
         case .zee5: URL(string: "https://www.zee5.com")!
         case .jiohotstar: URL(string: "https://www.hotstar.com/in")!
+        case .fancode: URL(string: "https://www.fancode.com")!
+        default: definition?.url ?? URL(string: "about:blank")!
         }
     }
-
-    /// Hosts that belong to this service. Navigations to these hosts stay in the service's view.
-    /// Includes the sign-in hosts each service relies on, so login flows are not bounced out to the browser.
     var allowedHostSuffixes: [String] {
         switch self {
         case .netflix: ["netflix.com"]
@@ -45,53 +57,63 @@ enum StreamingService: String, CaseIterable, Identifiable, Hashable, Codable, Se
         case .primevideo: ["primevideo.com", "amazon.com", "amazon.in", "amazon.co.uk"]
         case .zee5: ["zee5.com"]
         case .jiohotstar: ["hotstar.com", "jiohotstar.com"]
+        case .fancode: ["fancode.com"]
+        default: definition?.domains ?? []
         }
     }
-
-    var symbolName: String {
-        switch self {
-        case .netflix: "film.fill"
-        case .youtube: "play.rectangle.fill"
-        case .sonyliv: "tv.fill"
-        case .primevideo: "play.tv.fill"
-        case .zee5: "sparkles.tv.fill"
-        case .jiohotstar: "star.fill"
-        }
-    }
-
+    var symbolName: String { self == .youtube ? "play.rectangle.fill" : self == .fancode ? "sportscourt.fill" : "play.tv.fill" }
     var accentColor: Color {
         switch self {
-        case .netflix: Color(red: 0.90, green: 0.04, blue: 0.08)
-        case .youtube: Color(red: 1.00, green: 0.00, blue: 0.00)
-        case .sonyliv: Color(red: 0.96, green: 0.42, blue: 0.11)
-        case .primevideo: Color(red: 0.00, green: 0.66, blue: 0.88)
-        case .zee5: Color(red: 0.51, green: 0.19, blue: 0.78)
-        case .jiohotstar: Color(red: 0.20, green: 0.33, blue: 0.95)
+        case .netflix, .youtube: .red
+        case .sonyliv, .fancode: .orange
+        case .primevideo: .cyan
+        case .zee5: .purple
+        case .jiohotstar: .indigo
+        default: .secondary
         }
     }
-
-    /// The service's real app icon, bundled from its official site (Resources/ServiceIcons/<rawValue>.png).
     var iconImage: NSImage? {
         guard let url = Bundle.main.url(forResource: rawValue, withExtension: "png", subdirectory: "ServiceIcons") else { return nil }
         return NSImage(contentsOf: url)
     }
-
-    /// True when `host` is this service's own domain or a subdomain of it.
     func owns(host: String) -> Bool {
         let host = host.lowercased()
-        return allowedHostSuffixes.contains { suffix in
-            host == suffix || host.hasSuffix("." + suffix)
+        return allowedHostSuffixes.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+    static func ordered(_ savedOrder: String) -> [Self] {
+        let available = allCases
+        var result: [Self] = []
+        for raw in savedOrder.split(separator: ",") {
+            if let service = Self(rawValue: String(raw)), available.contains(service), !result.contains(service) { result.append(service) }
         }
+        return result + available.filter { !result.contains($0) }
+    }
+    func matchesCatalogProvider(_ name: String) -> Bool {
+        let aliases: [String]
+        switch self {
+        case .jiohotstar: aliases = ["JioHotstar", "Hotstar", "Disney+ Hotstar"]
+        case .primevideo: aliases = ["Amazon Prime Video", "Prime Video", "Amazon Prime Video with Ads"]
+        default: aliases = [displayName] + (definition?.catalogNames ?? [])
+        }
+        func normalized(_ text: String) -> String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
+        return aliases.contains { normalized($0) == normalized(name) }
     }
 }
 
-extension StreamingService {
-    /// Services in the user's saved order (comma-separated raw values); unknown or missing ones are appended.
-    static func ordered(_ savedOrder: String) -> [StreamingService] {
-        var result: [StreamingService] = []
-        for raw in savedOrder.split(separator: ",") {
-            if let service = StreamingService(rawValue: String(raw)), !result.contains(service) { result.append(service) }
-        }
-        return result + allCases.filter { !result.contains($0) }
+struct SourceDefinition: Codable, Identifiable, Sendable {
+    var id: String
+    var name: String
+    var url: URL
+    var domains: [String]
+    var searchTemplate: String
+    var catalogNames: [String]
+    var archived = false
+    static let storageKey = "customSources"
+    static func load() -> [Self] {
+        guard let data = UserDefaults.standard.data(forKey: storageKey) else { return [] }
+        return (try? JSONDecoder().decode([Self].self, from: data)) ?? []
+    }
+    static func save(_ sources: [Self]) throws {
+        UserDefaults.standard.set(try JSONEncoder().encode(sources), forKey: storageKey)
     }
 }

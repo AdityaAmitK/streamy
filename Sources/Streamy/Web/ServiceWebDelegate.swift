@@ -5,6 +5,8 @@ import WebKit
 /// Routing decisions other than "stay" are passed to `route`, which the store handles.
 @MainActor
 final class ServiceWebDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
+    var onFinish: (@MainActor () -> Void)?
+    var onNavigation: (@MainActor () -> Void)?
     private let service: StreamingService
     private let route: @MainActor (RouteDecision, URL) -> Void
 
@@ -38,6 +40,12 @@ final class ServiceWebDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
             route(decision, url)
         }
     }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        onNavigation?()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onFinish?() }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webView.reload()

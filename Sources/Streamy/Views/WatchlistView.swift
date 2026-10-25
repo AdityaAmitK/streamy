@@ -30,6 +30,7 @@ struct WatchlistView: View {
     private func card(_ item: FavoriteItem) -> some View {
         Button { onOpen(item) } label: {
             VStack(alignment: .leading, spacing: 14) {
+                ContentArtwork(url: item.artwork, service: item.service).frame(height: 130).clipShape(.rect(cornerRadius: 8))
                 HStack { ServiceBadge(service: item.service, size: 38); Spacer(); Image(systemName: "arrow.up.right").foregroundStyle(.tertiary) }
                 Text(item.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
                 HStack {

@@ -17,7 +17,9 @@ final class RecentsStore {
 
     init(fileURL: URL? = nil) {
         self.fileURL = fileURL ?? FavoritesStore.defaultFileURL().deletingLastPathComponent().appendingPathComponent("recents.json")
-        if let data = try? Data(contentsOf: self.fileURL), let decoded = try? JSONDecoder().decode([RecentPage].self, from: data) {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let data = try? Data(contentsOf: self.fileURL), let decoded = try? decoder.decode([RecentPage].self, from: data) {
             items = decoded
         }
     }
@@ -65,6 +67,7 @@ struct FavoriteItem: Identifiable, Codable, Hashable, Sendable {
     var service: StreamingService
     var url: URL
     var dateAdded: Date
+    var artwork: URL? = nil
 }
 
 /// Watchlist persisted as JSON in Application Support/Streamy/watchlist.json.
@@ -102,7 +105,7 @@ final class FavoritesStore {
 
     /// Adds a page unless its URL is already saved. Returns `false` for duplicates.
     @discardableResult
-    func add(title: String, service: StreamingService, url: URL) -> Bool {
+    func add(title: String, service: StreamingService, url: URL, artwork: URL? = nil) -> Bool {
         guard !contains(url: url) else { return false }
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let item = FavoriteItem(
@@ -110,7 +113,7 @@ final class FavoritesStore {
             title: cleanTitle.isEmpty ? service.displayName : cleanTitle,
             service: service,
             url: url,
-            dateAdded: Date()
+            dateAdded: Date(), artwork: artwork
         )
         items.insert(item, at: 0)
         save()

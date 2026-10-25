@@ -6,7 +6,7 @@ import WebKit
 @MainActor
 @Observable
 final class ServiceWebController {
-    /// Desktop Safari user agent so services do not block or downgrade the embedded view.
+    /// Desktop identity for site compatibility; this does not grant Safari DRM or quality capabilities.
     static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 
     let service: StreamingService
@@ -22,24 +22,44 @@ final class ServiceWebController {
     /// Zoom to Fill for this service, persisted per service.
     private(set) var fillsVideo: Bool
 
+    private(set) var commandMessage: String?
+    private(set) var isSuspended = false
+    private(set) var lastUsed = Date()
+    @ObservationIgnored private var pendingSearch: String?
+    @ObservationIgnored private var frames: [String: WKFrameInfo] = [:]
+    @ObservationIgnored private var activeFrame: WKFrameInfo?
+    @ObservationIgnored private var activeFrameID: String?
+    @ObservationIgnored private var pageArtwork: URL?
+    @ObservationIgnored private var pendingResume: (url: URL, position: Double, duration: Double, deadline: Date)?
+    @ObservationIgnored private var restoreURL: URL?
     @ObservationIgnored private var storedWebView: WKWebView?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private let delegate: ServiceWebDelegate
     @ObservationIgnored private let onPageChange: @MainActor (StreamingService, String, URL) -> Void
+    @ObservationIgnored private let onVideoUpdate: @MainActor (StreamingService, VideoState) -> Void
     @ObservationIgnored private let onVideoStart: @MainActor (StreamingService, VideoState) -> Void
 
     init(
         service: StreamingService,
         route: @escaping @MainActor (RouteDecision, URL) -> Void,
         onPageChange: @escaping @MainActor (StreamingService, String, URL) -> Void,
+        onVideoUpdate: @escaping @MainActor (StreamingService, VideoState) -> Void,
         onVideoStart: @escaping @MainActor (StreamingService, VideoState) -> Void
     ) {
         self.service = service
         self.onPageChange = onPageChange
         self.onVideoStart = onVideoStart
+        self.onVideoUpdate = onVideoUpdate
         self.title = service.displayName
-        self.fillsVideo = UserDefaults.standard.bool(forKey: VideoPreferences.fillKey(for: service))
+        self.fillsVideo = UserDefaults.standard.object(forKey: VideoPreferences.fillKey(for: service)) as? Bool ?? true
         self.delegate = ServiceWebDelegate(service: service, route: route)
+        self.delegate.onFinish = { [weak self] in self?.applySearchTerm() }
+        self.delegate.onNavigation = { [weak self] in
+            guard let self else { return }
+            self.frames.removeAll(); self.activeFrame = nil; self.activeFrameID = nil
+            self.pageArtwork = nil; self.video = VideoState()
+            self.onVideoUpdate(self.service, self.video)
+        }
     }
 
     /// Turns Zoom to Fill on or off for this service and applies it to the page.
@@ -51,27 +71,62 @@ final class ServiceWebController {
 
     /// Pushes the current fill, ambient and accent settings to the page script. Safe to call before the page loads.
     func applyVideoSettings() {
+        configureVideo(in: nil)
+        for frame in frames.values where !frame.isMainFrame { configureVideo(in: frame) }
+    }
+
+    private func configureVideo(in frame: WKFrameInfo?) {
         guard let storedWebView else { return }
-        let accent = VideoAccent.hex(for: service)
-        let config = "{\"fill\":\(fillsVideo),\"ambient\":\(VideoPreferences.ambientGlow),\"accent\":\"\(accent)\"}"
-        storedWebView.evaluateJavaScript(
-            "window.__streamyVideo&&window.__streamyVideo.configure(\(config))",
-            in: nil,
-            in: .defaultClient,
-            completionHandler: nil
-        )
+        let settings: [String: Any] = [
+            "active": !isSuspended, "fill": fillsVideo, "ambient": VideoPreferences.ambientGlow,
+            "accent": VideoAccent.hex(for: service),
+        ]
+        storedWebView.callAsyncJavaScript("window.__streamyVideo?.configure(config);",
+                                         arguments: ["config": settings], in: frame, in: .defaultClient, completionHandler: nil)
     }
 
     /// Handles a message from the page script. Called on the main actor by `VideoMessageProxy`.
-    func receiveVideo(_ message: VideoMessage) {
+    func receiveVideo(_ message: VideoMessage, frame: WKFrameInfo) {
         switch message {
         case .ready:
-            applyVideoSettings()
-        case .state(let state):
+            configureVideo(in: frame)
+        case .state(var state):
+            if frames.count >= 32, frames[state.frameID] == nil,
+               let stale = frames.keys.first(where: { $0 != activeFrameID }) { frames.removeValue(forKey: stale) }
+            frames[state.frameID] = frame
+            if frame.isMainFrame { pageArtwork = state.artwork }
+            else {
+                state.pageURL = currentURL
+                state.pageTitle = title
+                state.artwork = pageArtwork ?? state.artwork
+            }
+            if state.hasVideo {
+                if video.hasVideo, activeFrameID != state.frameID {
+                    if video.playing && !state.playing { return }
+                    if video.playing == state.playing && video.area > state.area { return }
+                }
+                activeFrame = frame
+                activeFrameID = state.frameID
+            } else if video.hasVideo && activeFrameID != state.frameID { return }
             let previous = video
             video = state
             // Resuming after a pause keeps the same video, so only a new video or a new frame size counts.
             let isNewVideo = !previous.hasVideo || previous.videoWidth != state.videoWidth || previous.videoHeight != state.videoHeight
+            if let pending = pendingResume, Date() > pending.deadline {
+                pendingResume = nil
+                commandMessage = "The service did not expose the saved episode in time. Resume using its player controls."
+            }
+            onVideoUpdate(service, state)
+            if let pending = pendingResume, !isSuspended, state.hasVideo, state.duration > 0,
+               PlaybackHistory.normalizedURL(state.pageURL ?? currentURL, service: service) == pending.url,
+               abs(state.duration - pending.duration) < max(5, pending.duration * 0.02) {
+                pendingResume = nil
+                // Keep a provider-restored position when it is ahead of our local history.
+                if state.position + 5 < pending.position, pending.position < state.duration - 5 {
+                    command("position", value: pending.position)
+                }
+                command("play")
+            }
             if state.hasVideo, state.playing, isNewVideo {
                 onVideoStart(service, state)
             }
@@ -82,7 +137,7 @@ final class ServiceWebController {
     var webView: WKWebView {
         if let storedWebView { return storedWebView }
         let webView = createWebView()
-        webView.load(URLRequest(url: service.homeURL))
+        webView.load(URLRequest(url: restoreURL ?? service.homeURL))
         return webView
     }
 
@@ -93,23 +148,118 @@ final class ServiceWebController {
 
     /// Loads `url` in this service's view, creating the view if needed.
     func load(_ url: URL) {
+        pendingResume = nil
+        pendingSearch = nil
+        video = VideoState()
+        commandMessage = nil
         let webView = storedWebView ?? createWebView()
         webView.load(URLRequest(url: url))
     }
 
+    func searchTitle(_ query: String) {
+        load(service.searchURL(for: query))
+        pendingSearch = query
+    }
+
+    private func applySearchTerm() {
+        guard let query = pendingSearch, let webView = storedWebView,
+              service.owns(host: webView.url?.host ?? "") else { return }
+        pendingSearch = nil
+        webView.callAsyncJavaScript(#"""
+        return await new Promise(resolve => {
+          let finished = false;
+          let observer;
+          const complete = value => { if (finished) return; finished = true; observer?.disconnect(); clearTimeout(timeout); resolve(value); };
+          const fill = () => {
+            const field = [...document.querySelectorAll('input[type="search"], input[placeholder*="search" i], input[aria-label*="search" i]')].find(input => input.getBoundingClientRect().width > 0);
+            if (!field) return;
+            if (field.value !== query) {
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, query);
+              field.dispatchEvent(new Event('input', { bubbles: true }));
+              field.dispatchEvent(new Event('change', { bubbles: true }));
+              if (field.form) field.form.requestSubmit();
+            }
+            complete(true);
+          };
+          const timeout = setTimeout(() => complete(false), 8000);
+          observer = new MutationObserver(fill);
+          observer.observe(document.documentElement, { childList: true, subtree: true });
+          fill();
+        });
+        """#, arguments: ["query": query], in: nil, in: .defaultClient) { [weak self] result in
+            if case .success(let value) = result, value as? Bool == true { return }
+            self?.commandMessage = "Search for ‘\(query)’ using this source’s search control."
+        }
+    }
+
     func goBack() {
+        pendingResume = nil
         storedWebView?.goBack()
     }
 
     func goForward() {
+        pendingResume = nil
         storedWebView?.goForward()
     }
+
+    var isAwaitingResume: Bool { pendingResume != nil }
+
+    func resume(_ item: PlaybackItem) {
+        let current = PlaybackHistory.normalizedURL(currentURL, service: service)
+        if current != item.url || storedWebView == nil { load(item.url) }
+        pendingResume = (item.url, item.position, item.duration, Date().addingTimeInterval(90))
+        if video.hasVideo, abs(video.duration - item.duration) < max(5, item.duration * 0.02), current == item.url {
+            pendingResume = nil
+            command("position", value: item.position)
+            command("play")
+        }
+    }
+
+    func setSuspended(_ suspended: Bool) {
+        guard suspended != isSuspended else { return }
+        isSuspended = suspended
+        lastUsed = Date()
+        storedWebView?.setAllMediaPlaybackSuspended(suspended)
+        applyVideoSettings()
+    }
+
+    /// Opt-in idle unloading preserves cookies and the last page, but discards the site's in-memory state.
+    func unloadIfIdle(before date: Date) {
+        guard isSuspended, lastUsed < date, !video.pictureInPicture, storedWebView != nil else { return }
+        restoreURL = currentURL
+        storedWebView?.stopLoading()
+        storedWebView?.configuration.userContentController.removeScriptMessageHandler(forName: VideoScript.messageName, contentWorld: .defaultClient)
+        observations.removeAll()
+        frames.removeAll(); activeFrame = nil; activeFrameID = nil
+        storedWebView = nil
+        video = VideoState()
+        isLoading = false
+    }
+
+    func command(_ action: String, value: Double = 0) {
+        guard let storedWebView else { return }
+        commandMessage = nil
+        storedWebView.callAsyncJavaScript(
+            "if (!window.__streamyVideo) return 'No accessible video was found. Use the service’s player controls.'; return await window.__streamyVideo.command(action, value);",
+            arguments: ["action": action, "value": value], in: activeFrame, in: .defaultClient
+        ) { [weak self] result in
+            switch result {
+            case .success(let response): self?.commandMessage = response as? String
+            case .failure: self?.commandMessage = "The player did not respond. Use the service’s controls."
+            }
+        }
+    }
+
+    func showMessage(_ message: String) { commandMessage = message }
+
+    func dismissMessage() { commandMessage = nil }
 
     func pauseMedia() {
         storedWebView?.pauseAllMediaPlayback()
     }
 
     func reload() {
+        pendingResume = nil
         storedWebView?.reload()
     }
 
@@ -124,6 +274,7 @@ final class ServiceWebController {
         configuration.userContentController.add(VideoMessageProxy(target: self), contentWorld: .defaultClient, name: VideoScript.messageName)
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.setAllMediaPlaybackSuspended(isSuspended)
         webView.customUserAgent = Self.userAgent
         webView.allowsBackForwardNavigationGestures = true
         webView.isInspectable = true
@@ -156,6 +307,8 @@ final class ServiceWebController {
     }
 
     private func syncState(from webView: WKWebView) {
+        let previousURL = url
+        let previousTitle = title
         if let pageTitle = webView.title, !pageTitle.isEmpty {
             title = pageTitle
         } else {
@@ -166,6 +319,6 @@ final class ServiceWebController {
         estimatedProgress = webView.estimatedProgress
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
-        if let url = webView.url { onPageChange(service, title, url) }
+        if let url = webView.url, previousURL != url || previousTitle != title { onPageChange(service, title, url) }
     }
 }

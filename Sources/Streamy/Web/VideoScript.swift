@@ -1,6 +1,6 @@
 import WebKit
 
-/// The page-side half of the video features. Injected into the main frame of every service at document end.
+/// The page-side half of the video features. Injected into each frame of every service at document end.
 ///
 /// It finds the primary video (the largest visible one, preferring playing ones), reports its state to Swift,
 /// and applies two opt-in effects scoped by data attributes so the site's own layout is left alone:
@@ -12,7 +12,7 @@ enum VideoScript {
 
     @MainActor
     static func userScript() -> WKUserScript {
-        WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)
+        WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient)
     }
 
     static let source = #"""
@@ -28,6 +28,7 @@ enum VideoScript {
       const FALLBACK_OPACITY = '0.25';
       const CANVAS_ID = 'streamy-ambient';
       const root = document.documentElement;
+      const frameID = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
 
       const sheetText = `
         html[data-streamy-fill] [data-streamy-primary] { object-fit: cover !important; }
@@ -36,7 +37,7 @@ enum VideoScript {
       `;
       installStyles(sheetText);
 
-      const config = { fill: false, ambient: false, accent: '#808080' };
+      const config = { fill: true, ambient: false, accent: '#808080', active: true };
       let primary = null;
       let container = null;
       let canvas = null;
@@ -45,6 +46,11 @@ enum VideoScript {
       let scanTimer = 0;
       let reportTimer = 0;
       let lastReport = '';
+      let stalls = 0;
+      let waiting = false;
+      let lastProgressReport = 0;
+      let framesReadable = true;
+      let mediaKey = '';
 
       function installStyles(text) {
         try {
@@ -132,6 +138,7 @@ enum VideoScript {
         unmountAmbient();
         if (primary) primary.removeAttribute('data-streamy-primary');
         primary = null;
+        framesReadable = true;
       }
 
       function hasSignal(pixels) {
@@ -143,7 +150,7 @@ enum VideoScript {
       }
 
       function sample() {
-        if (!canvas || !primary || primary.paused || primary.ended || document.hidden) {
+        if (!canvas || !primary || primary.paused || primary.ended || document.hidden || !config.active) {
           stopSampling();
           return;
         }
@@ -154,14 +161,16 @@ enum VideoScript {
         } catch (_) {
           // Cross-origin (tainted) or unreadable frames: use the accent gradient instead.
           live = false;
+          framesReadable = false;
         }
         if (!live) context.clearRect(0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
         canvas.style.background = live ? 'none' : gradient();
         canvas.style.opacity = live ? LIVE_OPACITY : FALLBACK_OPACITY;
+        if (!framesReadable) stopSampling();
       }
 
       function ensureSampling() {
-        if (!canvas || sampleTimer || !primary || primary.paused || primary.ended || document.hidden) return;
+        if (primary?.mediaKeys || !framesReadable || !canvas || sampleTimer || !primary || primary.paused || primary.ended || document.hidden || !config.active) return;
         sampleTimer = setInterval(sample, SAMPLE_INTERVAL_MS);
         sample();
       }
@@ -174,13 +183,33 @@ enum VideoScript {
 
       function snapshot() {
         const video = primary;
+        let buffered = 0;
+        if (video) for (let i = 0; i < video.buffered.length; i++) {
+          if (video.buffered.start(i) <= video.currentTime && video.buffered.end(i) >= video.currentTime)
+            buffered = video.buffered.end(i) - video.currentTime;
+        }
+        const quality = video?.getVideoPlaybackQuality?.();
+        const tracks = video ? Array.from(video.textTracks).filter(t => ['captions', 'subtitles'].includes(t.kind)) : [];
+        const metadata = navigator.mediaSession?.metadata;
+        const artwork = video?.poster || metadata?.artwork?.[0]?.src || document.querySelector('meta[property="og:image"]')?.content || '';
+        const pageTitle = metadata?.title || document.querySelector('meta[property="og:title"]')?.content || document.title;
         return {
-          kind: 'state',
+          kind: 'state', frameID, area: video ? visibleArea(video) : 0,
           hasVideo: !!video,
           videoWidth: video ? video.videoWidth : 0,
           videoHeight: video ? video.videoHeight : 0,
           playing: !!video && !video.paused && !video.ended,
           inFullscreen: !!document.fullscreenElement,
+          position: video && Number.isFinite(video.currentTime) ? video.currentTime : 0,
+          duration: video && Number.isFinite(video.duration) ? video.duration : 0,
+          buffered, droppedFrames: quality?.droppedVideoFrames ?? null,
+          totalFrames: quality?.totalVideoFrames ?? null, stalls, waiting,
+          pageURL: location.href, pageTitle,
+          ended: !!video?.ended, volume: video?.volume ?? 1, muted: !!video?.muted,
+          canPictureInPicture: !!video && (!!document.pictureInPictureEnabled || !!video.webkitSupportsPresentationMode?.('picture-in-picture')),
+          pictureInPicture: !!document.pictureInPictureElement || video?.webkitPresentationMode === 'picture-in-picture',
+          hasCaptions: tracks.length > 0, captionsEnabled: tracks.some(t => t.mode === 'showing'), artwork,
+
         };
       }
 
@@ -203,8 +232,11 @@ enum VideoScript {
         if (next !== primary) {
           detach();
           primary = next;
+          stalls = 0; waiting = false;
           if (primary) primary.setAttribute('data-streamy-primary', '');
         }
+        const nextKey = primary ? location.href + '|' + primary.currentSrc : '';
+        if (mediaKey !== nextKey) { mediaKey = nextKey; stalls = 0; waiting = false; framesReadable = true; }
         if (primary && config.ambient && (!canvas || !canvas.isConnected)) {
           unmountAmbient();
           mountAmbient();
@@ -218,6 +250,8 @@ enum VideoScript {
       }
 
       function configure(next) {
+        if (typeof next.active === 'boolean') config.active = next.active;
+        if (!config.active) stopSampling();
         if (typeof next.fill === 'boolean') config.fill = next.fill;
         if (typeof next.ambient === 'boolean') config.ambient = next.ambient;
         if (typeof next.accent === 'string') config.accent = next.accent;
@@ -228,7 +262,60 @@ enum VideoScript {
         scan();
       }
 
-      const MEDIA_EVENTS = ['loadedmetadata', 'resize', 'durationchange', 'play', 'playing', 'pause', 'ended', 'emptied', 'fullscreenchange'];
+      async function command(action, value) {
+        if (!primary) return 'No accessible video was found. Use the service’s player controls.';
+        try {
+          switch (action) {
+            case 'toggle': if (primary.paused) await primary.play(); else primary.pause(); break;
+            case 'play': await primary.play(); break;
+            case 'pause': primary.pause(); break;
+            case 'seek':
+            case 'position': {
+              const target = action === 'seek' ? primary.currentTime + value : value;
+              if (!primary.seekable.length) return 'This video cannot be seeked yet.';
+              const end = primary.seekable.end(primary.seekable.length - 1);
+              primary.currentTime = Math.min(end, Math.max(primary.seekable.start(0), target));
+              break;
+            }
+            case 'volume': primary.volume = Math.min(1, Math.max(0, value)); primary.muted = false; break;
+            case 'mute': primary.muted = !primary.muted; break;
+            case 'captions': {
+              const tracks = Array.from(primary.textTracks).filter(t => ['captions', 'subtitles'].includes(t.kind));
+              if (!tracks.length) return 'Captions are controlled by this service’s player.';
+              const showing = tracks.some(t => t.mode === 'showing');
+              tracks.forEach((t, i) => t.mode = !showing && i === 0 ? 'showing' : 'disabled');
+              break;
+            }
+            case 'pip':
+              if (document.pictureInPictureElement) await document.exitPictureInPicture();
+              else if (document.pictureInPictureEnabled && primary.requestPictureInPicture) await primary.requestPictureInPicture();
+              else if (primary.webkitSupportsPresentationMode?.('picture-in-picture'))
+                primary.webkitSetPresentationMode(primary.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
+              else return 'Picture in Picture is unavailable for this player. Try Mini-player.';
+              break;
+            case 'fullscreen':
+              if (document.fullscreenElement) await document.exitFullscreen();
+              else await (primary.parentElement || primary).requestFullscreen();
+              break;
+            default: return 'Unsupported playback action.';
+          }
+          report();
+          return null;
+        } catch (_) { return 'The service did not allow this action. Use its player controls.'; }
+      }
+      document.addEventListener('timeupdate', event => {
+        if (event.target !== primary || Date.now() - lastProgressReport < 1000) return;
+        lastProgressReport = Date.now(); report();
+      }, true);
+      document.addEventListener('waiting', event => {
+        if (event.target !== primary) return;
+        if (!waiting && !primary.seeking) stalls++;
+        waiting = true; report();
+      }, true);
+      for (const event of ['playing', 'canplay', 'pause', 'ended']) document.addEventListener(event, e => {
+        if (e.target === primary) { waiting = false; report(); }
+      }, true);
+      const MEDIA_EVENTS = ['loadedmetadata', 'resize', 'durationchange', 'play', 'playing', 'pause', 'ended', 'emptied', 'fullscreenchange', 'volumechange', 'enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged', 'seeked'];
       for (const name of MEDIA_EVENTS) document.addEventListener(name, scheduleScan, true);
       document.addEventListener('visibilitychange', () => {
         if (document.hidden) stopSampling();
@@ -238,7 +325,7 @@ enum VideoScript {
       document.addEventListener('scroll', scheduleScan, { capture: true, passive: true });
       new MutationObserver(scheduleScan).observe(root, { childList: true, subtree: true });
 
-      window.__streamyVideo = { configure };
+      window.__streamyVideo = { configure, command };
       post({ kind: 'ready' });
       scan();
     })();
@@ -255,6 +342,8 @@ enum VideoAccent {
         case .primevideo: "#00A8E0"
         case .zee5: "#8230C7"
         case .jiohotstar: "#3354F2"
+        case .fancode: "#E57925"
+        default: "#808080"
         }
     }
 }

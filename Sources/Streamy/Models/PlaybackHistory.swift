@@ -1,0 +1,75 @@
+import Foundation
+import Observation
+
+struct PlaybackItem: Identifiable, Codable, Sendable {
+    var id: String { "\(service.rawValue):\(url.absoluteString)" }
+    var service: StreamingService
+    var url: URL
+    var title: String
+    var artwork: URL?
+    var position: Double
+    var duration: Double
+    var updatedAt: Date
+    var completed: Bool
+    var progress: Double { duration > 0 ? min(position / duration, 1) : 0 }
+    var remaining: String { Duration.seconds(max(0, duration - position)).formatted(.time(pattern: .hourMinuteSecond)) }
+}
+
+@MainActor @Observable
+final class PlaybackHistory {
+    private(set) var items: [PlaybackItem] = []
+    private(set) var error: String?
+    @ObservationIgnored private let file: URL
+    @ObservationIgnored private var canPersist = true
+    @ObservationIgnored private var lastSave = Date.distantPast
+
+    init() {
+        file = FavoritesStore.defaultFileURL().deletingLastPathComponent().appendingPathComponent("playback.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        do { items = try JSONDecoder().decode([PlaybackItem].self, from: Data(contentsOf: file)) }
+        catch { canPersist = false; self.error = "Viewing history could not be read: \(error.localizedDescription)" }
+    }
+
+    var continuing: [PlaybackItem] { items.filter { !$0.completed && $0.position > 5 } }
+
+    func record(service: StreamingService, url: URL, title: String, state: VideoState) {
+        guard service.isViewingPage(url, video: state), state.duration > 30,
+              state.position > 0, !title.isEmpty else { return }
+        let url = Self.normalizedURL(url, service: service)
+        let id = "\(service.rawValue):\(url.absoluteString)"
+        let existing = items.first { $0.id == id }
+        guard state.playing || existing != nil else { return }
+        let item = PlaybackItem(service: service, url: url, title: title, artwork: state.artwork ?? existing?.artwork,
+                                position: state.position, duration: state.duration, updatedAt: Date(),
+                                completed: state.ended || state.position / state.duration >= 0.95)
+        items.removeAll { $0.id == id }
+        items.insert(item, at: 0)
+        items = Array(items.prefix(100))
+        if !state.playing || Date().timeIntervalSince(lastSave) >= 10 { save() }
+    }
+
+    func remove(_ item: PlaybackItem) { items.removeAll { $0.id == item.id }; save() }
+    func flush() { if !items.isEmpty { save() } }
+
+    static func normalizedURL(_ url: URL, service: StreamingService) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        if service == .youtube, components.path == "/watch" {
+            components.queryItems = components.queryItems?.filter { $0.name == "v" }
+        } else if service == .netflix, components.path.hasPrefix("/watch/") {
+            components.queryItems = nil
+        } else {
+            components.queryItems = components.queryItems?.filter { !$0.name.hasPrefix("utm_") }
+        }
+        components.fragment = nil
+        return components.url ?? url
+    }
+
+    private func save() {
+        guard canPersist else { return }
+        do {
+            try JSONEncoder().encode(items).write(to: file, options: .atomic)
+            lastSave = Date()
+            error = nil
+        } catch { self.error = "Viewing history could not be saved: \(error.localizedDescription)" }
+    }
+}
