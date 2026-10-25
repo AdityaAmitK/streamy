@@ -11,6 +11,8 @@ struct CatalogTitle: Codable, Identifiable, Hashable, Sendable {
     let poster_path: String?
     let release_date: String?
     let first_air_date: String?
+    var original_language: String? = nil
+    var popularity: Double? = nil
     var displayTitle: String { title ?? name ?? "Untitled" }
     var kind: String { media_type == "tv" ? "tv" : "movie" }
     var key: String { "\(kind):\(id)" }
@@ -20,7 +22,7 @@ struct CatalogTitle: Codable, Identifiable, Hashable, Sendable {
     /// Discover endpoints omit `media_type`; record it so detail and availability use the right path.
     func withKind(_ kind: DiscoveryKind) -> CatalogTitle {
         CatalogTitle(id: id, media_type: kind.rawValue, title: title, name: name, overview: overview,
-                     poster_path: poster_path, release_date: release_date, first_air_date: first_air_date)
+                     poster_path: poster_path, release_date: release_date, first_air_date: first_air_date, original_language: original_language, popularity: popularity)
     }
 }
 
@@ -177,18 +179,28 @@ final class CatalogStore {
         return String(data: data, encoding: .utf8)
     }
 
-    func search(_ query: String) async {
+    private(set) var hasMoreSearch = false
+    @ObservationIgnored private var searchPage = 0
+
+    func search(_ query: String, more: Bool = false) async {
+        if more && (query != resultQuery || isLoading || !hasMoreSearch) { return }
         let id = UUID(); searchID = id
-        results = []; resultQuery = query; error = nil
+        if !more { results = []; resultQuery = query; searchPage = 0; hasMoreSearch = false }
+        error = nil
         guard configured, query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 else { isLoading = false; return }
         isLoading = true
         defer { if searchID == id { isLoading = false } }
         do {
-            struct Response: Decodable { let results: [CatalogTitle] }
-            let response: Response = try await request("search/multi", query: [URLQueryItem(name: "query", value: query), URLQueryItem(name: "include_adult", value: "false")])
+            struct Response: Decodable { let results: [CatalogTitle]; let total_pages: Int }
+            let page = searchPage + 1
+            let response: Response = try await request("search/multi", query: [URLQueryItem(name: "query", value: query), URLQueryItem(name: "include_adult", value: "false"), URLQueryItem(name: "page", value: String(page))])
             try Task.checkCancellation()
             guard searchID == id, configured else { return }
-            results = response.results.filter { ["movie", "tv"].contains($0.media_type ?? "") }
+            let incoming = response.results.filter { ["movie", "tv"].contains($0.media_type ?? "") }
+            var seen = Set(results.map(\.key))
+            results += incoming.filter { seen.insert($0.key).inserted }
+            searchPage = page
+            hasMoreSearch = page < min(response.total_pages, 500)
         } catch is CancellationError { }
         catch { if !Task.isCancelled && searchID == id { self.error = error.localizedDescription } }
     }
@@ -196,11 +208,12 @@ final class CatalogStore {
     /// Fills the Home film and series shelves. When the region's official provider list includes
     /// the enabled sources, results are restricted to those provider IDs; otherwise the shelves
     /// fall back to popular titles and `discoveryScope.fallbackReason` says why.
-    func discover(country: String, sources: [StreamingService], filter: StreamingService?, force: Bool = false) async {
+    func discover(country: String, sources: [StreamingService], filter: StreamingService?, languages: [String] = ["en", "hi", "mr"], force: Bool = false) async {
         guard configured else { clearDiscovery(); return }
-        let key = "\(country)|\(sources.map(\.rawValue).joined(separator: ","))|\(filter?.rawValue ?? "")"
+        let key = "\(country)|\(sources.map(\.rawValue).joined(separator: ","))|\(filter?.rawValue ?? "")|\(languages.sorted().joined(separator: ","))"
         let hasResults = !discoveryFilms.isEmpty || !discoverySeries.isEmpty
         if !force, key == discoveryKey, hasResults, Date().timeIntervalSince(discoveryFetchedAt) < 3600 { return }
+        if key != discoveryKey { discoveryFilms = []; discoverySeries = []; discoveryScope = nil }
         let id = UUID(); discoveryID = id
         discoveryLoading = true; discoveryError = nil
         defer { if discoveryID == id { discoveryLoading = false } }
@@ -233,8 +246,8 @@ final class CatalogStore {
         }
 
         do {
-            async let films = discoverTitles(.movie, country: country, providerIDs: providerIDs)
-            async let series = discoverTitles(.tv, country: country, providerIDs: providerIDs)
+            async let films = discoverTitles(.movie, country: country, providerIDs: providerIDs, languages: languages)
+            async let series = discoverTitles(.tv, country: country, providerIDs: providerIDs, languages: languages)
             let (filmResults, seriesResults) = try await (films, series)
             try Task.checkCancellation()
             guard discoveryID == id, configured else { return }
@@ -249,7 +262,7 @@ final class CatalogStore {
         }
     }
 
-    private func discoverTitles(_ kind: DiscoveryKind, country: String, providerIDs: [Int]) async throws -> [CatalogTitle] {
+    private func discoverTitles(_ kind: DiscoveryKind, country: String, providerIDs: [Int], languages: [String]) async throws -> [CatalogTitle] {
         var query = [URLQueryItem(name: "sort_by", value: "popularity.desc"), URLQueryItem(name: "include_adult", value: "false")]
         if providerIDs.isEmpty {
             if kind == .movie { query.append(URLQueryItem(name: "region", value: country)) }
@@ -262,8 +275,22 @@ final class CatalogStore {
         // Daily news and talk shows dominate series popularity without being series people binge.
         if kind == .tv { query.append(URLQueryItem(name: "without_genres", value: "10763,10767")) }
         struct Response: Decodable { let results: [CatalogTitle] }
-        let response: Response = try await request("discover/\(kind.rawValue)", query: query)
-        return response.results.filter { $0.poster_path != nil }.map { $0.withKind(kind) }
+        // The endpoint accepts one original language per query. Merge the selected languages.
+        let baseQuery = query
+        let batches = try await withThrowingTaskGroup(of: [CatalogTitle].self) { group in
+            for language in languages {
+                group.addTask {
+                    let response: Response = try await self.request("discover/\(kind.rawValue)", query: baseQuery + [URLQueryItem(name: "with_original_language", value: language)])
+                    return response.results
+                }
+            }
+            var titles: [CatalogTitle] = []
+            for try await batch in group { titles += batch }
+            return titles
+        }
+        var seen = Set<Int>()
+        return batches.filter { $0.poster_path != nil && seen.insert($0.id).inserted }
+            .sorted { ($0.popularity ?? 0) > ($1.popularity ?? 0) }.map { $0.withKind(kind) }
     }
 
     /// The region's official provider list (films and series combined), cached for a week on disk.

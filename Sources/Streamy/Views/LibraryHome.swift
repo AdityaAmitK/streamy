@@ -8,6 +8,7 @@ struct LibraryHome: View {
     @AppStorage("visibleServices") private var visible = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
     @AppStorage("catalogCountry") private var country = "IN"
     @AppStorage("discoveryFilter") private var discoveryFilter = ""
+    @AppStorage("catalogLanguages") private var languageSelection = "en,hi,mr"
     @State private var selectedTitle: CatalogTitle?
 
     private var services: [StreamingService] {
@@ -17,7 +18,7 @@ struct LibraryHome: View {
     private var upNext: [FavoriteItem] { favorites.items.filter { !$0.isWatched }.prefix(12).map { $0 } }
     private var filterService: StreamingService? { services.first { $0.rawValue == discoveryFilter } }
     private var discoveryTask: String {
-        "\(country)|\(catalog.configured)|\(services.map(\.rawValue).joined(separator: ","))|\(filterService?.rawValue ?? "")"
+        "\(country)|\(catalog.configured)|\(services.map(\.rawValue).joined(separator: ","))|\(filterService?.rawValue ?? "")|\(languageSelection)"
     }
 
     var body: some View {
@@ -41,7 +42,7 @@ struct LibraryHome: View {
             .frame(maxWidth: .infinity)
         }
         .background(.windowBackground)
-        .task(id: discoveryTask) { await catalog.discover(country: country, sources: services, filter: filterService) }
+        .task(id: discoveryTask) { await catalog.discover(country: country, sources: services, filter: filterService, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue)) }
         .task(id: "\(catalog.configured):\(catalog.followed.map(\.key).joined(separator: ","))") { await catalog.refreshUpcoming() }
         .sheet(item: $selectedTitle) { CatalogDetail(title: $0, catalog: catalog, store: store, favorites: favorites) }
     }
@@ -130,6 +131,7 @@ struct LibraryHome: View {
                 if catalog.discoveryLoading { ProgressView().controlSize(.small).accessibilityLabel("Loading") }
                 HeaderAction(title: "Search") { store.showSearch() }
             }
+            CatalogLanguageFilter(selection: $languageSelection)
             if let scope, scope.matched.count > 1 {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
@@ -144,7 +146,7 @@ struct LibraryHome: View {
             if !hasResults, let error = catalog.discoveryError {
                 HStack(spacing: 10) {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
-                    Button("Try Again") { Task { await catalog.discover(country: country, sources: services, filter: filterService, force: true) } }
+                    Button("Try Again") { Task { await catalog.discover(country: country, sources: services, filter: filterService, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue), force: true) } }
                 }
                 .font(.callout)
             } else if !hasResults && catalog.discoveryLoading {
@@ -167,7 +169,7 @@ struct LibraryHome: View {
     private func retryNote(_ text: String) -> some View {
         HStack(spacing: 8) {
             Text(text).font(.caption).foregroundStyle(.secondary)
-            Button("Try Again") { Task { await catalog.discover(country: country, sources: services, filter: filterService, force: true) } }
+            Button("Try Again") { Task { await catalog.discover(country: country, sources: services, filter: filterService, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue), force: true) } }
                 .buttonStyle(.borderless).font(.caption)
                 .disabled(catalog.discoveryLoading)
         }

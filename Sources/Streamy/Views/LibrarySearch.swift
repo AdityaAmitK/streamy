@@ -6,6 +6,11 @@ struct LibrarySearch: View {
     let store: WebViewStore
     let favorites: FavoritesStore
     let catalog: CatalogStore
+    var onToggleSidebar: () -> Void = {}
+    @AppStorage("catalogLanguages") private var languageSelection = "en,hi,mr"
+    @AppStorage("catalogCountry") private var country = "IN"
+    @AppStorage("discoveryFilter") private var discoveryFilter = ""
+    @State private var clearsHistory = false
     @State private var query = ""
     @State private var selectedTitle: CatalogTitle?
     @State private var focusRequest = 1
@@ -27,18 +32,27 @@ struct LibrarySearch: View {
     }
     private var catalogResults: [CatalogTitle] {
         guard catalog.resultQuery == term else { return [] }
+        let allowed = Set(CatalogLanguage.selected(languageSelection).map(\.rawValue))
+        let results = catalog.results.filter { allowed.contains($0.original_language ?? "") }
         switch scope {
-        case .all: return catalog.results
-        case .films: return catalog.results.filter { $0.kind == "movie" }
-        case .series: return catalog.results.filter { $0.kind == "tv" }
+        case .all: return results
+        case .films: return results.filter { $0.kind == "movie" }
+        case .series: return results.filter { $0.kind == "tv" }
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    Button(action: onToggleSidebar) { Image(systemName: "sidebar.left").frame(width: 28, height: 28) }
+                        .buttonStyle(.borderless).help("Toggle navigation (⌘S)").accessibilityLabel("Toggle navigation")
+                    Text("Search").font(.largeTitle.bold())
+                    Spacer()
+                }
                 NativeSearchField(text: $query, prompt: "Films, series, history, and watchlist", large: true, focusRequest: focusRequest)
-                    .frame(maxWidth: 680)
+                    .frame(height: 36)
+                CatalogLanguageFilter(selection: $languageSelection)
                 if !term.isEmpty && catalog.configured {
                     Picker("Catalog results", selection: $scope) {
                         ForEach(SearchScope.allCases) { Text($0.label).tag($0) }
@@ -46,7 +60,9 @@ struct LibrarySearch: View {
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
             }
-            .padding(.horizontal, Layout.pageInset).padding(.top, 22).padding(.bottom, 14)
+            .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
+            .padding(.horizontal, Layout.pageInset).padding(.top, 22).padding(.bottom, 18)
+            .frame(maxWidth: .infinity)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
@@ -54,7 +70,7 @@ struct LibrarySearch: View {
                 }
                 .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
                 .padding(.horizontal, Layout.pageInset).padding(.vertical, 22)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
         }
         .background(.windowBackground)
@@ -63,6 +79,12 @@ struct LibrarySearch: View {
             do { try await Task.sleep(for: .milliseconds(350)); try Task.checkCancellation(); await catalog.search(term) }
             catch { }
         }
+        .task(id: "\(catalog.configured)|\(country)|\(languageSelection)|\(visibleServices)|\(discoveryFilter)") {
+            await catalog.discover(country: country, sources: services, filter: services.first { $0.rawValue == discoveryFilter }, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue))
+        }
+        .confirmationDialog("Clear recently watched history?", isPresented: $clearsHistory, titleVisibility: .visible) {
+            Button("Clear History", role: .destructive) { store.history.clear() }
+        } message: { Text("This removes local viewing history and Continue Watching. Your watchlist is kept.") }
         .sheet(item: $selectedTitle) { CatalogDetail(title: $0, catalog: catalog, store: store, favorites: favorites) }
     }
 
@@ -72,7 +94,9 @@ struct LibrarySearch: View {
         let recent = store.history.items.prefix(5)
         if !recent.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeader("Recently Watched")
+                SectionHeader(title: "Recently Watched") {
+                    Button("Clear History…") { clearsHistory = true }.buttonStyle(.borderless)
+                }
                 VStack(spacing: 2) { ForEach(Array(recent)) { libraryRow(.history($0)) } }
             }
         }
@@ -80,11 +104,15 @@ struct LibrarySearch: View {
             VStack(alignment: .leading, spacing: 12) {
                 SectionHeader(catalog.discoveryScope?.personalized == false ? "Popular Now" : "On Your Services")
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.poster.width, maximum: Layout.poster.width + 16), spacing: 16, alignment: .top)], alignment: .leading, spacing: 20) {
-                    ForEach(Array(interleaved(catalog.discoveryFilms, catalog.discoverySeries).prefix(18)), id: \.key) { title in
+                    ForEach(Array(interleaved(catalog.discoveryFilms, catalog.discoverySeries).filter { CatalogLanguage.selected(languageSelection).map(\.rawValue).contains($0.original_language ?? "") }.prefix(18)), id: \.key) { title in
                         Button { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: true) }.buttonStyle(.plain)
                     }
                 }
             }
+        } else if catalog.discoveryLoading {
+            ProgressView("Finding suggestions…").controlSize(.small)
+        } else if let error = catalog.discoveryError {
+            Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
         } else if !catalog.configured {
             catalogSetupHint
         }
@@ -120,7 +148,7 @@ struct LibrarySearch: View {
                         Button("Try Again") { Task { await catalog.search(term) } }
                     }.font(.callout)
                 } else if catalog.resultQuery == term && !catalog.isLoading && catalogResults.isEmpty {
-                    Text(term.count < 2 ? "Keep typing to search the catalog." : "No \(scope == .all ? "films or series" : scope.label.lowercased()) match “\(term)”.")
+                    Text(term.count < 2 ? "Keep typing to search the catalog." : "No \(scope == .all ? "films or series" : scope.label.lowercased()) in the selected languages match “\(term)”.")
                         .font(.callout).foregroundStyle(.secondary)
                 } else if catalogResults.isEmpty && catalog.isLoading {
                     PosterPlaceholders(count: 6)
@@ -129,6 +157,12 @@ struct LibrarySearch: View {
                     ForEach(catalogResults, id: \.key) { title in
                         Button { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: scope == .all) }.buttonStyle(.plain)
                     }
+                }
+                if catalog.hasMoreSearch && catalog.resultQuery == term {
+                    Button(catalog.isLoading ? "Loading…" : "Load More Results") { Task { await catalog.search(term, more: true) } }
+                        .disabled(catalog.isLoading)
+                    Text("Results are filtered by original language. Load more to find additional matches.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -167,12 +201,25 @@ struct LibrarySearch: View {
                 }
                 Spacer(minLength: 8)
                 if let progress = match.progress { ProgressLine(value: progress).frame(width: 80) }
+                if case .history = match { Color.clear.frame(width: 28, height: 20) }
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
             .contentShape(Rectangle())
         }
         .buttonStyle(RowButtonStyle())
-        .accessibilityElement(children: .combine)
+        .contextMenu {
+            if case .history(let item) = match {
+                Button("Remove from Recently Watched", role: .destructive) { store.history.remove(item) }
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if case .history(let item) = match {
+                Button { store.history.remove(item) } label: { Image(systemName: "xmark.circle").frame(width: 28, height: 28) }
+                    .buttonStyle(.borderless).padding(.trailing, 8)
+                    .help("Remove from Recently Watched").accessibilityLabel("Remove \(item.displayTitle) from Recently Watched")
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 
     private func open(_ match: LibraryMatch) {

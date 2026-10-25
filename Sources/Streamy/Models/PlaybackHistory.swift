@@ -49,6 +49,7 @@ final class PlaybackHistory {
     }
 
     func remove(_ item: PlaybackItem) { items.removeAll { $0.id == item.id }; save() }
+    func clear() { items.removeAll(); save() }
     func flush() { if !items.isEmpty { save() } }
 
     static func normalizedURL(_ url: URL, service: StreamingService) -> URL {

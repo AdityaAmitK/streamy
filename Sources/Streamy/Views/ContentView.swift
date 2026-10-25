@@ -39,7 +39,7 @@ struct ContentView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .overlay(alignment: .leading) {
-            if usesPlaybackDrawer && playbackSidebarOpen {
+            if playbackSidebarOpen && (usesPlaybackDrawer || columnVisibility == .detailOnly) {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
                         HStack { Text("Navigation").font(.headline); Spacer(); Button { playbackSidebarOpen = false } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }.buttonStyle(.plain).help("Close navigation").accessibilityLabel("Close navigation") }.padding(.horizontal, 16).frame(height: 44)
@@ -53,6 +53,19 @@ struct ContentView: View {
                     .onExitCommand { playbackSidebarOpen = false }
                     Color.clear.contentShape(Rectangle()).onTapGesture { playbackSidebarOpen = false }.accessibilityHidden(true)
                 }
+            }
+        }
+        .overlay(alignment: .leading) {
+            if (usesPlaybackDrawer || columnVisibility == .detailOnly) && !playbackSidebarOpen {
+                Button { playbackSidebarOpen = true } label: {
+                    Image(systemName: "sidebar.left")
+                        .frame(width: 26, height: 64)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .help("Show navigation (⌘S)")
+                .accessibilityLabel("Show navigation")
+                .onHover { hovering in if hovering { playbackSidebarOpen = true } }
             }
         }
         .toolbar(.hidden, for: .windowToolbar)
@@ -137,7 +150,7 @@ struct ContentView: View {
 
     @ViewBuilder private var detail: some View {
         if store.showsSearch {
-            LibrarySearch(store: store, favorites: favorites, catalog: catalog)
+            LibrarySearch(store: store, favorites: favorites, catalog: catalog, onToggleSidebar: toggleSidebar)
         } else if store.showsWatchlist {
             WatchlistView(favorites: favorites, history: store.history) { item in store.open(item.url, in: item.service) }
         } else if store.showsHome {
@@ -205,7 +218,7 @@ struct ContentView: View {
 
     private func toggleSidebar() {
         if usesPlaybackDrawer { playbackSidebarOpen.toggle() }
-        else { columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
+        else { playbackSidebarOpen = false; columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly }
     }
 
     private var isViewing: Bool {

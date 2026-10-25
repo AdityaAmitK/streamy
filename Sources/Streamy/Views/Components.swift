@@ -328,3 +328,38 @@ extension String {
         return sameYear ? local.formatted(.dateTime.month(.abbreviated).day()) : local.formatted(.dateTime.month(.abbreviated).day().year())
     }
 }
+
+/// Shared original-language choices for discovery and catalog search.
+enum CatalogLanguage: String, CaseIterable, Identifiable {
+    case english = "en", hindi = "hi", marathi = "mr"
+    var id: String { rawValue }
+    var title: String { switch self { case .english: "English"; case .hindi: "Hindi"; case .marathi: "Marathi" } }
+    static func selected(_ value: String) -> [Self] {
+        let values = Set(value.split(separator: ",").map(String.init))
+        let selected = allCases.filter { values.contains($0.rawValue) }
+        return selected.isEmpty ? allCases : selected
+    }
+}
+
+struct CatalogLanguageFilter: View {
+    @Binding var selection: String
+    var body: some View {
+        let selected = CatalogLanguage.selected(selection)
+        Menu {
+            ForEach(CatalogLanguage.allCases) { language in
+                Toggle(language.title, isOn: Binding(get: { selected.contains(language) }, set: { enabled in
+                    var values = selected
+                    if enabled { values.append(language) }
+                    else { values.removeAll { $0 == language } }
+                    if !values.isEmpty { selection = CatalogLanguage.allCases.filter { values.contains($0) }.map(\.rawValue).joined(separator: ",") }
+                }))
+                .disabled(selected.count == 1 && selected.contains(language))
+            }
+        } label: {
+            Label(selected.map(\.title).joined(separator: ", "), systemImage: "globe")
+        }
+        .fixedSize()
+        .help("Filter by original language. Select one or more languages.")
+        .accessibilityLabel("Languages: " + selected.map(\.title).joined(separator: ", "))
+    }
+}
