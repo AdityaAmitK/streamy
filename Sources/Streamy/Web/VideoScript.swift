@@ -291,7 +291,7 @@ enum VideoScript {
               if (!mediaIsLive || !primary.seekable.length) return 'This player does not expose a live seek range.';
               const liveEnd = primary.seekable.end(primary.seekable.length - 1);
               if (!Number.isFinite(liveEnd)) return 'The live edge is not available yet.';
-              primary.currentTime = Math.max(primary.seekable.start(0), liveEnd - 1);
+              primary.currentTime = Math.max(primary.seekable.start(primary.seekable.length - 1), liveEnd - 1);
               await primary.play();
               break;
             case 'volume': primary.volume = Math.min(1, Math.max(0, value)); primary.muted = false; break;

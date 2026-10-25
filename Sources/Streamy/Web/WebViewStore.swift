@@ -247,7 +247,7 @@ final class WebViewStore {
     }
 
     func openCurrentInSafari() {
-        openInSafari(selectedController.currentURL)
+        openInSafari(selectedController.playbackIssue == nil ? selectedController.currentURL : selectedController.recoveryURL)
     }
 
     private func openInSafari(_ url: URL) {

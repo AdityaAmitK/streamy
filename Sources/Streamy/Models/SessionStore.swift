@@ -74,6 +74,8 @@ final class SessionStore {
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
         let sensitive = ["code", "token", "access_token", "id_token", "refresh_token", "samlresponse", "password", "session", "sessionid", "authorization"]
         guard !(components.queryItems ?? []).contains(where: { sensitive.contains($0.name.lowercased()) }) else { return false }
+        let fragment = (url.fragment ?? "").lowercased()
+        guard !["access_token=", "id_token=", "refresh_token=", "token=", "code=", "samlresponse="].contains(where: fragment.contains) else { return false }
         let path = url.path.lowercased()
         return !["login", "signin", "sign-in", "oauth", "authorize", "callback", "logout"].contains(where: path.contains)
     }

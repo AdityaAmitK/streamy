@@ -315,6 +315,8 @@ final class ServiceWebController {
         }
     }
 
+    var recoveryURL: URL { retryURL ?? currentURL }
+
     func retryPlayback() {
         let target = retryURL ?? currentURL
         let snapshot = recoverySession
