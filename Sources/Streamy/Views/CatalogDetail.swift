@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Title details. Opening this sheet is the only place a paid destination lookup can happen;
-/// `load` keeps the existing cache, cooldown, and request-sharing behavior of the destinations store.
+/// Browsing loads catalog metadata only. Paid link checks require an explicit button action.
 struct CatalogDetail: View {
     let title: CatalogTitle
     let catalog: CatalogStore
@@ -11,7 +10,12 @@ struct CatalogDetail: View {
     @AppStorage("catalogCountry") private var country = "IN"
     @State private var availability: RegionalAvailability?
     @State private var destinationResult: DestinationResult?
-    @State private var loadedCountry = ""
+    @State private var metadata: CatalogMetadata?
+    @State private var metadataLoading = true
+    @State private var metadataError: String?
+    @State private var linksLoading = false
+    @State private var linksError: String?
+    @State private var linksID = UUID()
     @State private var loadID = UUID()
     @State private var loading = true
     @State private var error: String?
@@ -28,8 +32,17 @@ struct CatalogDetail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     header
-                    if let overview = title.overview, !overview.isEmpty { synopsis(overview) }
+                    if metadataLoading { ProgressView("Loading details…").controlSize(.small) }
+                    if let metadataError {
+                        HStack {
+                            Text(metadataError).font(.callout).foregroundStyle(.secondary)
+                            Button("Retry Details") { Task { await loadMetadata() } }
+                        }
+                    }
+                    if let overview = (metadata?.overview?.isEmpty == false ? metadata?.overview : title.overview), !overview.isEmpty { synopsis(overview) }
+                    if let metadata { titleFacts(metadata) }
                     whereToWatch
+                    if let metadata { credits(metadata) }
                     if let savedMessage { Label(savedMessage, systemImage: "checkmark.circle").font(.callout).foregroundStyle(.secondary) }
                     if let error = catalog.error { Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary) }
                 }
@@ -39,8 +52,9 @@ struct CatalogDetail: View {
             Divider()
             footer
         }
-        .frame(width: 620, height: 660)
-        .task(id: "\(country):\(catalog.destinations.revision)") { await load() }
+        .frame(width: 720, height: 760)
+        .task(id: title.key) { await loadMetadata() }
+        .task(id: "\(title.key):\(country):\(catalog.destinations.revision)") { await loadAvailability() }
         .sheet(isPresented: $showsGuide) { if let link = availability?.link { CatalogWatchGuide(url: link, store: store, onOpen: { dismiss() }) } }
     }
 
@@ -82,26 +96,89 @@ struct CatalogDetail: View {
         }
     }
 
-    private var whereToWatch: some View {
+    private func titleFacts(_ details: CatalogMetadata) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "Where to Watch", detail: regionName) {
-                if loading { ProgressView().controlSize(.small).accessibilityLabel("Loading availability") }
+            if let tagline = details.tagline, !tagline.isEmpty { Text(tagline).italic().foregroundStyle(.secondary) }
+            if let genres = details.genres, !genres.isEmpty { Text(genres.map(\.name).joined(separator: " · ")).font(.callout.weight(.medium)) }
+            if let minutes = details.runtime ?? details.episode_run_time?.first, minutes > 0 {
+                LabeledContent(title.kind == "tv" ? "Episode runtime" : "Runtime", value: "\(minutes) min")
             }
-            if let error {
-                HStack(spacing: 10) {
-                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
-                    Button("Try Again") { Task { await load() } }
-                }.font(.callout)
-            } else if let result = destinationResult {
-                VStack(spacing: 6) { ForEach(result.options) { option in destinationRow(option) } }
-                if result.options.isEmpty { Text("No current links are reported for \(regionName).").font(.callout).foregroundStyle(.secondary) }
-                HStack {
-                    Text(result.stale ? "Saved links · may be out of date" : "Links checked \(result.fetchedAt.formatted(.relative(presentation: .named)))")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Refresh Links (1 request)") { Task { await load(refresh: true) } }
-                        .buttonStyle(.borderless).font(.caption).disabled(loading)
+            if let seasons = details.number_of_seasons {
+                LabeledContent("Series", value: "\(seasons) seasons · \(details.number_of_episodes ?? 0) episodes")
+            }
+            if let rating = details.vote_average, (details.vote_count ?? 0) > 0 {
+                LabeledContent("Audience rating", value: String(format: "%.1f / 10 · %d votes", rating, details.vote_count ?? 0))
+            }
+            if let status = details.status { LabeledContent("Status", value: status) }
+            if let creators = details.created_by, !creators.isEmpty { LabeledContent("Created by", value: creators.map(\.name).joined(separator: ", ")) }
+            let directors = details.crew.filter { $0.job == "Director" }.map(\.name)
+            if !directors.isEmpty { LabeledContent("Directed by", value: directors.joined(separator: ", ")) }
+            if let languages = details.spoken_languages, !languages.isEmpty { LabeledContent("Languages", value: languages.map(\.name).joined(separator: ", ")) }
+            if let countries = details.production_countries, !countries.isEmpty { LabeledContent("Production countries", value: countries.map(\.name).joined(separator: ", ")) }
+            if let companies = details.production_companies, !companies.isEmpty { LabeledContent("Production", value: companies.map(\.name).joined(separator: ", ")) }
+        }
+        .font(.callout).textSelection(.enabled)
+    }
+
+    private func credits(_ details: CatalogMetadata) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader("Cast", detail: "\(details.cast.count)")
+            if details.cast.isEmpty { Text("No cast is listed for this title.").font(.callout).foregroundStyle(.secondary) }
+            else {
+                Shelf {
+                    ForEach(Array(details.cast.enumerated()), id: \.offset) { _, person in
+                        VStack(alignment: .leading, spacing: 5) {
+                            AsyncImage(url: person.artwork) { image in image.resizable().scaledToFill() } placeholder: {
+                                Rectangle().fill(.quaternary).overlay { Image(systemName: "person.fill").font(.largeTitle).foregroundStyle(.secondary) }
+                            }
+                            .frame(width: 112, height: 168).clipped().clipShape(.rect(cornerRadius: 8))
+                            .accessibilityHidden(true)
+                            Text(person.name).font(.callout.weight(.medium)).lineLimit(2)
+                            Text(person.description).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                        }
+                        .frame(width: 112, alignment: .topLeading)
+                        .help([person.name, person.description].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .accessibilityElement(children: .combine)
+                    }
                 }
+            }
+            if !details.crew.isEmpty {
+                DisclosureGroup("Full Crew (\(details.crew.count))") {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(Array(details.crew.enumerated()), id: \.offset) { _, person in
+                            HStack(alignment: .top) {
+                                Text(person.name).fontWeight(.medium)
+                                Spacer()
+                                Text(person.description).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                            }.font(.callout)
+                        }
+                    }.padding(.top, 10)
+                }
+            }
+        }
+    }
+
+    private var whereToWatch: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "Where to Watch", detail: regionName) {
+                if loading || linksLoading { ProgressView().controlSize(.small) }
+            }
+            HStack {
+                Button(destinationResult == nil ? "Check Streaming Links" : "Refresh Streaming Links") {
+                    Task { await checkStreamingLinks(refresh: destinationResult != nil) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(linksLoading || !catalog.destinations.configured)
+                if !catalog.destinations.configured { SettingsLink { Text("Add Key…") } }
+            }
+            Text("Checks Movie of the Night only when you click. A new check uses up to 1 API request; saved links can be viewed without a request.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let linksError { Label(linksError, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary) }
+            if let result = destinationResult {
+                VStack(spacing: 6) { ForEach(result.options) { option in destinationRow(option) } }
+                if result.options.isEmpty { Text("No links are saved for \(regionName).").font(.callout).foregroundStyle(.secondary) }
+                Text(result.stale ? "Saved links · may be out of date" : "Links checked \(result.fetchedAt.formatted(.relative(presentation: .named)))")
+                    .font(.caption).foregroundStyle(.secondary)
                 if let note = result.note { Text(note).font(.caption).foregroundStyle(.secondary) }
             } else if let availability {
                 VStack(spacing: 6) {
@@ -111,9 +188,14 @@ struct CatalogDetail: View {
                     providerRows("Rent", availability.rent)
                     providerRows("Buy", availability.buy)
                 }
-                Text("Find searches inside the source. Choose Provider opens a title link when one is available.").font(.caption).foregroundStyle(.secondary)
-            } else if !loading {
-                Text("No providers are reported for \(regionName).").font(.callout).foregroundStyle(.secondary)
+                Text("Reported providers from the catalog. Find opens a source search; check streaming links for exact destinations.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let error {
+                HStack {
+                    Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
+                    Button("Retry Providers") { Task { await loadAvailability() } }
+                }
             }
         }
     }
@@ -196,25 +278,41 @@ struct CatalogDetail: View {
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
-    private func load(refresh: Bool = false) async {
+    private func loadMetadata() async {
+        metadata = nil; metadataLoading = true; metadataError = nil
+        defer { metadataLoading = false }
+        do { let result = try await catalog.metadata(for: title); try Task.checkCancellation(); metadata = result }
+        catch { if !Task.isCancelled { metadataError = error.localizedDescription } }
+    }
+
+    private func loadAvailability() async {
         let id = UUID(); loadID = id
         let requestedCountry = country
+        linksID = UUID(); linksLoading = false; linksError = nil
+        destinationResult = catalog.destinations.cachedResult(title, country: requestedCountry)
         loading = true; error = nil; availability = nil
-        let usesDestinations = catalog.destinations.configured || catalog.destinations.hasCached(title)
-        if !usesDestinations || loadedCountry != requestedCountry { destinationResult = nil }
         defer { if loadID == id { loading = false } }
         do {
-            if usesDestinations {
-                let result = try await catalog.destinations.lookup(title, country: requestedCountry, refresh: refresh)
-                guard !Task.isCancelled, loadID == id, country == requestedCountry else { return }
-                destinationResult = result; loadedCountry = requestedCountry
-            } else {
-                let result = try await catalog.availability(for: title, country: requestedCountry)
-                guard !Task.isCancelled, loadID == id, country == requestedCountry else { return }
-                availability = result
-            }
+            let result = try await catalog.availability(for: title, country: requestedCountry)
+            guard !Task.isCancelled, loadID == id, country == requestedCountry else { return }
+            availability = result
         } catch { if !Task.isCancelled && loadID == id { self.error = error.localizedDescription } }
     }
+
+    /// Only called from the explicit streaming-links button, never a view lifecycle task.
+    private func checkStreamingLinks(refresh: Bool) async {
+        guard !linksLoading else { return }
+        let id = UUID(); linksID = id
+        let requestedCountry = country
+        linksLoading = true; linksError = nil
+        defer { if linksID == id { linksLoading = false } }
+        do {
+            let result = try await catalog.destinations.lookup(title, country: requestedCountry, refresh: refresh)
+            guard !Task.isCancelled, linksID == id, country == requestedCountry else { return }
+            destinationResult = result
+        } catch { if !Task.isCancelled && linksID == id { linksError = error.localizedDescription } }
+    }
+
 }
 
 /// Shown only in Settings → Credits.

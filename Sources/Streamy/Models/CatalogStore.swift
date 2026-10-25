@@ -159,6 +159,7 @@ final class CatalogStore {
     private(set) var error: String?
     private(set) var configured = false
     private(set) var upcomingError: String?
+    @ObservationIgnored private var metadataCache: [String: (date: Date, details: CatalogMetadata)] = [:]
     @ObservationIgnored private var searchID = UUID()
     @ObservationIgnored private let file = FavoritesStore.defaultFileURL().deletingLastPathComponent().appendingPathComponent("followed-series.json")
     @ObservationIgnored private let session: URLSession
@@ -201,6 +202,7 @@ final class CatalogStore {
         guard status == errSecSuccess || status == errSecItemNotFound else { error = "Keychain could not remove the token (\(status))."; return }
         searchID = UUID(); configured = false; results = []; upcoming = []; error = nil; isLoading = false
         clearDiscovery()
+        metadataCache.removeAll()
     }
 
     private func readToken() -> String? {
@@ -366,6 +368,16 @@ final class CatalogStore {
     private func clearDiscovery() {
         discoveryID = UUID(); discoveryFilms = []; discoverySeries = []; discoveryScope = nil
         discoveryKey = ""; discoveryError = nil; discoveryLoading = false
+    }
+
+    func metadata(for title: CatalogTitle) async throws -> CatalogMetadata {
+        if let cached = metadataCache[title.key], Date().timeIntervalSince(cached.date) < 3600 { return cached.details }
+        let credits = title.kind == "tv" ? "aggregate_credits" : "credits"
+        let details: CatalogMetadata = try await request("\(title.kind)/\(title.id)", query: [URLQueryItem(name: "append_to_response", value: credits)])
+        try Task.checkCancellation()
+        if metadataCache.count >= 100, let oldest = metadataCache.min(by: { $0.value.date < $1.value.date })?.key { metadataCache.removeValue(forKey: oldest) }
+        metadataCache[title.key] = (Date(), details)
+        return details
     }
 
     func availability(for title: CatalogTitle, country: String) async throws -> RegionalAvailability? {

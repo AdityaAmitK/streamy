@@ -136,6 +136,11 @@ final class StreamingDestinationsStore {
 
     func hasCached(_ title: CatalogTitle) -> Bool { state.entries["\(title.kind)/\(title.id)"] != nil }
 
+    /// Read-only cache access for title browsing. Never starts or refreshes a request.
+    func cachedResult(_ title: CatalogTitle, country: String) -> DestinationResult? {
+        state.entries["\(title.kind)/\(title.id)"].map { result($0, country: country) }
+    }
+
     func lookup(_ title: CatalogTitle, country: String, refresh: Bool = false) async throws -> DestinationResult {
         let key = "\(title.kind)/\(title.id)"
         let cached = state.entries[key]
