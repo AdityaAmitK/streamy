@@ -83,7 +83,7 @@ struct StreamyCommands: Commands {
             Button("Copy Link") {
                 store.copyCurrentLink()
             }
-            .keyboardShortcut("l", modifiers: .command)
+            .keyboardShortcut("c", modifiers: [.command, .shift])
 
             Button("Add Current Page to Watchlist") {
                 store.addCurrentPageToWatchlist(favorites)
