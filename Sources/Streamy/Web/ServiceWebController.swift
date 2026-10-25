@@ -91,7 +91,7 @@ final class ServiceWebController {
         applyVideoSettings()
     }
 
-    /// Pushes the current fill, ambient and accent settings to the page script. Safe to call before the page loads.
+    /// Pushes the current fill and activity settings to the page script. Safe to call before the page loads.
     func applyVideoSettings() {
         configureVideo(in: nil)
         for frame in frames.values where !frame.isMainFrame { configureVideo(in: frame) }
@@ -100,8 +100,7 @@ final class ServiceWebController {
     private func configureVideo(in frame: WKFrameInfo?) {
         guard let storedWebView else { return }
         let settings: [String: Any] = [
-            "active": !isSuspended, "fill": fillsVideo, "ambient": VideoPreferences.ambientGlow,
-            "accent": VideoAccent.hex(for: service),
+            "active": !isSuspended, "fill": fillsVideo,
         ]
         storedWebView.callAsyncJavaScript("window.__streamyVideo?.configure(config);",
                                          arguments: ["config": settings], in: frame, in: .defaultClient, completionHandler: nil)

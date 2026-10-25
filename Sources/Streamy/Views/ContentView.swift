@@ -35,7 +35,16 @@ struct ContentView: View {
         )) {
             sidebar
         } detail: {
-            detail
+            HSplitView {
+                detail.frame(minWidth: 320)
+                if let service = store.companionService, !store.companionDetached {
+                    WatchalongPane(controller: store.controller(for: service), onClose: { store.endWatchalong() }) {
+                        WatchalongMenu(store: store)
+                    }
+                    .frame(minWidth: 320, idealWidth: 440)
+                }
+            }
+            .frame(minWidth: store.companionService != nil && !store.companionDetached ? 680 : 320)
         }
         .navigationSplitViewStyle(.balanced)
         .overlay(alignment: .leading) {
@@ -254,6 +263,7 @@ struct ContentView: View {
                 Button("Copy Link") { store.copyCurrentLink() }
                 Button("Open in Safari") { store.openCurrentInSafari() }
                 Divider()
+                WatchalongMenu(store: store)
                 Button("Playback Quality…") { store.showsDiagnostics = true }
             } label: { Image(systemName: "ellipsis.circle").frame(width: 26, height: 26) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()

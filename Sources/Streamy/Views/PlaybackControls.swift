@@ -124,6 +124,7 @@ struct PlaybackControls: View {
             Button("Full Screen") { store.playbackCommand("fullscreen") }
             Divider()
             Toggle("Zoom to Fill", isOn: Binding(get: { store.selectedController.fillsVideo }, set: { store.setFillsVideo($0) }))
+            WatchalongMenu(store: store)
             Button("Playback Quality…") { store.showsDiagnostics = true }
             Button("Open in Safari") { store.openCurrentInSafari() }
         } label: {

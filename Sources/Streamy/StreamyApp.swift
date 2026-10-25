@@ -33,7 +33,6 @@ struct StreamyCommands: Commands {
     let favorites: FavoritesStore
     @AppStorage("serviceOrder") private var serviceOrder = ""
     @AppStorage(VideoPreferences.autoFitKey) private var autoFitWindow = false
-    @AppStorage(VideoPreferences.ambientKey) private var ambientGlow = true
 
     var body: some Commands {
         CommandGroup(replacing: .saveItem) {
@@ -57,13 +56,13 @@ struct StreamyCommands: Commands {
                 store.goBack()
             }
             .keyboardShortcut("[", modifiers: .command)
-            .disabled(!store.selectedController.canGoBack)
+            .disabled(!store.navigationController.canGoBack)
 
             Button("Forward") {
                 store.goForward()
             }
             .keyboardShortcut("]", modifiers: .command)
-            .disabled(!store.selectedController.canGoForward)
+            .disabled(!store.navigationController.canGoForward)
 
             Button("Reload") {
                 store.reload()
@@ -92,6 +91,8 @@ struct StreamyCommands: Commands {
         }
 
         CommandMenu("Video") {
+            WatchalongMenu(store: store)
+            Divider()
             Button("Play / Pause") { store.playbackCommand("toggle") }.keyboardShortcut("p", modifiers: [.command, .option])
             Button("Back 10 Seconds") { store.playbackCommand("seek", value: -10) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
             Button("Forward 10 Seconds") { store.playbackCommand("seek", value: 10) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
@@ -119,10 +120,7 @@ struct StreamyCommands: Commands {
 
             Toggle("Auto-Fit Window to Video", isOn: $autoFitWindow)
 
-            Toggle("Ambient Glow", isOn: Binding(
-                get: { ambientGlow },
-                set: { store.setAmbientGlow($0) }
-            ))
+
         }
     }
 }

@@ -18,6 +18,9 @@ final class WebViewStore {
     private(set) var sourcesRevision = 0
     var services: [StreamingService] { _ = sourcesRevision; return StreamingService.allCases }
     var showsSearch = false
+    private(set) var companionService: StreamingService?
+    private(set) var companionDetached = false
+    @ObservationIgnored private var companionWindow: WatchalongWindowController?
     var miniPlayer = false
     var showsDiagnostics = false
     @ObservationIgnored private var nowPlayingService: StreamingService?
@@ -33,7 +36,7 @@ final class WebViewStore {
                 try? await Task.sleep(for: .seconds(60))
                 guard !Task.isCancelled, let self else { return }
                 if UserDefaults.standard.bool(forKey: "unloadIdleServices") {
-                    for service in StreamingService.allCases where service != self.selectedService {
+                    for service in StreamingService.allCases where service != self.selectedService && service != self.companionService {
                         self.controller(for: service).unloadIfIdle(before: Date().addingTimeInterval(-1800))
                     }
                 }
@@ -65,6 +68,7 @@ final class WebViewStore {
     func sourcesChanged() { sourcesRevision += 1 }
 
     func saveSource(_ source: SourceDefinition) throws {
+        if companionService?.rawValue == source.id { endWatchalong() }
         var sources = SourceDefinition.load()
         if let index = sources.firstIndex(where: { $0.id == source.id }) { sources[index] = source }
         else { sources.append(source) }
@@ -85,6 +89,48 @@ final class WebViewStore {
         controller(for: service).webView
     }
 
+    // MARK: Watchalong
+
+    func startWatchalong(_ service: StreamingService) {
+        guard service != selectedService, services.contains(service) else { return }
+        endWatchalong()
+        miniPlayer = false
+        enableSource(service)
+        companionService = service
+        controller(for: service).setSuspended(false)
+    }
+
+    func endWatchalong() {
+        guard let service = companionService else { return }
+        let window = companionWindow
+        companionWindow = nil
+        companionService = nil
+        companionDetached = false
+        controller(for: service).pauseMedia()
+        controller(for: service).setSuspended(true)
+        window?.onClose = nil
+        window?.close()
+        flushHistory()
+    }
+
+    func detachWatchalong(to screen: NSScreen? = nil) {
+        guard let service = companionService else { return }
+        companionDetached = true
+        if companionWindow == nil {
+            companionWindow = WatchalongWindowController(controller: controller(for: service), onClose: { [weak self] in self?.endWatchalong() })
+        }
+        companionWindow?.show(on: screen)
+    }
+
+    func returnWatchalongToSplit() {
+        guard companionService != nil else { return }
+        let window = companionWindow
+        companionWindow = nil
+        window?.onClose = nil
+        window?.close()
+        companionDetached = false
+    }
+
     // MARK: Selection
 
     func select(_ service: StreamingService) {
@@ -103,8 +149,9 @@ final class WebViewStore {
     }
 
     private func selectInternally(_ service: StreamingService) {
+        if service == companionService { endWatchalong() }
         enableSource(service)
-        for other in StreamingService.allCases where other != service {
+        for other in StreamingService.allCases where other != service && other != companionService {
             let controller = controller(for: other)
             if !controller.video.pictureInPicture { controller.setSuspended(true) }
         }
@@ -209,6 +256,10 @@ final class WebViewStore {
     }
 
     func toggleMiniPlayer() {
+        if companionService != nil && !companionDetached {
+            selectedController.showMessage("Move the watchalong to a separate window before using Mini-player.")
+            return
+        }
         guard activeVideo?.hasVideo == true else { return }
         if selectedController.webView.window?.styleMask.contains(.fullScreen) == true || selectedController.video.inFullscreen {
             selectedController.showMessage("Exit full screen before entering Mini-player.")
@@ -219,10 +270,21 @@ final class WebViewStore {
 
     func flushHistory() { history.flush(); sessions.flush() }
 
-    // MARK: Navigation commands for the selected service
+    private var companionHasFocus: Bool {
+        guard let window = companionWindow?.window else { return false }
+        return NSApp.keyWindow === window
+    }
+
+    var navigationController: ServiceWebController {
+        if companionHasFocus, let companionService { return controller(for: companionService) }
+        return selectedController
+    }
+
+    // MARK: Navigation commands for the focused source
 
     /// ⌘W: pause the current service and return to Home; on Home or Watchlist, close the window.
     func closeCurrent() {
+        if let companionWindow, NSApp.keyWindow === companionWindow.window { endWatchalong(); return }
         if showsHome || showsWatchlist || showsSearch {
             NSApp.keyWindow?.performClose(nil)
         } else {
@@ -232,18 +294,18 @@ final class WebViewStore {
     }
 
     func goBack() {
-        guard !showsWatchlist && !showsHome && !showsSearch else { return }
-        selectedController.goBack()
+        guard companionHasFocus || (!showsWatchlist && !showsHome && !showsSearch) else { return }
+        navigationController.goBack()
     }
 
     func goForward() {
-        guard !showsWatchlist && !showsHome && !showsSearch else { return }
-        selectedController.goForward()
+        guard companionHasFocus || (!showsWatchlist && !showsHome && !showsSearch) else { return }
+        navigationController.goForward()
     }
 
     func reload() {
-        guard !showsWatchlist && !showsHome && !showsSearch else { return }
-        selectedController.reload()
+        guard companionHasFocus || (!showsWatchlist && !showsHome && !showsSearch) else { return }
+        navigationController.reload()
     }
 
     func openCurrentInSafari() {
@@ -251,7 +313,7 @@ final class WebViewStore {
     }
 
     private func openInSafari(_ url: URL) {
-        for service in StreamingService.allCases { controller(for: service).setSuspended(true) }
+        for service in StreamingService.allCases where service != companionService { controller(for: service).setSuspended(true) }
         history.flush()
         ExternalLinks.openInSafari(url)
     }
@@ -259,14 +321,14 @@ final class WebViewStore {
     func copyCurrentLink() {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(selectedController.currentURL.absoluteString, forType: .string)
+        pasteboard.setString(navigationController.currentURL.absoluteString, forType: .string)
     }
 
     /// Saves the selected service's current page to the watchlist. Returns `false` if it was already saved.
     @discardableResult
     func addCurrentPageToWatchlist(_ favorites: FavoritesStore) -> Bool {
-        guard !showsWatchlist && !showsHome && !showsSearch else { return false }
-        let controller = selectedController
+        guard companionHasFocus || (!showsWatchlist && !showsHome && !showsSearch) else { return false }
+        let controller = navigationController
         return favorites.add(title: controller.title, service: controller.service, url: controller.currentURL, artwork: controller.video.artwork)
     }
 
@@ -281,15 +343,12 @@ final class WebViewStore {
         selectedController.setFillsVideo(enabled)
     }
 
-    func setAmbientGlow(_ enabled: Bool) {
-        VideoPreferences.ambientGlow = enabled
-        for service in StreamingService.allCases {
-            controller(for: service).applyVideoSettings()
-        }
-    }
-
     /// Resizes the window to the selected service's video. Does nothing when no video or in full screen.
     func fitWindowToVideo() {
+        guard companionService == nil || companionDetached else {
+            selectedController.showMessage("Detach or close the watchalong before fitting the window to one video.")
+            return
+        }
         guard let video = activeVideo, !video.inFullscreen, let aspectRatio = video.aspectRatio else { return }
         WindowFitter.fit(webView: selectedController.webView, aspectRatio: aspectRatio)
     }
@@ -300,6 +359,9 @@ final class WebViewStore {
             sessions.recordVideo(service: service, state: state, url: state.pageURL ?? controller.currentURL, title: state.pageTitle.isEmpty ? controller.title : state.pageTitle)
             history.record(service: service, url: state.pageURL ?? controller.currentURL, title: state.pageTitle.isEmpty ? controller.title : state.pageTitle, state: state)
         }
+        // The explicitly selected watchalong is allowed to play alongside the main source.
+        // Media keys and Now Playing stay assigned to the main source.
+        if service == companionService { return }
         if service != selectedService {
             if state.playing && selectedController.video.playing { controller.setSuspended(true); return }
             if state.pictureInPicture && state.playing || nowPlayingService == service {
@@ -308,7 +370,7 @@ final class WebViewStore {
             return
         }
         if state.playing {
-            for other in StreamingService.allCases where other != service { self.controller(for: other).setSuspended(true) }
+            for other in StreamingService.allCases where other != service && other != companionService { self.controller(for: other).setSuspended(true) }
         }
         updateNowPlaying(service: service, state: state)
     }
@@ -363,7 +425,7 @@ final class WebViewStore {
     }
 
     private func handleVideoStart(_ service: StreamingService) {
-        guard VideoPreferences.autoFitWindow, service == selectedService else { return }
+        guard VideoPreferences.autoFitWindow, service == selectedService, companionService == nil || companionDetached else { return }
         fitWindowToVideo()
     }
 

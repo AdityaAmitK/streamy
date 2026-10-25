@@ -131,16 +131,10 @@ final class VideoMessageProxy: NSObject, WKScriptMessageHandler {
 
 /// Persisted video preferences. Zoom to Fill is per service; the others apply to every service.
 enum VideoPreferences {
-    static let ambientKey = "videoAmbientGlow"
     static let autoFitKey = "videoAutoFitWindow"
 
     static func fillKey(for service: StreamingService) -> String {
         "videoFill.\(service.rawValue)"
-    }
-
-    static var ambientGlow: Bool {
-        get { UserDefaults.standard.object(forKey: ambientKey) as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: ambientKey) }
     }
 
     static var autoFitWindow: Bool {
