@@ -12,6 +12,15 @@ final class StreamyWorkspace {
     let destinations = StreamingDestinationsStore()
     let followed = FollowedSeriesStore()
     var activeStore: WebViewStore?
+    let initialWindowID = UUID()
+    @ObservationIgnored private var windowSessions: [UUID: StreamyWindowSession] = [:]
+
+    func session(for id: UUID) -> StreamyWindowSession {
+        if let existing = windowSessions[id] { return existing }
+        let session = StreamyWindowSession(store: makeStore(), catalog: makeCatalog())
+        windowSessions[id] = session
+        return session
+    }
     @ObservationIgnored lazy var settingsStore = makeStore()
     @ObservationIgnored lazy var settingsCatalog = makeCatalog()
 
@@ -30,20 +39,27 @@ final class StreamyWorkspace {
     func close(_ store: WebViewStore) {
         store.closeWindowSession()
         if activeStore === store { activeStore = nil }
+        if let id = windowSessions.first(where: { $0.value.store === store })?.key { windowSessions.removeValue(forKey: id) }
     }
+}
+
+@MainActor
+struct StreamyWindowSession {
+    let store: WebViewStore
+    let catalog: CatalogStore
 }
 
 struct StreamyWindow: View {
     let workspace: StreamyWorkspace
     let restoresSession: Bool
-    @State private var store: WebViewStore
-    @State private var catalog: CatalogStore
+    private let session: StreamyWindowSession
+    private var store: WebViewStore { session.store }
+    private var catalog: CatalogStore { session.catalog }
 
-    init(workspace: StreamyWorkspace, restoresSession: Bool) {
+    init(workspace: StreamyWorkspace, id: UUID, restoresSession: Bool) {
         self.workspace = workspace
         self.restoresSession = restoresSession
-        _store = State(initialValue: workspace.makeStore())
-        _catalog = State(initialValue: workspace.makeCatalog())
+        self.session = workspace.session(for: id)
     }
 
     var body: some View {

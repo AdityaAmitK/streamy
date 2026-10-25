@@ -32,7 +32,7 @@ struct WatchalongPane<Accessory: View>: View {
             }
             .buttonStyle(.borderless).padding(.horizontal, 12).frame(height: 40)
             Divider()
-            WebViewContainer(webView: controller.webView)
+            WebViewContainer(webView: controller.webView, allowsWindowTransfer: true)
                 .overlay {
                     if controller.playbackIssue != nil || controller.isRecovering {
                         PlaybackRecoveryBanner(controller: controller, onOpenInSafari: { ExternalLinks.openInSafari(controller.recoveryURL) }).padding(12)

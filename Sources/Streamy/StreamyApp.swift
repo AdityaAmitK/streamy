@@ -11,7 +11,8 @@ struct StreamyApp: App {
 
     var body: some Scene {
         WindowGroup("Streamy", id: "main", for: UUID.self) { $windowID in
-            StreamyWindow(workspace: workspace, restoresSession: windowID == nil)
+            StreamyWindow(workspace: workspace, id: windowID ?? workspace.initialWindowID, restoresSession: windowID == nil)
+                .id(windowID ?? workspace.initialWindowID)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 800)
