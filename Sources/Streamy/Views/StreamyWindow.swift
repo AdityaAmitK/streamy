@@ -13,7 +13,33 @@ final class StreamyWorkspace {
     let followed = FollowedSeriesStore()
     var activeStore: WebViewStore?
     let initialWindowID = UUID()
+    @ObservationIgnored private var requestedScreens: [UUID: NSScreen] = [:]
     @ObservationIgnored private var windowSessions: [UUID: StreamyWindowSession] = [:]
+
+    func newWindowID() -> UUID {
+        let id = UUID()
+        if let screen = activeStore?.newWindowScreen ?? NSScreen.main { requestedScreens[id] = screen }
+        return id
+    }
+
+    func attach(_ window: NSWindow, to store: WebViewStore, id: UUID) {
+        guard store.mainWindow !== window else { return }
+        store.attachMainWindow(window)
+        window.tabbingMode = .disallowed
+        window.collectionBehavior.remove([.fullScreenAuxiliary, .fullScreenNone, .fullScreenAllowsTiling])
+        window.collectionBehavior.insert([.fullScreenPrimary, .fullScreenDisallowsTiling])
+        if let requested = requestedScreens.removeValue(forKey: id), NSScreen.screens.contains(requested) {
+            let area = requested.visibleFrame
+            let size = NSSize(width: min(window.frame.width, area.width), height: min(window.frame.height, area.height))
+            let frame = NSRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height)
+            // Apply after SwiftUI's initial placement, touching only this newly created window.
+            Task { @MainActor [weak window, weak store] in
+                guard let window, let store, !store.fullscreenTransitioning,
+                      !window.styleMask.contains(.fullScreen), NSScreen.screens.contains(requested) else { return }
+                window.setFrame(frame, display: true)
+            }
+        }
+    }
 
     func session(for id: UUID) -> StreamyWindowSession {
         if let existing = windowSessions[id] { return existing }
@@ -52,19 +78,21 @@ struct StreamyWindowSession {
 struct StreamyWindow: View {
     let workspace: StreamyWorkspace
     let restoresSession: Bool
+    private let id: UUID
     private let session: StreamyWindowSession
     private var store: WebViewStore { session.store }
     private var catalog: CatalogStore { session.catalog }
 
     init(workspace: StreamyWorkspace, id: UUID, restoresSession: Bool) {
         self.workspace = workspace
+        self.id = id
         self.restoresSession = restoresSession
         self.session = workspace.session(for: id)
     }
 
     var body: some View {
         ContentView(store: store, favorites: workspace.favorites, catalog: catalog, restoresSession: restoresSession)
-            .background(WindowLifecycle(onActivate: { workspace.activate(store) }, onClose: { workspace.close(store) }))
+            .background(WindowLifecycle(onAttach: { workspace.attach($0, to: store, id: id) }, onActivate: { workspace.activate(store) }, onClose: { workspace.close(store) }, onFullscreenTransition: { store.setFullscreenTransitioning($0) }))
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in store.flushHistory() }
             .onReceive(NotificationCenter.default.publisher(for: CatalogStore.credentialsChanged)) { _ in catalog.refreshCredentials() }
             .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in store.sourcesChanged() }
@@ -73,18 +101,22 @@ struct StreamyWindow: View {
 
 /// Scope menu/media-key routing and cleanup to the actual window, including title-bar close.
 private struct WindowLifecycle: NSViewRepresentable {
+    let onAttach: (NSWindow) -> Void
     let onActivate: () -> Void
     let onClose: () -> Void
-    func makeNSView(context: Context) -> ObserverView { ObserverView(onActivate: onActivate, onClose: onClose) }
+    let onFullscreenTransition: (Bool) -> Void
+    func makeNSView(context: Context) -> ObserverView { ObserverView(onAttach: onAttach, onActivate: onActivate, onClose: onClose, onFullscreenTransition: onFullscreenTransition) }
     func updateNSView(_ view: ObserverView, context: Context) { }
     static func dismantleNSView(_ view: ObserverView, coordinator: ()) { view.stopObserving() }
 
     final class ObserverView: NSView {
+        let onAttach: (NSWindow) -> Void
         let onActivate: () -> Void
         let onClose: () -> Void
+        let onFullscreenTransition: (Bool) -> Void
         private var tokens: [NSObjectProtocol] = []
-        init(onActivate: @escaping () -> Void, onClose: @escaping () -> Void) {
-            self.onActivate = onActivate; self.onClose = onClose
+        init(onAttach: @escaping (NSWindow) -> Void, onActivate: @escaping () -> Void, onClose: @escaping () -> Void, onFullscreenTransition: @escaping (Bool) -> Void) {
+            self.onAttach = onAttach; self.onActivate = onActivate; self.onClose = onClose; self.onFullscreenTransition = onFullscreenTransition
             super.init(frame: .zero)
         }
         required init?(coder: NSCoder) { nil }
@@ -92,6 +124,17 @@ private struct WindowLifecycle: NSViewRepresentable {
             super.viewDidMoveToWindow()
             stopObserving()
             guard let window else { return }
+            onAttach(window)
+            for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] {
+                tokens.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.onFullscreenTransition(true) }
+                })
+            }
+            for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+                tokens.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.onFullscreenTransition(false) }
+                })
+            }
             tokens.append(NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.onActivate() }
             })

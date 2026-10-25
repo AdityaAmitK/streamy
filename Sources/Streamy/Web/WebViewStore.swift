@@ -23,6 +23,11 @@ final class WebViewStore {
     private(set) var companionService: StreamingService?
     private(set) var companionDetached = false
     @ObservationIgnored private var companionWindow: WatchalongWindowController?
+    @ObservationIgnored private(set) weak var mainWindow: NSWindow?
+    private(set) var fullscreenTransitioning = false
+    @ObservationIgnored private var mainFullscreenTransitioning = false
+    @ObservationIgnored private var companionFullscreenTransitioning = false
+    @ObservationIgnored private var fullscreenTransitionTimeout: Task<Void, Never>?
     var miniPlayer = false
     var showsDiagnostics = false
     @ObservationIgnored private var nowPlayingService: StreamingService?
@@ -48,6 +53,34 @@ final class WebViewStore {
         }
     }
 
+    func attachMainWindow(_ window: NSWindow) { mainWindow = window }
+    func setFullscreenTransitioning(_ active: Bool, companion: Bool = false) {
+        if companion { companionFullscreenTransitioning = active }
+        else { mainFullscreenTransitioning = active }
+        fullscreenTransitionTimeout?.cancel()
+        fullscreenTransitioning = mainFullscreenTransitioning || companionFullscreenTransitioning
+        if fullscreenTransitioning {
+            // AppKit reports failed transitions only to the window delegate, owned by SwiftUI.
+            // Bound the input lock so a failed/cancelled system animation cannot leave it stuck.
+            fullscreenTransitionTimeout = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled else { return }
+                self?.mainFullscreenTransitioning = false
+                self?.companionFullscreenTransitioning = false
+                self?.fullscreenTransitioning = false
+            }
+        }
+    }
+    var newWindowScreen: NSScreen? { companionHasFocus ? companionWindow?.window?.screen : mainWindow?.screen }
+
+    func toggleFullScreen() {
+        let companion = companionHasFocus
+        guard !fullscreenTransitioning, let window = companion ? companionWindow?.window : mainWindow else { return }
+        if !companion && miniPlayer { selectedController.showMessage("Exit Mini-player before entering full screen."); return }
+        setFullscreenTransitioning(true, companion: companion)
+        window.toggleFullScreen(nil)
+    }
+
     func activateMediaControls() {
         guard !handlesMediaKeys else { return }
         handlesMediaKeys = true
@@ -67,6 +100,7 @@ final class WebViewStore {
     }
 
     func closeWindowSession() {
+        fullscreenTransitionTimeout?.cancel()
         deactivateMediaControls()
         maintenance?.cancel(); maintenance = nil
         endWatchalong()
@@ -134,6 +168,7 @@ final class WebViewStore {
         companionWindow = nil
         companionService = nil
         companionDetached = false
+        setFullscreenTransitioning(false, companion: true)
         controller(for: service).pauseMedia()
         controller(for: service).setSuspended(true)
         window?.onClose = nil
@@ -145,7 +180,7 @@ final class WebViewStore {
         guard let service = companionService else { return }
         companionDetached = true
         if companionWindow == nil {
-            companionWindow = WatchalongWindowController(controller: controller(for: service), onClose: { [weak self] in self?.endWatchalong() }, onActivate: { [weak self] in self?.onActivate?() })
+            companionWindow = WatchalongWindowController(controller: controller(for: service), onClose: { [weak self] in self?.endWatchalong() }, onActivate: { [weak self] in self?.onActivate?() }, onFullscreenTransition: { [weak self] active in self?.setFullscreenTransitioning(active, companion: true) })
         }
         companionWindow?.show(on: screen)
     }
@@ -273,6 +308,7 @@ final class WebViewStore {
     func showSearch() { sessions.select(section: "search"); pauseForLibrary(); showsSearch = true; showsHome = false; showsWatchlist = false; miniPlayer = false }
 
     func playbackCommand(_ action: String, value: Double = 0) {
+        if action == "fullscreen" { toggleFullScreen(); return }
         if action == "play" || action == "toggle" || action == "live" { selectedController.setSuspended(false) }
         selectedController.command(action, value: value)
     }
@@ -373,6 +409,7 @@ final class WebViewStore {
 
     /// Resizes the window to the selected service's video. Does nothing when no video or in full screen.
     func fitWindowToVideo() {
+        guard !fullscreenTransitioning else { return }
         guard companionService == nil || companionDetached else {
             selectedController.showMessage("Detach or close the watchalong before fitting the window to one video.")
             return
@@ -454,7 +491,7 @@ final class WebViewStore {
     }
 
     private func handleVideoStart(_ service: StreamingService) {
-        guard VideoPreferences.autoFitWindow, service == selectedService, companionService == nil || companionDetached else { return }
+        guard !fullscreenTransitioning, VideoPreferences.autoFitWindow, service == selectedService, companionService == nil || companionDetached else { return }
         fitWindowToVideo()
     }
 

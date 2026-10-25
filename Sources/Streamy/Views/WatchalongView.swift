@@ -77,13 +77,17 @@ struct WatchalongMenu: View {
 final class WatchalongWindowController: NSWindowController, NSWindowDelegate {
     var onClose: (() -> Void)?
     private let onActivate: () -> Void
+    private let onFullscreenTransition: (Bool) -> Void
 
-    init(controller: ServiceWebController, onClose: @escaping () -> Void, onActivate: @escaping () -> Void) {
+    init(controller: ServiceWebController, onClose: @escaping () -> Void, onActivate: @escaping () -> Void, onFullscreenTransition: @escaping (Bool) -> Void) {
+        self.onFullscreenTransition = onFullscreenTransition
         self.onActivate = onActivate
         self.onClose = onClose
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 650),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Watchalong · \(controller.service.displayName)"
+        window.tabbingMode = .disallowed
+        window.collectionBehavior = [.fullScreenPrimary, .fullScreenDisallowsTiling]
         window.minSize = NSSize(width: 360, height: 300)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: WatchalongPane(controller: controller, onClose: onClose) { EmptyView() })
@@ -107,5 +111,11 @@ final class WatchalongWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) { onActivate() }
 
-    func windowWillClose(_ notification: Notification) { onClose?() }
+    func windowWillEnterFullScreen(_ notification: Notification) { onFullscreenTransition(true) }
+    func windowWillExitFullScreen(_ notification: Notification) { onFullscreenTransition(true) }
+    func windowDidEnterFullScreen(_ notification: Notification) { onFullscreenTransition(false) }
+    func windowDidExitFullScreen(_ notification: Notification) { onFullscreenTransition(false) }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { onFullscreenTransition(false) }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { onFullscreenTransition(false) }
+    func windowWillClose(_ notification: Notification) { onFullscreenTransition(false); onClose?() }
 }

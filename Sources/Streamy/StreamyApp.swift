@@ -5,8 +5,11 @@ struct StreamyApp: App {
     @State private var workspace = StreamyWorkspace()
 
     init() {
-        // ⌃⌘F is "Fit Window to Video"; move the system full-screen item to ⌥⌃⌘F (Globe+F still works).
-        UserDefaults.standard.set(["Enter Full Screen": "@~^f", "Exit Full Screen": "@~^f"], forKey: "NSUserKeyEquivalents")
+        NSWindow.allowsAutomaticWindowTabbing = false
+        // Restore the standard macOS fullscreen shortcut from our previous Fit Window override.
+        var equivalents = UserDefaults.standard.dictionary(forKey: "NSUserKeyEquivalents") as? [String: String] ?? [:]
+        for title in ["Enter Full Screen", "Exit Full Screen"] where equivalents[title] == "@~^f" { equivalents.removeValue(forKey: title) }
+        UserDefaults.standard.set(equivalents, forKey: "NSUserKeyEquivalents")
     }
 
     var body: some Scene {
@@ -31,8 +34,9 @@ struct StreamyWindowCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Window") { openWindow(id: "main", value: UUID()) }
+            Button("New Window") { openWindow(id: "main", value: workspace.newWindowID()) }
                 .keyboardShortcut("n", modifiers: .command)
+                .disabled(workspace.activeStore?.fullscreenTransitioning == true)
         }
         StreamyCommands(store: workspace.activeStore ?? workspace.settingsStore, favorites: workspace.favorites)
     }
@@ -103,6 +107,9 @@ struct StreamyCommands: Commands {
         CommandMenu("Video") {
             WatchalongMenu(store: store)
             Divider()
+            Button("Toggle Full Screen") { store.toggleFullScreen() }
+                .keyboardShortcut("f", modifiers: [.command, .option])
+                .disabled(store.fullscreenTransitioning)
             Button("Play / Pause") { store.playbackCommand("toggle") }.keyboardShortcut("p", modifiers: [.command, .option])
             Button("Back 10 Seconds") { store.playbackCommand("seek", value: -10) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
             Button("Forward 10 Seconds") { store.playbackCommand("seek", value: 10) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
@@ -123,7 +130,7 @@ struct StreamyCommands: Commands {
             .disabled(store.activeVideo?.hasVideo != true)
 
             Button("Fit Window to Video") { store.fitWindowToVideo() }
-                .keyboardShortcut("f", modifiers: [.command, .control])
+                .keyboardShortcut("f", modifiers: [.command, .control, .shift])
                 .disabled(store.activeVideo?.aspectRatio == nil || store.activeVideo?.inFullscreen == true)
 
             Divider()

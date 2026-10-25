@@ -372,7 +372,8 @@ final class ServiceWebController {
         configuration.websiteDataStore = .default()
         configuration.allowsAirPlayForMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
-        configuration.preferences.isElementFullscreenEnabled = true
+        // Use the owning macOS window for fullscreen; avoid WebKit auxiliary fullscreen windows.
+        configuration.preferences.isElementFullscreenEnabled = false
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.userContentController.addUserScript(VideoScript.userScript())
         configuration.userContentController.add(VideoMessageProxy(target: self), contentWorld: .defaultClient, name: VideoScript.messageName)
