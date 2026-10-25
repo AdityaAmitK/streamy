@@ -1,248 +1,248 @@
 import AppKit
 import SwiftUI
 
+/// One place to find anything: the local library first, then catalog titles, then source searches.
 struct LibrarySearch: View {
     let store: WebViewStore
     let favorites: FavoritesStore
     let catalog: CatalogStore
     @State private var query = ""
     @State private var selectedTitle: CatalogTitle?
-    @FocusState private var searchFocused: Bool
+    @State private var focusRequest = 1
+    @AppStorage("searchScope") private var scope = SearchScope.all
+    @AppStorage("serviceOrder") private var serviceOrder = ""
     @AppStorage("visibleServices") private var visibleServices = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
+
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var history: [PlaybackItem] { store.history.items.filter { $0.title.localizedCaseInsensitiveContains(term) } }
-    private var saved: [FavoriteItem] { favorites.items.filter { $0.title.localizedCaseInsensitiveContains(term) } }
+    private var services: [StreamingService] {
+        StreamingService.ordered(serviceOrder).filter { store.services.contains($0) && visibleServices.split(separator: ",").contains(Substring($0.rawValue)) }
+    }
+    private var libraryMatches: [LibraryMatch] {
+        var seen = Set<String>()
+        let history = store.history.items
+            .filter { $0.title.localizedStandardContains(term) || $0.displayTitle.localizedStandardContains(term) }
+            .map(LibraryMatch.history)
+        let saved = favorites.items.filter { $0.title.localizedStandardContains(term) }.map(LibraryMatch.saved)
+        return (history + saved).filter { seen.insert($0.dedupeKey).inserted }.prefix(12).map { $0 }
+    }
+    private var catalogResults: [CatalogTitle] {
+        guard catalog.resultQuery == term else { return [] }
+        switch scope {
+        case .all: return catalog.results
+        case .films: return catalog.results.filter { $0.kind == "movie" }
+        case .series: return catalog.results.filter { $0.kind == "tv" }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search titles, history, and watchlist", text: $query).textFieldStyle(.plain).focused($searchFocused)
-                    .accessibilityLabel("Search titles, history, and watchlist")
-                if !query.isEmpty { Button("Clear") { query = "" } }
-            }.padding(16).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10)).padding(24)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    if term.isEmpty {
-                        ContentUnavailableView("Find something to watch", systemImage: "magnifyingglass", description: Text("Search your library or search directly inside a service."))
-                    } else {
-                        Text("Find in a source").font(.headline)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 155))], alignment: .leading) {
-                            ForEach(store.services.filter { visibleServices.split(separator: ",").contains(Substring($0.rawValue)) }) { service in
-                                Button { store.searchTitle(term, in: service) } label: { SourceChip(service: service) }.buttonStyle(.plain)
-                            }
-                        }
-                        if !history.isEmpty {
-                            Text("Viewing history").font(.title2.bold())
-                            ForEach(history) { item in
-                                Button { store.resume(item) } label: {
-                                    HStack {
-                                        ServiceBadge(service: item.service, size: 24)
-                                        Text(item.title); Spacer(); Text(item.completed ? "Watched" : item.timeLabel).foregroundStyle(.secondary)
-                                    }.contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                            }
-                        }
-                        if !saved.isEmpty {
-                            Text("Watchlist").font(.title2.bold())
-                            ForEach(saved) { item in
-                                Button { store.open(item.url, in: item.service) } label: {
-                                    HStack { ServiceBadge(service: item.service, size: 24); Text(item.title); Spacer() }.contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                            }
-                        }
-                        if catalog.configured {
-                            HStack { Text("Movies and series").font(.title2.bold()); if catalog.isLoading { ProgressView().controlSize(.small) } }
-                            if let error = catalog.error { Text(error).foregroundStyle(.red); Button("Retry") { Task { await catalog.search(term) } } }
-                            if catalog.resultQuery == term && !catalog.isLoading && catalog.results.isEmpty && catalog.error == nil { Text("No catalog matches.").foregroundStyle(.secondary) }
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 20)], alignment: .leading, spacing: 24) {
-                                ForEach(catalog.resultQuery == term ? catalog.results : [], id: \.key) { title in
-                                    Button { selectedTitle = title } label: {
-                                        CatalogPoster(title: title).frame(maxWidth: .infinity, alignment: .leading)
-                                    }.buttonStyle(.plain)
-                                }
-                            }
-                        } else {
-                            Text("Enable catalog discovery in Settings for posters, regional availability, and upcoming episode dates. Library and service search work without it.").foregroundStyle(.secondary)
-                            SettingsLink { Text("Set up catalog") }
-                        }
+            VStack(alignment: .leading, spacing: 12) {
+                NativeSearchField(text: $query, prompt: "Films, series, history, and watchlist", large: true, focusRequest: focusRequest)
+                    .frame(maxWidth: 680)
+                if !term.isEmpty && catalog.configured {
+                    Picker("Catalog results", selection: $scope) {
+                        ForEach(SearchScope.allCases) { Text($0.label).tag($0) }
                     }
-                }.padding(.horizontal, 24).padding(.bottom, 24)
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
+            }
+            .padding(.horizontal, Layout.pageInset).padding(.top, 22).padding(.bottom, 14)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
+                    if term.isEmpty { suggestions } else { results }
+                }
+                .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
+                .padding(.horizontal, Layout.pageInset).padding(.vertical, 22)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .background(.windowBackground)
-        .onAppear { searchFocused = true }
+        .onAppear { focusRequest += 1 }
         .task(id: "\(term):\(catalog.configured)") {
-            do { try await Task.sleep(for: .milliseconds(400)); try Task.checkCancellation(); await catalog.search(term) }
+            do { try await Task.sleep(for: .milliseconds(350)); try Task.checkCancellation(); await catalog.search(term) }
             catch { }
         }
         .sheet(item: $selectedTitle) { CatalogDetail(title: $0, catalog: catalog, store: store, favorites: favorites) }
     }
-}
 
-private extension PlaybackItem {
-    var timeLabel: String { Duration.seconds(position).formatted(.time(pattern: .hourMinuteSecond)) }
-}
+    // MARK: Before typing
 
-struct CatalogDetail: View {
-    let title: CatalogTitle
-    let catalog: CatalogStore
-    let store: WebViewStore
-    let favorites: FavoritesStore
-    @AppStorage("catalogCountry") private var country = "IN"
-    @State private var availability: RegionalAvailability?
-    @State private var destinationResult: DestinationResult?
-    @State private var loadedCountry = ""
-    @State private var loadID = UUID()
-    @State private var loading = true
-    @State private var error: String?
-    @State private var showsGuide = false
-    @State private var expandedSynopsis = false
-    @State private var savedMessage: String?
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack { Text("Film & series details").font(.callout).foregroundStyle(.secondary); Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }.padding(.horizontal, 24).padding(.vertical, 16)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    HStack(alignment: .top, spacing: 22) {
-                        ContentArtwork(url: title.artwork, service: nil).frame(width: 130, height: 195).clipShape(.rect(cornerRadius: 9))
-                        VStack(alignment: .leading, spacing: 13) {
-                            Text(title.displayTitle).font(.system(size: 28, weight: .bold)).fixedSize(horizontal: false, vertical: true)
-                            Text("\(title.year) · \(title.kind == "tv" ? "Series" : "Film")").font(.callout).foregroundStyle(.secondary)
-                            if title.kind == "tv" {
-                                Button(catalog.followed.contains(where: { $0.key == title.key }) ? "Following series" : "Follow series") { catalog.toggleFollow(title) }.controlSize(.large)
-                            }
-                            if availability?.link != nil {
-                                Button { showsGuide = true } label: { Label("Choose provider", systemImage: "play.fill") }.buttonStyle(.borderedProminent).controlSize(.large)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    if let overview = title.overview, !overview.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(overview).font(.callout).lineSpacing(3).lineLimit(expandedSynopsis ? nil : 4).textSelection(.enabled)
-                            Button(expandedSynopsis ? "Less" : "Read more") { expandedSynopsis.toggle() }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack { Text("Available in \(country)").font(.headline); Spacer(); if loading { ProgressView().controlSize(.small) } }
-                        if let error { Text(error).foregroundStyle(.secondary); Button("Retry") { Task { await load() } } }
-                        else if let result = destinationResult {
-                            ForEach(result.options) { option in destinationRow(option) }
-                            if result.options.isEmpty { Text("No current destinations reported for this country.").foregroundStyle(.secondary) }
-                            HStack {
-                                Text(result.stale ? "Saved links · may be out of date" : "Links checked \(result.fetchedAt.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary)
-                                Spacer()
-                                Button("Refresh links (1 request)") { Task { await load(refresh: true) } }.font(.caption).disabled(loading)
-                            }
-                            if let note = result.note { Text(note).font(.caption).foregroundStyle(.secondary) }
-                        }
-                        else if let availability {
-                            providerRow("Subscription", availability.flatrate)
-                            providerRow("Free", availability.free)
-                            providerRow("With ads", availability.ads)
-                            providerRow("Rent", availability.rent)
-                            providerRow("Buy", availability.buy)
-                            Text("Choose provider for title links, or use Find to search directly in a source.").font(.caption).foregroundStyle(.secondary)
-                        } else if !loading { Text("No providers reported for this country.").foregroundStyle(.secondary) }
-                    }
-                    if let savedMessage { Text(savedMessage).font(.caption).foregroundStyle(.secondary) }
-                    if let error = catalog.error { Text(error).font(.caption).foregroundStyle(.red) }
-                }.padding(24)
-            }
-            Divider()
-            HStack {
-                Menu("Find in another source") {
-                    ForEach(store.services) { service in Button(service.displayName) { store.searchTitle(title.displayTitle, in: service); dismiss() } }
-                }.fixedSize()
-                Spacer()
-                Menu {
-                    ForEach(destinationResult?.options ?? []) { option in
-                        if let source = store.source(for: option), let url = option.url {
-                            Button("\(option.service.name) · \(option.description)") {
-                                savedMessage = favorites.add(title: title.displayTitle, service: source, url: url, artwork: title.artwork) ? "Saved the exact provider link." : "Already saved."
-                            }
-                        }
-                    }
-                    Menu("Save a source search") { ForEach(store.services) { service in
-                        Button(service.displayName) {
-                            savedMessage = favorites.add(title: title.displayTitle, service: service, url: service.searchURL(for: title.displayTitle), artwork: title.artwork) ? "Saved a search in \(service.displayName)." : "Already saved."
-                        }
-                    } }
-                } label: { Label("Save to Watchlist", systemImage: "bookmark") }.fixedSize()
-            }.padding(18)
-        }.frame(width: 640, height: 680)
-        .task(id: "\(country):\(catalog.destinations.revision)") { await load() }
-        .sheet(isPresented: $showsGuide) { if let link = availability?.link { CatalogWatchGuide(url: link, store: store, onOpen: { dismiss() }) } }
-    }
-    @ViewBuilder private func providerRow(_ label: String, _ providers: [CatalogProvider]?) -> some View {
-        if let providers, !providers.isEmpty {
-            ForEach(providers) { provider in
-                HStack(spacing: 12) {
-                    if let service = store.services.first(where: { $0.matchesCatalogProvider(provider.provider_name) }) {
-                        ServiceBadge(service: service, size: 32)
-                        VStack(alignment: .leading, spacing: 4) { Text(provider.provider_name).font(.callout.weight(.semibold)); Text(label).font(.caption).foregroundStyle(.secondary) }
-                        Spacer()
-                        Button("Find") { store.searchTitle(title.displayTitle, in: service); dismiss() }.help("Search for this title in \(service.displayName)")
-                    } else {
-                        Image(systemName: "play.tv").frame(width: 32).foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 4) { Text(provider.provider_name).font(.callout.weight(.medium)); Text(label).font(.caption).foregroundStyle(.secondary) }
-                        Spacer()
-                        if availability?.link != nil { Button("Provider links") { showsGuide = true } }
-                    }
-                }.padding(12).background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 9))
+    @ViewBuilder private var suggestions: some View {
+        let recent = store.history.items.prefix(5)
+        if !recent.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHeader("Recently Watched")
+                VStack(spacing: 2) { ForEach(Array(recent)) { libraryRow(.history($0)) } }
             }
         }
+        if catalog.configured, !catalog.discoveryFilms.isEmpty || !catalog.discoverySeries.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionHeader(catalog.discoveryScope?.personalized == false ? "Popular Now" : "On Your Services")
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.poster.width, maximum: Layout.poster.width + 16), spacing: 16, alignment: .top)], alignment: .leading, spacing: 20) {
+                    ForEach(Array(interleaved(catalog.discoveryFilms, catalog.discoverySeries).prefix(18)), id: \.key) { title in
+                        Button { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: true) }.buttonStyle(.plain)
+                    }
+                }
+            }
+        } else if !catalog.configured {
+            catalogSetupHint
+        }
+        if recent.isEmpty && !catalog.configured {
+            Text("Search your viewing history and watchlist, or search inside any of your sources.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
     }
-    private func destinationRow(_ option: StreamingDestination) -> some View {
+
+    private func interleaved(_ first: [CatalogTitle], _ second: [CatalogTitle]) -> [CatalogTitle] {
+        (0..<max(first.count, second.count)).flatMap { index in
+            [index < first.count ? first[index] : nil, index < second.count ? second[index] : nil].compactMap { $0 }
+        }
+    }
+
+    // MARK: Results
+
+    @ViewBuilder private var results: some View {
+        if !libraryMatches.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionHeader("In Your Library")
+                VStack(spacing: 2) { ForEach(libraryMatches) { libraryRow($0) } }
+            }
+        }
+        if catalog.configured {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionHeader(title: scope == .all ? "Films and Series" : scope.label) {
+                    if catalog.isLoading { ProgressView().controlSize(.small).accessibilityLabel("Searching") }
+                }
+                if let error = catalog.error {
+                    HStack(spacing: 10) {
+                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                        Button("Try Again") { Task { await catalog.search(term) } }
+                    }.font(.callout)
+                } else if catalog.resultQuery == term && !catalog.isLoading && catalogResults.isEmpty {
+                    Text(term.count < 2 ? "Keep typing to search the catalog." : "No \(scope == .all ? "films or series" : scope.label.lowercased()) match “\(term)”.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else if catalogResults.isEmpty && catalog.isLoading {
+                    PosterPlaceholders(count: 6)
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.poster.width, maximum: Layout.poster.width + 16), spacing: 16, alignment: .top)], alignment: .leading, spacing: 20) {
+                    ForEach(catalogResults, id: \.key) { title in
+                        Button { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: scope == .all) }.buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "Search Inside a Source", detail: "Opens the source’s own search") { EmptyView() }
+            FlowChips(services: services) { store.searchTitle(term, in: $0) }
+        }
+        if !catalog.configured { catalogSetupHint }
+    }
+
+    private var catalogSetupHint: some View {
         HStack(spacing: 12) {
-            if let source = store.source(for: option) { ServiceBadge(service: source, size: 32) }
-            else { Image(systemName: "play.tv").frame(width: 32).foregroundStyle(.secondary) }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(option.service.name).font(.callout.weight(.semibold))
-                Text(option.description).font(.caption).foregroundStyle(.secondary)
+            Image(systemName: "sparkle.magnifyingglass").font(.title3).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Search films and series").font(.callout.weight(.semibold))
+                Text("Add a catalog token in Settings for posters, availability, and episode dates.").font(.callout).foregroundStyle(.secondary)
             }
-            Spacer()
-            if let source = store.source(for: option), let url = option.url {
-                Button { savedMessage = favorites.add(title: title.displayTitle, service: source, url: url, artwork: title.artwork) ? "Saved the exact provider link to Watchlist." : "Already saved." } label: { Image(systemName: "bookmark") }.help("Save this provider link").accessibilityLabel("Save \(option.service.name) link")
-            }
-            Button(store.source(for: option) == nil ? "Open in browser" : "Open") { store.openDestination(option); dismiss() }.buttonStyle(.borderedProminent)
-        }.padding(12).background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 9))
+            Spacer(minLength: 8)
+            SettingsLink { Text("Open Settings…") }
+        }
+        .padding(14)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    private func load(refresh: Bool = false) async {
-        let id = UUID(); loadID = id
-        let requestedCountry = country
-        loading = true; error = nil; availability = nil
-        let usesDestinations = catalog.destinations.configured || catalog.destinations.hasCached(title)
-        if !usesDestinations || loadedCountry != requestedCountry { destinationResult = nil }
-        defer { if loadID == id { loading = false } }
-        do {
-            if usesDestinations {
-                let result = try await catalog.destinations.lookup(title, country: requestedCountry, refresh: refresh)
-                guard !Task.isCancelled, loadID == id, country == requestedCountry else { return }
-                destinationResult = result; loadedCountry = requestedCountry
-            } else {
-                let result = try await catalog.availability(for: title, country: requestedCountry)
-                guard !Task.isCancelled, loadID == id, country == requestedCountry else { return }
-                availability = result
+    private func libraryRow(_ match: LibraryMatch) -> some View {
+        Button { open(match) } label: {
+            HStack(spacing: 12) {
+                ContentArtwork(url: match.artwork, service: match.service)
+                    .frame(width: 72, height: 40).clipShape(.rect(cornerRadius: 5, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(match.title).font(.callout.weight(.medium)).lineLimit(1)
+                    HStack(spacing: 5) {
+                        ServiceBadge(service: match.service, size: 13)
+                        Text(match.status).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                if let progress = match.progress { ProgressLine(value: progress).frame(width: 80) }
             }
-        } catch { if !Task.isCancelled && loadID == id { self.error = error.localizedDescription } }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowButtonStyle())
+        .accessibilityElement(children: .combine)
     }
 
+    private func open(_ match: LibraryMatch) {
+        switch match {
+        case .history(let item): store.resume(item)
+        case .saved(let item): store.open(item.url, in: item.service)
+        }
+    }
 }
 
-struct CatalogAttribution: View {
+enum SearchScope: String, CaseIterable, Identifiable {
+    case all, films, series
+    var id: String { rawValue }
+    var label: String { switch self { case .all: "All"; case .films: "Films"; case .series: "Series" } }
+}
+
+private enum LibraryMatch: Identifiable {
+    case history(PlaybackItem)
+    case saved(FavoriteItem)
+    var id: String { switch self { case .history(let item): "h:\(item.id)"; case .saved(let item): "s:\(item.id)" } }
+    @MainActor var dedupeKey: String {
+        switch self {
+        case .history(let item): "\(item.service.rawValue):\(item.url.absoluteString)"
+        case .saved(let item): "\(item.service.rawValue):\(PlaybackHistory.normalizedURL(item.url, service: item.service).absoluteString)"
+        }
+    }
+    var service: StreamingService { switch self { case .history(let item): item.service; case .saved(let item): item.service } }
+    var title: String { switch self { case .history(let item): item.displayTitle; case .saved(let item): item.title } }
+    var artwork: URL? { switch self { case .history(let item): item.artwork; case .saved(let item): item.artwork } }
+    var progress: Double? {
+        if case .history(let item) = self, !item.completed, item.duration > 0 { return item.progress }
+        return nil
+    }
+    var status: String {
+        switch self {
+        case .history(let item):
+            if item.completed { return "\(item.service.displayName) · Watched" }
+            return item.duration > 0 ? "\(item.service.displayName) · \(item.remainingMinutes)" : item.service.displayName
+        case .saved(let item): return "\(item.service.displayName) · \(item.isWatched ? "Watched" : "In Watchlist")"
+        }
+    }
+}
+
+/// Highlights a full-width row on hover and press, like a source list.
+struct RowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        RowBody(configuration: configuration)
+    }
+    private struct RowBody: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var hovering = false
+        var body: some View {
+            configuration.label
+                .background(.quaternary.opacity(configuration.isPressed ? 0.8 : hovering ? 0.45 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+/// Source chips that wrap onto as many rows as needed.
+private struct FlowChips: View {
+    let services: [StreamingService]
+    let action: (StreamingService) -> Void
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 14) {
-                if let url = Bundle.main.url(forResource: "tmdb", withExtension: "png", subdirectory: "ServiceIcons"), let image = NSImage(contentsOf: url) {
-                    Image(nsImage: image).resizable().scaledToFit().frame(width: 65, height: 30).accessibilityLabel("TMDB")
-                }
-                Link("TMDB", destination: URL(string: "https://www.themoviedb.org")!)
-                Link("Availability by JustWatch", destination: URL(string: "https://www.justwatch.com")!)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8, alignment: .leading)], alignment: .leading, spacing: 8) {
+            ForEach(services) { service in
+                Button { action(service) } label: { SourceChip(service: service) }
+                    .buttonStyle(.plain)
+                    .help("Search in \(service.displayName)")
             }
-            Text("This product uses the TMDB API but is not endorsed or certified by TMDB.").font(.caption).foregroundStyle(.secondary)
         }
     }
 }

@@ -92,16 +92,9 @@ struct ContentView: View {
             Section("Library") {
                 Label("Search", systemImage: "magnifyingglass").tag(AppSection.search)
                 Label("Home", systemImage: "rectangle.grid.2x2.fill").tag(AppSection.home)
-                HStack {
-                    Label("Watchlist", systemImage: "bookmark.fill")
-                    Spacer()
-                    if !favorites.items.isEmpty {
-                        Text(favorites.items.count, format: .number)
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .padding(.horizontal, 7).padding(.vertical, 3)
-                            .background(.quaternary, in: Capsule())
-                    }
-                }.tag(AppSection.watchlist)
+                Label("Watchlist", systemImage: "bookmark.fill")
+                    .badge(favorites.unwatchedCount)
+                    .tag(AppSection.watchlist)
             }
             Section("Sources") {
                 ForEach(servicesInSidebar) { service in
@@ -115,9 +108,11 @@ struct ContentView: View {
                         }
                         if let index = StreamingService.ordered(serviceOrder).firstIndex(of: service), index < 9 {
                             Text("⌘\(index + 1)").font(.caption2.monospaced()).foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
                         }
                     }
                     .tag(AppSection.service(service))
+                    .help(service.prefersSafari ? "\(service.displayName) opens in Safari" : service.displayName)
                 }
                 .onMove { source, destination in
                     var visible = servicesInSidebar
@@ -126,7 +121,10 @@ struct ContentView: View {
                     serviceOrder = (visible + hidden).map(\.rawValue).joined(separator: ",")
                 }
             }
-            Section { Button { store.showsSources = true } label: { Label("Manage sources", systemImage: "plus.circle") }.buttonStyle(.plain) }
+            Section {
+                Button { store.showsSources = true } label: { Label("Manage Sources…", systemImage: "slider.horizontal.3") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+            }
 
         }
         .listStyle(.sidebar)
@@ -138,7 +136,7 @@ struct ContentView: View {
         if store.showsSearch {
             LibrarySearch(store: store, favorites: favorites, catalog: catalog)
         } else if store.showsWatchlist {
-            WatchlistView(favorites: favorites) { item in store.open(item.url, in: item.service) }
+            WatchlistView(favorites: favorites, history: store.history) { item in store.open(item.url, in: item.service) }
         } else if store.showsHome {
             LibraryHome(store: store, favorites: favorites, catalog: catalog)
         } else {
@@ -150,15 +148,33 @@ struct ContentView: View {
                     if !isViewing { browsingHeader }
                 }
                 .overlay(alignment: .bottom) {
-                    if controller.video.hasVideo && (isViewing || store.selectedService.isViewingPage(controller.video.pageURL ?? controller.currentURL, video: controller.video)) && (pointerActive || controlsHaveFocus || voiceOver || !controller.video.playing) {
-                        PlaybackControls(store: store, onToggleSidebar: toggleSidebar, onExitViewing: { if isViewing { exitViewing() } else { focusMode = true } }, isViewing: isViewing, sidebarVisible: usesPlaybackDrawer && playbackSidebarOpen, onFocusChanged: { controlsHaveFocus = $0 })
-                            .frame(maxWidth: 760).clipShape(.rect(cornerRadius: 12)).padding(16)
+                    let showsControls = controller.video.hasVideo && (isViewing || store.selectedService.isViewingPage(controller.video.pageURL ?? controller.currentURL, video: controller.video)) && (pointerActive || controlsHaveFocus || voiceOver || !controller.video.playing)
+                    // Only the overlay animates; the web view underneath is never resized or moved.
+                    ZStack {
+                        if showsControls {
+                            PlaybackControls(store: store, onToggleSidebar: toggleSidebar, onExitViewing: { if isViewing { exitViewing() } else { focusMode = true } }, isViewing: isViewing, sidebarVisible: usesPlaybackDrawer && playbackSidebarOpen, onFocusChanged: { controlsHaveFocus = $0 })
+                                .frame(maxWidth: 780)
+                                .padding(.horizontal, 20).padding(.bottom, 18)
+                                .transition(.opacity.combined(with: .offset(y: 6)))
+                        }
                     }
+                    .animation(.easeOut(duration: 0.2), value: showsControls)
                 }
-                .safeAreaInset(edge: .bottom) {
+                .overlay(alignment: .top) {
                     if let message = controller.commandMessage {
-                        HStack { Text(message).font(.callout); Spacer(); Button("Dismiss") { controller.dismissMessage() } }
-                            .padding(12).background(.regularMaterial)
+                        HStack(spacing: 10) {
+                            Image(systemName: "info.circle").foregroundStyle(.secondary)
+                            Text(message).font(.callout).lineLimit(3)
+                            Button { controller.dismissMessage() } label: { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
+                                .buttonStyle(.borderless).help("Dismiss").accessibilityLabel("Dismiss message")
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .background(.regularMaterial, in: Capsule())
+                        .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
+                        // The overlay spans the browsing header's inset, so clear its 38pt height.
+                        .padding(.top, isViewing ? 14 : 48).padding(.horizontal, 20)
+                        .frame(maxWidth: 640)
+                        .transition(.opacity)
                     }
                 }
                 .onContinuousHover { phase in
@@ -194,21 +210,43 @@ struct ContentView: View {
     }
 
     private var browsingHeader: some View {
-        HStack(spacing: 10) {
-            Button(action: toggleSidebar) { Image(systemName: "sidebar.left").frame(width: 24, height: 24) }.help("Toggle navigation").accessibilityLabel("Toggle navigation")
-            Button { store.goBack() } label: { Image(systemName: "chevron.left").frame(width: 24, height: 24) }.disabled(!store.selectedController.canGoBack).help("Back")
-            Button { store.goForward() } label: { Image(systemName: "chevron.right").frame(width: 24, height: 24) }.disabled(!store.selectedController.canGoForward).help("Forward")
-            Text(store.selectedService.displayName).font(.callout.weight(.medium)).lineLimit(1)
-            Spacer()
-            if store.selectedController.isLoading { ProgressView().controlSize(.small) }
-            Button { store.showSearch() } label: { Image(systemName: "magnifyingglass").frame(width: 24, height: 24) }.help("Search")
+        let controller = store.selectedController
+        let saved = favorites.contains(url: controller.currentURL)
+        return HStack(spacing: 6) {
+            headerButton("sidebar.left", "Toggle Navigation", action: toggleSidebar)
+            headerButton("chevron.left", "Back") { store.goBack() }.disabled(!controller.canGoBack)
+            headerButton("chevron.right", "Forward") { store.goForward() }.disabled(!controller.canGoForward)
+            HStack(spacing: 7) {
+                ServiceBadge(service: store.selectedService, size: 16)
+                Text(store.selectedService.displayName).font(.callout.weight(.semibold)).lineLimit(1)
+                if controller.isLoading { ProgressView().controlSize(.mini).accessibilityLabel("Loading") }
+            }
+            .padding(.leading, 6)
+            Spacer(minLength: 8)
+            headerButton(saved ? "bookmark.fill" : "bookmark", saved ? "Remove from Watchlist" : "Save to Watchlist") {
+                if let item = favorites.items.first(where: { $0.url.absoluteString == controller.currentURL.absoluteString }) { favorites.remove(id: item.id) }
+                else { store.addCurrentPageToWatchlist(favorites) }
+            }
+            headerButton("magnifyingglass", "Search Titles") { store.showSearch() }
             Menu {
-                Button("Save to Watchlist") { store.addCurrentPageToWatchlist(favorites) }
-                Button("Playback quality…") { store.showsDiagnostics = true }
                 Button("Reload") { store.reload() }
+                Button("Copy Link") { store.copyCurrentLink() }
                 Button("Open in Safari") { store.openCurrentInSafari() }
-            } label: { Image(systemName: "ellipsis.circle").frame(width: 24, height: 24) }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Source options")
-        }.buttonStyle(.borderless).padding(.horizontal, 12).frame(height: 40).background(.bar)
+                Divider()
+                Button("Playback Quality…") { store.showsDiagnostics = true }
+            } label: { Image(systemName: "ellipsis.circle").frame(width: 26, height: 26) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("More").accessibilityLabel("Source options")
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 10).frame(height: 38)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func headerButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol).frame(width: 26, height: 26) }
+            .help(label).accessibilityLabel(label)
     }
 
     private var sidebarSelection: Binding<AppSection?> {

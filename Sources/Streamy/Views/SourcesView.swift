@@ -10,11 +10,11 @@ struct SourcesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                VStack(alignment: .leading, spacing: 4) { Text("Your sources").font(.title2.bold()); Text("Choose where you watch.").foregroundStyle(.secondary) }
+                VStack(alignment: .leading, spacing: 4) { Text("Sources").font(.title2.bold()); Text("Choose which services appear in the sidebar and on Home.").foregroundStyle(.secondary) }
                 Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }.padding(24)
             List {
-                Section("Streaming services") {
+                Section {
                     ForEach(store.services) { service in
                         HStack(spacing: 12) {
                             ServiceBadge(service: service, size: 32)
@@ -23,7 +23,7 @@ struct SourcesView: View {
                                 Text(service.homeURL.host ?? "").font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if let definition = service.definition { Button("Edit") { editing = definition } }
+                            if let definition = service.definition { Button("Edit…") { editing = definition } }
                             Toggle("Show \(service.displayName)", isOn: Binding(get: { visibleIDs.contains(service.rawValue) }, set: { enabled in
                                 var ids = visibleIDs
                                 if enabled { ids.insert(service.rawValue) } else { ids.remove(service.rawValue) }
@@ -34,8 +34,8 @@ struct SourcesView: View {
                 }
             }.listStyle(.inset)
             HStack {
-                Button { adding = true } label: { Label("Add website", systemImage: "plus") }.buttonStyle(.borderedProminent)
-                Text("A separate session and player for each source.").font(.caption).foregroundStyle(.secondary)
+                Button { adding = true } label: { Label("Add Website…", systemImage: "plus") }
+                Text("Each source keeps its own session and player.").font(.caption).foregroundStyle(.secondary)
             }.padding(24)
         }.frame(width: 560, height: 600)
             .sheet(isPresented: $adding) { SourceEditor(store: store, source: nil) }
@@ -55,7 +55,7 @@ private struct SourceEditor: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text(source == nil ? "Add a source" : "Edit source").font(.title2.bold())
+            Text(source == nil ? "Add a Source" : "Edit Source").font(.title2.bold())
             Form {
                 TextField("Name", text: $name)
                 TextField("Website", text: $website, prompt: Text("https://www.example.com"))
@@ -68,7 +68,7 @@ private struct SourceEditor: View {
                 }
             }
             if let error { Text(error).font(.callout).foregroundStyle(.red) }
-            HStack { Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction); Button("Save source", action: save).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction) }
+            HStack { Spacer(); Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction); Button("Save", action: save).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction) }
         }.padding(24).frame(width: 520)
         .onAppear {
             guard let source else { return }

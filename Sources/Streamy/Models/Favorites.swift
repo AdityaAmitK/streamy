@@ -61,6 +61,7 @@ private extension String {
 }
 
 /// A saved page in the watchlist. Stores only the page title and URL, never media.
+/// Optional fields decode as absent from older files, so existing watchlists load unchanged.
 struct FavoriteItem: Identifiable, Codable, Hashable, Sendable {
     let id: UUID
     var title: String
@@ -68,6 +69,25 @@ struct FavoriteItem: Identifiable, Codable, Hashable, Sendable {
     var url: URL
     var dateAdded: Date
     var artwork: URL? = nil
+    /// Set when the person marks the title as watched. Never inferred from playback.
+    var watchedAt: Date? = nil
+    var isWatched: Bool { watchedAt != nil }
+}
+
+enum WatchlistSort: String, CaseIterable, Identifiable, Sendable {
+    case recent, title, source
+    var id: String { rawValue }
+    var label: String {
+        switch self { case .recent: "Date Added"; case .title: "Title"; case .source: "Source" }
+    }
+}
+
+enum WatchlistStatus: String, CaseIterable, Identifiable, Sendable {
+    case all, unwatched, watched
+    var id: String { rawValue }
+    var label: String {
+        switch self { case .all: "All"; case .unwatched: "To Watch"; case .watched: "Watched" }
+    }
 }
 
 /// Watchlist persisted as JSON in Application Support/Streamy/watchlist.json.
@@ -123,6 +143,39 @@ final class FavoritesStore {
     func remove(id: FavoriteItem.ID) {
         items.removeAll { $0.id == id }
         save()
+    }
+
+    func setWatched(_ watched: Bool, id: FavoriteItem.ID) {
+        guard let index = items.firstIndex(where: { $0.id == id }), items[index].isWatched != watched else { return }
+        items[index].watchedAt = watched ? Date() : nil
+        save()
+    }
+
+    var unwatchedCount: Int { items.count(where: { !$0.isWatched }) }
+
+    /// Sources that have at least one saved item, in display order.
+    var sources: [StreamingService] {
+        var seen = Set<StreamingService>()
+        return items.map(\.service).filter { seen.insert($0).inserted }.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+    }
+
+    /// Filters by title or source name, then sorts. Ties keep newest first so order is stable.
+    func items(matching query: String, source: StreamingService?, status: WatchlistStatus, sort: WatchlistSort) -> [FavoriteItem] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = items.filter { item in
+            (source == nil || item.service == source)
+                && (status == .all || (status == .watched) == item.isWatched)
+                && (term.isEmpty || item.title.localizedStandardContains(term) || item.service.displayName.localizedStandardContains(term))
+        }
+        switch sort {
+        case .recent: return filtered.sorted { $0.dateAdded > $1.dateAdded }
+        case .title: return filtered.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .source:
+            return filtered.sorted {
+                let order = $0.service.displayName.localizedStandardCompare($1.service.displayName)
+                return order == .orderedSame ? $0.dateAdded > $1.dateAdded : order == .orderedAscending
+            }
+        }
     }
 
     private func load() {

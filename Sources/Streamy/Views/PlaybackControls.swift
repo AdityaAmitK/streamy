@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 
+/// Bottom transport overlay for the selected source. Primary transport is centered; secondary
+/// actions live in the overflow menu. Dark material keeps it legible over any video frame.
 struct PlaybackControls: View {
     let store: WebViewStore
     let onToggleSidebar: () -> Void
@@ -9,44 +11,134 @@ struct PlaybackControls: View {
     var sidebarVisible = false
     var onFocusChanged: (Bool) -> Void = { _ in }
     @FocusState private var focusedControl: String?
+    @State private var scrubPosition: Double?
+    @State private var scrubbing = false
+
+    private var video: VideoState { store.selectedController.video }
+    /// A finite duration means a seekable timeline; live or unreported streams report zero.
+    private var hasTimeline: Bool { video.duration > 0 }
+
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            controls(compact: store.miniPlayer)
-            controls(compact: true)
+        VStack(spacing: 6) {
+            if hasTimeline { timeline }
+            ViewThatFits(in: .horizontal) {
+                controls(compact: store.miniPlayer)
+                controls(compact: true)
+            }
         }
-        .onChange(of: focusedControl) { _, value in onFocusChanged(value != nil) }
-        .onDisappear { onFocusChanged(false) }
-    }
-    private func controls(compact: Bool) -> some View {
-        let video = store.selectedController.video
-        return HStack(spacing: 14) {
-            Button(action: onToggleSidebar) { Image(systemName: "sidebar.left").frame(minWidth: 24, minHeight: 24) }.help(sidebarVisible ? "Hide navigation" : "Show navigation").accessibilityLabel(sidebarVisible ? "Hide navigation" : "Show navigation").focused($focusedControl, equals: "navigation")
-            if !compact { Text(store.selectedController.title).lineLimit(1).frame(maxWidth: 220, alignment: .leading) }
-            Spacer(minLength: 0)
-            Button { store.playbackCommand("seek", value: -10) } label: { Image(systemName: "gobackward.10").frame(minWidth: 24, minHeight: 24) }.help("Back 10 seconds").accessibilityLabel("Back 10 seconds").focused($focusedControl, equals: "back")
-            Button { store.playbackCommand("toggle") } label: { Image(systemName: video.playing ? "pause.fill" : "play.fill").frame(minWidth: 24, minHeight: 24) }.help(video.playing ? "Pause" : "Play").accessibilityLabel(video.playing ? "Pause" : "Play").focused($focusedControl, equals: "play")
-            Button { store.playbackCommand("seek", value: 10) } label: { Image(systemName: "goforward.10").frame(minWidth: 24, minHeight: 24) }.help("Forward 10 seconds").accessibilityLabel("Forward 10 seconds").focused($focusedControl, equals: "forward")
-            Text(video.timeLabel).monospacedDigit().font(.caption)
-            Button { store.playbackCommand("mute") } label: { Image(systemName: video.muted ? "speaker.slash.fill" : "speaker.wave.2.fill").frame(minWidth: 24, minHeight: 24) }.help("Toggle mute").accessibilityLabel("Toggle mute").focused($focusedControl, equals: "mute")
-            if !compact { Slider(value: Binding(get: { video.volume }, set: { store.playbackCommand("volume", value: $0) }), in: 0...1)
-                .frame(width: 65).accessibilityLabel("Volume").focused($focusedControl, equals: "volume") }
-            Menu {
-                Button(isViewing ? "Exit viewing mode" : "Enter viewing mode", action: onExitViewing)
-                Divider()
-                Button("Playback quality…") { store.showsDiagnostics = true }
-                Button(video.captionsEnabled ? "Hide captions" : "Show captions") { store.playbackCommand("captions") }.disabled(!video.hasCaptions)
-                Divider()
-                Button("Picture in Picture") { store.playbackCommand("pip") }.disabled(!video.canPictureInPicture)
-                Button(store.miniPlayer ? "Exit Mini-player" : "Mini-player") { store.toggleMiniPlayer() }
-                Button("Full Screen") { store.playbackCommand("fullscreen") }
-                Button("Open in Safari") { store.openCurrentInSafari() }
-            } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 24, minHeight: 24) }.menuStyle(.borderlessButton).fixedSize().help("Viewing options").accessibilityLabel("Viewing options").focused($focusedControl, equals: "options")
-        }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 16).padding(.vertical, 10)
-        .background(.regularMaterial)
+        .padding(.horizontal, 14).padding(.top, hasTimeline ? 10 : 8).padding(.bottom, 8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.08)) }
+        .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+        .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Playback controls")
+        // Holding the slider produces no hover events, so report it to keep the overlay from auto-hiding mid-drag.
+        .onChange(of: focusedControl) { _, value in onFocusChanged(value != nil || scrubbing) }
+        .onChange(of: scrubbing) { _, value in onFocusChanged(value || focusedControl != nil) }
+        .onDisappear { onFocusChanged(false) }
+    }
+
+    private var timeline: some View {
+        let shown = scrubPosition ?? video.position
+        return HStack(spacing: 10) {
+            Text(Self.format(shown)).frame(minWidth: 44, alignment: .trailing)
+            // Dragging previews locally and seeks once on release; keyboard steps seek immediately.
+            Slider(value: Binding(get: { scrubPosition ?? video.position }, set: { value in
+                if scrubbing { scrubPosition = value } else { store.playbackCommand("position", value: value) }
+            }), in: 0...max(video.duration, 1)) { editing in
+                scrubbing = editing
+                if !editing, let target = scrubPosition {
+                    store.playbackCommand("position", value: target)
+                }
+                if !editing { scrubPosition = nil }
+            }
+            .controlSize(.small)
+            .accessibilityLabel("Playback position")
+            .accessibilityValue("\(Self.format(shown)) of \(Self.format(video.duration))")
+            .focused($focusedControl, equals: "timeline")
+            Text("-" + Self.format(max(0, video.duration - shown))).frame(minWidth: 50, alignment: .leading)
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(.secondary)
+    }
+
+    private func controls(compact: Bool) -> some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 12) {
+                iconButton("sidebar.left", label: sidebarVisible ? "Hide navigation" : "Show navigation", focus: "navigation", action: onToggleSidebar)
+                if !compact {
+                    Text(store.selectedController.title).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        .frame(maxWidth: 220, alignment: .leading)
+                } else if !hasTimeline && video.position > 0 {
+                    Text(video.timeLabel).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 18) {
+                iconButton("gobackward.10", label: "Back 10 seconds", focus: "back") { store.playbackCommand("seek", value: -10) }
+                Button { store.playbackCommand("toggle") } label: {
+                    Image(systemName: video.playing ? "pause.fill" : "play.fill").font(.title2)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 32, height: 32)
+                }
+                .help(video.playing ? "Pause" : "Play").accessibilityLabel(video.playing ? "Pause" : "Play")
+                .focused($focusedControl, equals: "play")
+                iconButton("goforward.10", label: "Forward 10 seconds", focus: "forward") { store.playbackCommand("seek", value: 10) }
+            }
+            .fixedSize()
+
+            HStack(spacing: 10) {
+                if !compact && !hasTimeline && video.position > 0 {
+                    Text(video.timeLabel).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                iconButton(video.muted || video.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                           label: video.muted ? "Unmute" : "Mute", focus: "mute") { store.playbackCommand("mute") }
+                if !compact {
+                    Slider(value: Binding(get: { video.muted ? 0 : video.volume }, set: { store.playbackCommand("volume", value: $0) }), in: 0...1)
+                        .controlSize(.small).frame(width: 72)
+                        .accessibilityLabel("Volume").focused($focusedControl, equals: "volume")
+                }
+                optionsMenu
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.primary)
+    }
+
+    private var optionsMenu: some View {
+        Menu {
+            Button(isViewing ? "Exit Viewing Mode" : "Enter Viewing Mode", action: onExitViewing)
+            Divider()
+            Button(video.captionsEnabled ? "Hide Captions" : "Show Captions") { store.playbackCommand("captions") }.disabled(!video.hasCaptions)
+            Button("Picture in Picture") { store.playbackCommand("pip") }.disabled(!video.canPictureInPicture)
+            Button(store.miniPlayer ? "Exit Mini-player" : "Mini-player") { store.toggleMiniPlayer() }
+            Button("Full Screen") { store.playbackCommand("fullscreen") }
+            Divider()
+            Toggle("Zoom to Fill", isOn: Binding(get: { store.selectedController.fillsVideo }, set: { store.setFillsVideo($0) }))
+            Button("Playback Quality…") { store.showsDiagnostics = true }
+            Button("Open in Safari") { store.openCurrentInSafari() }
+        } label: {
+            Image(systemName: "ellipsis.circle").frame(width: 24, height: 24)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("More playback options").accessibilityLabel("More playback options")
+        .focused($focusedControl, equals: "options")
+    }
+
+    private func iconButton(_ symbol: String, label: String, focus: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.body.weight(.medium)).frame(width: 26, height: 26)
+        }
+        .help(label).accessibilityLabel(label)
+        .focused($focusedControl, equals: focus)
+    }
+
+    private static func format(_ seconds: Double) -> String {
+        let pattern: Duration.TimeFormatStyle.Pattern = seconds >= 3600 ? .hourMinuteSecond : .minuteSecond
+        return Duration.seconds(max(0, seconds.rounded(.down))).formatted(.time(pattern: pattern))
     }
 }
 

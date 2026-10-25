@@ -16,6 +16,66 @@ struct CatalogTitle: Codable, Identifiable, Hashable, Sendable {
     var key: String { "\(kind):\(id)" }
     var year: String { String((release_date ?? first_air_date ?? "").prefix(4)) }
     var artwork: URL? { poster_path.flatMap { URL(string: "https://image.tmdb.org/t/p/w342\($0)") } }
+    var kindLabel: String { kind == "tv" ? "Series" : "Film" }
+    /// Discover endpoints omit `media_type`; record it so detail and availability use the right path.
+    func withKind(_ kind: DiscoveryKind) -> CatalogTitle {
+        CatalogTitle(id: id, media_type: kind.rawValue, title: title, name: name, overview: overview,
+                     poster_path: poster_path, release_date: release_date, first_air_date: first_air_date)
+    }
+}
+
+enum DiscoveryKind: String, CaseIterable, Sendable {
+    case movie, tv
+}
+
+/// A provider entry from the catalog's official per-region watch-provider list.
+struct WatchProvider: Codable, Hashable, Sendable {
+    let provider_id: Int
+    let provider_name: String
+}
+
+/// What the Home discovery shelves currently represent. Kept explicit so the UI never implies
+/// that popular titles are filtered to the person's services when they are not.
+struct DiscoveryScope: Equatable, Sendable {
+    /// Enabled sources the catalog lists for the region, in sidebar order.
+    var matched: [StreamingService] = []
+    /// Enabled sources with no provider entry in the region's list.
+    var unmatched: [StreamingService] = []
+    /// The single source applied as a filter, if any.
+    var filter: StreamingService?
+    /// Non-nil when the shelves show unfiltered popular titles, with the honest reason.
+    var fallbackReason: String?
+    /// True when the fallback came from a failed provider-list request and is worth retrying.
+    var retryable = false
+    var personalized: Bool { fallbackReason == nil }
+}
+
+extension StreamingService {
+    /// Matches a provider name from the catalog's official list. Uses the source's own aliases,
+    /// plus the same service's ad-supported, kids, premium, or free tiers. Reseller channels
+    /// (for example "… Amazon Channel") are a different storefront and never match.
+    /// For discovery, the catalog's plain "YouTube" entry is its rent/buy storefront, so only the
+    /// Premium and Free tiers count; title details still match it so Find can search YouTube.
+    func matchesWatchProvider(_ name: String, forDiscovery: Bool = false) -> Bool {
+        let lowered = name.lowercased()
+        if forDiscovery && self == .youtube && lowered == "youtube" { return false }
+        if matchesCatalogProvider(name) { return plusSignAgrees(with: name) }
+        guard !lowered.contains("channel") else { return false }
+        for suffix in [" standard with ads", " basic with ads", " with ads", " premium", " kids", " free"] where lowered.hasSuffix(suffix) {
+            let base = String(name.dropLast(suffix.count))
+            return matchesCatalogProvider(base) && plusSignAgrees(with: base)
+        }
+        return false
+    }
+
+    /// Name normalization drops punctuation, so a custom "Example+" would otherwise equal a
+    /// separate "Example" store. Require the matching custom alias to agree on the plus sign.
+    private func plusSignAgrees(with name: String) -> Bool {
+        guard let definition else { return true }
+        func normalized(_ text: String) -> String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let aliases = ([definition.name] + definition.catalogNames).filter { normalized($0) == normalized(name) }
+        return aliases.isEmpty || aliases.contains { $0.contains("+") == name.contains("+") }
+    }
 }
 
 struct CatalogProvider: Decodable, Identifiable, Sendable {
@@ -46,11 +106,16 @@ struct UpcomingEpisode: Identifiable, Sendable {
 @MainActor @Observable
 final class CatalogStore {
     let destinations = StreamingDestinationsStore()
-    private(set) var discovery: [CatalogTitle] = []
+    private(set) var discoveryFilms: [CatalogTitle] = []
+    private(set) var discoverySeries: [CatalogTitle] = []
+    private(set) var discoveryScope: DiscoveryScope?
     private(set) var discoveryError: String?
     private(set) var discoveryLoading = false
-    @ObservationIgnored private var discoveryCountry = ""
+    @ObservationIgnored private var discoveryKey = ""
+    @ObservationIgnored private var discoveryID = UUID()
     @ObservationIgnored private var discoveryFetchedAt = Date.distantPast
+    @ObservationIgnored private var providerCache = ProviderCache()
+    @ObservationIgnored private let providerFile = FavoritesStore.defaultFileURL().deletingLastPathComponent().appendingPathComponent("catalog-providers-v1.json")
     private(set) var resultQuery = ""
     private(set) var results: [CatalogTitle] = []
     private(set) var upcoming: [UpcomingEpisode] = []
@@ -72,6 +137,7 @@ final class CatalogStore {
         session = URLSession(configuration: config)
         configured = readToken() != nil
         if let data = try? Data(contentsOf: file), let stored = try? JSONDecoder().decode([CatalogTitle].self, from: data) { followed = stored }
+        if let data = try? Data(contentsOf: providerFile), let stored = try? JSONDecoder().decode(ProviderCache.self, from: data) { providerCache = stored }
     }
 
     @discardableResult
@@ -98,7 +164,8 @@ final class CatalogStore {
         let status = SecItemDelete([kSecClass as String: kSecClassGenericPassword,
                                    kSecAttrService as String: keychainService, kSecAttrAccount as String: keychainAccount] as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { error = "Keychain could not remove the token (\(status))."; return }
-        searchID = UUID(); configured = false; results = []; discovery = []; discoveryCountry = ""; upcoming = []; error = nil; isLoading = false
+        searchID = UUID(); configured = false; results = []; upcoming = []; error = nil; isLoading = false
+        clearDiscovery()
     }
 
     private func readToken() -> String? {
@@ -126,20 +193,104 @@ final class CatalogStore {
         catch { if !Task.isCancelled && searchID == id { self.error = error.localizedDescription } }
     }
 
-    func discover(country: String, force: Bool = false) async {
-        guard configured else { discovery = []; return }
-        if !force, discoveryCountry == country, !discovery.isEmpty, Date().timeIntervalSince(discoveryFetchedAt) < 3600 { return }
+    /// Fills the Home film and series shelves. When the region's official provider list includes
+    /// the enabled sources, results are restricted to those provider IDs; otherwise the shelves
+    /// fall back to popular titles and `discoveryScope.fallbackReason` says why.
+    func discover(country: String, sources: [StreamingService], filter: StreamingService?, force: Bool = false) async {
+        guard configured else { clearDiscovery(); return }
+        let key = "\(country)|\(sources.map(\.rawValue).joined(separator: ","))|\(filter?.rawValue ?? "")"
+        let hasResults = !discoveryFilms.isEmpty || !discoverySeries.isEmpty
+        if !force, key == discoveryKey, hasResults, Date().timeIntervalSince(discoveryFetchedAt) < 3600 { return }
+        let id = UUID(); discoveryID = id
         discoveryLoading = true; discoveryError = nil
-        defer { discoveryLoading = false }
+        defer { if discoveryID == id { discoveryLoading = false } }
+
+        var scope = DiscoveryScope()
+        var providerIDs: [Int] = []
+        let region = Locale.current.localizedString(forRegionCode: country) ?? country
         do {
-            struct Response: Decodable { let results: [CatalogTitle] }
-            let response: Response = try await request("discover/movie", query: [URLQueryItem(name: "region", value: country), URLQueryItem(name: "sort_by", value: "popularity.desc"), URLQueryItem(name: "include_adult", value: "false")])
+            let providers = try await watchProviders(country: country, force: force)
+            var idsBySource: [StreamingService: Set<Int>] = [:]
+            for source in sources {
+                let ids = Set(providers.filter { source.matchesWatchProvider($0.provider_name, forDiscovery: true) }.map(\.provider_id))
+                if ids.isEmpty { scope.unmatched.append(source) } else { scope.matched.append(source); idsBySource[source] = ids }
+            }
+            if let filter, let ids = idsBySource[filter] {
+                scope.filter = filter
+                providerIDs = ids.sorted()
+            } else {
+                providerIDs = idsBySource.values.reduce(into: Set<Int>()) { $0.formUnion($1) }.sorted()
+            }
+            if providerIDs.isEmpty {
+                scope.fallbackReason = sources.isEmpty ? "No sources are enabled, so these are popular titles." : "Your sources aren’t listed for \(region), so these are popular titles."
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            scope.fallbackReason = "Your services couldn’t be matched right now, so these are popular titles."
+            scope.retryable = true
+        }
+
+        do {
+            async let films = discoverTitles(.movie, country: country, providerIDs: providerIDs)
+            async let series = discoverTitles(.tv, country: country, providerIDs: providerIDs)
+            let (filmResults, seriesResults) = try await (films, series)
             try Task.checkCancellation()
-            guard configured else { return }
-            discovery = response.results
-            discoveryCountry = country
+            guard discoveryID == id, configured else { return }
+            discoveryFilms = filmResults
+            discoverySeries = seriesResults
+            discoveryScope = scope
+            // An error fallback is not cached, so returning to Home tries to personalize again.
+            discoveryKey = scope.retryable ? "" : key
             discoveryFetchedAt = Date()
-        } catch { if !Task.isCancelled { discoveryError = error.localizedDescription } }
+        } catch {
+            if !Task.isCancelled && discoveryID == id { discoveryError = error.localizedDescription }
+        }
+    }
+
+    private func discoverTitles(_ kind: DiscoveryKind, country: String, providerIDs: [Int]) async throws -> [CatalogTitle] {
+        var query = [URLQueryItem(name: "sort_by", value: "popularity.desc"), URLQueryItem(name: "include_adult", value: "false")]
+        if providerIDs.isEmpty {
+            if kind == .movie { query.append(URLQueryItem(name: "region", value: country)) }
+        } else {
+            // Pipe means "any of these providers"; restrict to included-with-plan offers, not rentals.
+            query += [URLQueryItem(name: "watch_region", value: country),
+                      URLQueryItem(name: "with_watch_providers", value: providerIDs.map(String.init).joined(separator: "|")),
+                      URLQueryItem(name: "with_watch_monetization_types", value: "flatrate|free|ads")]
+        }
+        // Daily news and talk shows dominate series popularity without being series people binge.
+        if kind == .tv { query.append(URLQueryItem(name: "without_genres", value: "10763,10767")) }
+        struct Response: Decodable { let results: [CatalogTitle] }
+        let response: Response = try await request("discover/\(kind.rawValue)", query: query)
+        return response.results.filter { $0.poster_path != nil }.map { $0.withKind(kind) }
+    }
+
+    /// The region's official provider list (films and series combined), cached for a week on disk.
+    /// A stale list is reused if refreshing fails.
+    private func watchProviders(country: String, force: Bool) async throws -> [WatchProvider] {
+        let cached = providerCache.regions[country]
+        if !force, let cached, Date().timeIntervalSince(cached.fetchedAt) < 7 * 86400 { return cached.providers }
+        struct Response: Decodable { let results: [WatchProvider] }
+        do {
+            let region = [URLQueryItem(name: "watch_region", value: country)]
+            async let films: Response = request("watch/providers/movie", query: region)
+            async let series: Response = request("watch/providers/tv", query: region)
+            let (filmList, seriesList) = try await (films, series)
+            var seen = Set<Int>()
+            let providers = (filmList.results + seriesList.results).filter { seen.insert($0.provider_id).inserted }
+            providerCache.regions[country] = ProviderCache.Entry(fetchedAt: Date(), providers: providers)
+            if let data = try? JSONEncoder().encode(providerCache) { try? data.write(to: providerFile, options: .atomic) }
+            return providers
+        } catch {
+            if let cached, !(error is CancellationError) { return cached.providers }
+            throw error
+        }
+    }
+
+    private func clearDiscovery() {
+        discoveryID = UUID(); discoveryFilms = []; discoverySeries = []; discoveryScope = nil
+        discoveryKey = ""; discoveryError = nil; discoveryLoading = false
     }
 
     func availability(for title: CatalogTitle, country: String) async throws -> RegionalAvailability? {
@@ -192,6 +343,11 @@ final class CatalogStore {
         guard data.count <= 2_000_000 else { throw CatalogError(message: "The catalog response was too large.") }
         return try JSONDecoder().decode(T.self, from: data)
     }
+}
+
+private struct ProviderCache: Codable {
+    struct Entry: Codable { let fetchedAt: Date; let providers: [WatchProvider] }
+    var regions: [String: Entry] = [:]
 }
 
 private struct CatalogError: LocalizedError {

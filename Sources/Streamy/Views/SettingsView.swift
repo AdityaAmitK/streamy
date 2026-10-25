@@ -19,97 +19,173 @@ struct SettingsView: View {
     private var visibleSet: Set<String> { Set(visibleServices.split(separator: ",").map(String.init)) }
 
     var body: some View {
-        Form {
-            Section("On launch") {
-                Picker("Open on launch", selection: $defaultStartService) {
-                    Text("Home").tag("home")
-                    ForEach(store.services) { service in Text(service.displayName).tag(service.rawValue) }
-                }
-            }
-            Section("Sources") {
-                Button("Manage sources…") { managesSources = true }
-                ForEach(store.services) { service in
-                    Toggle(service.displayName, isOn: Binding(
-                        get: { visibleSet.contains(service.rawValue) },
-                        set: { enabled in
-                            var values = visibleSet
-                            if enabled { values.insert(service.rawValue) } else if values.count > 1 { values.remove(service.rawValue) }
-                            visibleServices = store.services.filter { values.contains($0.rawValue) }.map(\.rawValue).joined(separator: ",")
-                        }
-                    ))
-                }
-            }
-            Section("Viewing") {
-                Toggle("Enter viewing mode automatically", isOn: $automaticViewing)
-                Text("Hides navigation during playback. Move the pointer to reveal controls; use Show navigation to leave viewing mode.").font(.caption).foregroundStyle(.secondary)
-                Toggle("Unload services after 30 minutes idle", isOn: $unloadIdle)
-                Text("Off by default. Unloading frees the web view but discards unsaved website state. Cookies, the last page, and recorded progress are kept. Active playback is never unloaded.").font(.caption).foregroundStyle(.secondary)
-            }
-            Section("Playback by service") {
-                ForEach(store.services) { service in
-                    DisclosureGroup(service.displayName) {
-                        DestinationSetting(service: service)
-                        QualitySettings(service: service)
-                    }
-                }
-            }
-            Section("Catalog discovery") {
-                Picker("Availability country", selection: $country) {
-                    ForEach(Locale.Region.isoRegions.map(\.identifier).filter { $0.count == 2 }.sorted(), id: \.self) { code in
-                        Text(Locale.current.localizedString(forRegionCode: code) ?? code).tag(code)
-                    }
-                }
-                Text("Search, posters, provider availability, and episode dates use TMDB. Viewing history stays on this Mac. Search terms and selected catalog titles are sent to TMDB when catalog discovery is enabled.").font(.caption).foregroundStyle(.secondary)
-                SecureField("TMDB API Read Access Token", text: $token)
-                HStack {
-                    Button(catalog.configured ? "Replace token" : "Save token") { if catalog.saveToken(token) { token = "" } }.disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if catalog.configured { Button("Remove token", role: .destructive) { catalog.removeToken(); token = "" } }
-                    Link("Get a token", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
-                }
-                Text(catalog.configured ? "Token saved in macOS Keychain." : "Optional. Local library and provider searches work without a token.").font(.caption).foregroundStyle(.secondary)
-                if let error = catalog.error { Text(error).font(.caption).foregroundStyle(.red) }
-            }
-            Section("Exact streaming links") {
-                SecureField("Movie of the Night developer-portal API key", text: $destinationKey)
-                HStack {
-                    Button(catalog.destinations.configured ? "Replace key" : "Save key") { if catalog.destinations.saveKey(destinationKey) { destinationKey = "" } }.disabled(destinationKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if catalog.destinations.configured { Button("Remove key", role: .destructive) { catalog.destinations.removeKey(); destinationKey = "" } }
-                    Link("Developer portal", destination: URL(string: "https://developers.movieofthenight.com")!)
-                }
-                Text(catalog.destinations.configured ? "Key saved in macOS Keychain." : "Add your developer-portal key to enable exact provider links.").font(.caption).foregroundStyle(.secondary)
-                Stepper("Local monthly cap: \(destinationCap)", value: $destinationCap, in: 1...1000, step: 50)
-                Text(catalog.destinations.usageLabel).font(.caption).foregroundStyle(.secondary)
-                Text("\(catalog.destinations.cachedTitles) cached titles. Links are fetched only when you open a title, then reused for seven days, including after relaunch. Changing country reuses the same cached response.").font(.caption).foregroundStyle(.secondary)
-                Text("This counter tracks attempts on this Mac in UTC calendar months. It cannot count usage elsewhere or guarantee alignment with your provider billing cycle. Errors also count. No automatic retries or background link refreshes.").font(.caption).foregroundStyle(.secondary)
-                if let error = catalog.destinations.settingsError { Text(error).font(.caption).foregroundStyle(.red) }
-            }
-            Section("Credits") {
-                CatalogAttribution()
-                Link("Streaming availability information provided by Streaming Availability API by Movie of the Night", destination: URL(string: "https://www.movieofthenight.com/about/api")!).font(.caption)
-            }
-            Section("Website data") {
-                ForEach(store.services) { service in
-                    HStack {
-                        ServiceBadge(service: service, size: 25)
-                        Text(service.displayName)
-                        Spacer()
-                        Button("Clear Data…") { pendingClear = service }
-                    }
-                }
-                if let clearMessage { Text(clearMessage).font(.caption).foregroundStyle(.secondary) }
-                Text("This signs you out and removes cookies and cached website data for the selected service.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+        TabView {
+            Tab("General", systemImage: "gearshape") { general }
+            Tab("Sources", systemImage: "play.rectangle.on.rectangle") { sources }
+            Tab("Playback", systemImage: "play.tv") { playback }
+            Tab("Discovery", systemImage: "sparkle.magnifyingglass") { discovery }
+            Tab("Credits", systemImage: "info.circle") { credits }
         }
+        .frame(width: 600)
         .sheet(isPresented: $managesSources) { SourcesView(store: store) }
-        .formStyle(.grouped)
-        .frame(width: 580, height: 700)
         .confirmationDialog("Clear website data?", isPresented: Binding(get: { pendingClear != nil }, set: { if !$0 { pendingClear = nil } }), titleVisibility: .visible, presenting: pendingClear) { service in
             Button("Clear \(service.displayName) Data", role: .destructive) { clearWebsiteData(for: service) }
             Button("Cancel", role: .cancel) { }
         } message: { service in
             Text("Cookies and cached data for \(service.displayName) will be removed. You may need to sign in again.")
         }
+    }
+
+    private var general: some View {
+        Form {
+            Section {
+                Picker("Open on launch", selection: $defaultStartService) {
+                    Text("Home").tag("home")
+                    ForEach(store.services) { service in Text(service.displayName).tag(service.rawValue) }
+                }
+            }
+            Section("Viewing") {
+                Toggle(isOn: $automaticViewing) {
+                    Text("Enter viewing mode automatically")
+                    Text("Hides navigation during playback. Move the pointer to reveal controls; use Show Navigation to open the sidebar without leaving playback.")
+                }
+            }
+            Section("Memory") {
+                Toggle(isOn: $unloadIdle) {
+                    Text("Unload sources after 30 minutes idle")
+                    Text("Frees memory but discards unsaved website state. Cookies, the last page, and recorded progress are kept. Active playback is never unloaded.")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(height: 380)
+    }
+
+    private var sources: some View {
+        Form {
+            Section {
+                ForEach(store.services) { service in
+                    Toggle(isOn: Binding(
+                        get: { visibleSet.contains(service.rawValue) },
+                        set: { enabled in
+                            var values = visibleSet
+                            if enabled { values.insert(service.rawValue) } else if values.count > 1 { values.remove(service.rawValue) }
+                            visibleServices = store.services.filter { values.contains($0.rawValue) }.map(\.rawValue).joined(separator: ",")
+                        }
+                    )) {
+                        HStack(spacing: 10) { ServiceBadge(service: service, size: 22); Text(service.displayName) }
+                    }
+                }
+            } header: {
+                Text("Shown in the sidebar")
+            } footer: {
+                HStack { Spacer(); Button("Manage Sources…") { managesSources = true } }
+            }
+            Section {
+                ForEach(store.services) { service in
+                    LabeledContent(service.displayName) {
+                        Button("Clear Data…") { pendingClear = service }
+                    }
+                }
+                if let clearMessage { Text(clearMessage).font(.caption).foregroundStyle(.secondary) }
+            } header: {
+                Text("Website data")
+            } footer: {
+                Text("Clearing signs you out and removes cookies and cached website data for that source.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(height: 560)
+    }
+
+    private var playback: some View {
+        Form {
+            Section {
+                ForEach(store.services) { service in
+                    DisclosureGroup {
+                        DestinationSetting(service: service)
+                        QualitySettings(service: service)
+                    } label: {
+                        HStack(spacing: 10) { ServiceBadge(service: service, size: 22); Text(service.displayName) }
+                    }
+                }
+            } header: {
+                Text("By source")
+            } footer: {
+                Text("Quality targets are advisory. Streamy cannot change a provider’s stream quality.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(height: 500)
+    }
+
+    private var discovery: some View {
+        Form {
+            Section {
+                Picker("Availability country", selection: $country) {
+                    ForEach(Locale.Region.isoRegions.map(\.identifier).filter { $0.count == 2 }.sorted(), id: \.self) { code in
+                        Text(Locale.current.localizedString(forRegionCode: code) ?? code).tag(code)
+                    }
+                }
+            } footer: {
+                Text("Used for availability and for matching Home discovery to your sources.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                SecureField("TMDB API Read Access Token", text: $token)
+                HStack {
+                    Button(catalog.configured ? "Replace Token" : "Save Token") { if catalog.saveToken(token) { token = "" } }.disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if catalog.configured { Button("Remove Token", role: .destructive) { catalog.removeToken(); token = "" } }
+                    Spacer()
+                    Link("Get a Token", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
+                }
+                if let error = catalog.error { Text(error).font(.caption).foregroundStyle(.red) }
+            } header: {
+                Text("Catalog")
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(catalog.configured ? "Token saved in macOS Keychain." : "Optional. Library search and source searches work without a token.")
+                    Text("Search terms, selected titles, your country, and the catalog provider IDs matched to your enabled sources are sent to the catalog. Viewing history stays on this Mac.")
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                SecureField("Movie of the Night developer-portal API key", text: $destinationKey)
+                HStack {
+                    Button(catalog.destinations.configured ? "Replace Key" : "Save Key") { if catalog.destinations.saveKey(destinationKey) { destinationKey = "" } }.disabled(destinationKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if catalog.destinations.configured { Button("Remove Key", role: .destructive) { catalog.destinations.removeKey(); destinationKey = "" } }
+                    Spacer()
+                    Link("Developer Portal", destination: URL(string: "https://developers.movieofthenight.com")!)
+                }
+                Stepper("Local monthly cap: \(destinationCap)", value: $destinationCap, in: 1...1000, step: 50)
+                LabeledContent("Usage", value: catalog.destinations.usageLabel)
+                LabeledContent("Cached titles", value: "\(catalog.destinations.cachedTitles)")
+                if let error = catalog.destinations.settingsError { Text(error).font(.caption).foregroundStyle(.red) }
+            } header: {
+                Text("Exact streaming links")
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(catalog.destinations.configured ? "Key saved in macOS Keychain." : "Add your developer-portal key to enable exact provider links.")
+                    Text("Links are fetched only when you open a title, then reused for seven days, including after relaunch and country changes. Home discovery never uses this key.")
+                    Text("The counter tracks attempts on this Mac in UTC calendar months, including errors. It cannot count usage elsewhere or match your billing cycle. No automatic retries or background refreshes.")
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(height: 620)
+    }
+
+    private var credits: some View {
+        Form {
+            Section("Catalog and availability") {
+                CatalogAttribution()
+                Link("Streaming availability information provided by Streaming Availability API by Movie of the Night", destination: URL(string: "https://www.movieofthenight.com/about/api")!).font(.caption)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(height: 260)
     }
 
     private func clearWebsiteData(for service: StreamingService) {

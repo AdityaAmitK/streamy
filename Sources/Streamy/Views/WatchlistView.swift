@@ -3,52 +3,210 @@ import SwiftUI
 
 struct WatchlistView: View {
     let favorites: FavoritesStore
+    let history: PlaybackHistory
     let onOpen: (FavoriteItem) -> Void
-    @State private var selection = Set<FavoriteItem.ID>()
-    private let columns = [GridItem(.adaptive(minimum: 245), spacing: 16)]
+    @State private var query = ""
+    @State private var focusRequest = 0
+    @AppStorage("watchlistSort") private var sort = WatchlistSort.recent
+    @AppStorage("watchlistStatus") private var status = WatchlistStatus.all
+    @AppStorage("watchlistSource") private var sourceID = ""
+    private let columns = [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 18, alignment: .top)]
+
+    private var source: StreamingService? { favorites.sources.first { $0.rawValue == sourceID } }
+    private var visibleItems: [FavoriteItem] { favorites.items(matching: query, source: source, status: status, sort: sort) }
+    private var filtersActive: Bool { source != nil || status != .all || !query.isEmpty }
 
     var body: some View {
-        Group {
-            if favorites.items.isEmpty {
-                Text("Pages you save will appear here.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 16) {
-                        ForEach(favorites.items) { item in card(item) }
-                    }.padding(28)
-                }
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Divider()
+            content
         }
+        .background(.windowBackground)
         .safeAreaInset(edge: .bottom) {
             if let error = favorites.lastError {
-                Text(error).font(.caption).foregroundStyle(.red).padding(8)
+                Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+                    .padding(10).frame(maxWidth: .infinity).background(.bar)
             }
+        }
+        .background {
+            Button("Find in Watchlist") { focusRequest += 1 }.keyboardShortcut("f", modifiers: .command).hidden()
         }
         .navigationTitle("Watchlist")
     }
 
-    private func card(_ item: FavoriteItem) -> some View {
-        Button { onOpen(item) } label: {
-            VStack(alignment: .leading, spacing: 14) {
-                ContentArtwork(url: item.artwork, service: item.service).frame(height: 130).clipShape(.rect(cornerRadius: 8))
-                HStack { ServiceBadge(service: item.service, size: 38); Spacer(); Image(systemName: "arrow.up.right").foregroundStyle(.tertiary) }
-                Text(item.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-                HStack {
-                    Text(item.service.displayName).font(.subheadline).foregroundStyle(item.service.accentColor)
-                    Spacer()
-                    Text(item.dateAdded, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("Watchlist").font(.largeTitle.weight(.bold)).accessibilityAddTraits(.isHeader)
+                if !favorites.items.isEmpty {
+                    Text("\(favorites.unwatchedCount) to watch · \(favorites.items.count) saved").font(.callout).foregroundStyle(.secondary)
                 }
-            }.padding(18).frame(minHeight: 138).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                Spacer()
+            }
+            if !favorites.items.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        filters
+                        Spacer(minLength: 12)
+                        searchField.frame(width: 220)
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        ScrollView(.horizontal) { HStack(spacing: 12) { filters } }.scrollIndicators(.never)
+                        searchField.frame(maxWidth: .infinity)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, Layout.pageInset).padding(.top, 22).padding(.bottom, 14)
+    }
+
+    private var searchField: some View {
+        NativeSearchField(text: $query, prompt: "Search Watchlist", focusRequest: focusRequest)
+    }
+
+    @ViewBuilder private var filters: some View {
+        Picker("Status", selection: $status) {
+            ForEach(WatchlistStatus.allCases) { Text($0.label).tag($0) }
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
+
+        Menu {
+            Picker("Source", selection: $sourceID) {
+                Text("All Sources").tag("")
+                Divider()
+                ForEach(favorites.sources) { service in Text(service.displayName).tag(service.rawValue) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label(source?.displayName ?? "All Sources", systemImage: "line.3.horizontal.decrease.circle")
+        }
+        .fixedSize()
+        .help("Filter by source")
+
+        Menu {
+            Picker("Sort By", selection: $sort) {
+                ForEach(WatchlistSort.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("Sort: \(sort.label)", systemImage: "arrow.up.arrow.down")
+        }
+        .fixedSize()
+        .help("Sort the watchlist")
+    }
+
+    @ViewBuilder private var content: some View {
+        let items = visibleItems
+        if favorites.items.isEmpty {
+            ContentUnavailableView {
+                Label("No Saved Titles", systemImage: "bookmark")
+            } description: {
+                Text("Press ⌘D on a title’s page, or save a title from its details.")
+            }
+        } else if items.isEmpty {
+            if !query.isEmpty {
+                ContentUnavailableView.search(text: query)
+            } else {
+                ContentUnavailableView {
+                    Label(status == .watched ? "Nothing Marked as Watched" : "No Matching Titles", systemImage: "line.3.horizontal.decrease.circle")
+                } description: {
+                    Text("Nothing matches the current filters.")
+                } actions: {
+                    Button("Show All") { status = .all; sourceID = ""; query = "" }
+                }
+            }
+        } else {
+            ScrollView {
+                Group {
+                    if sort == .source && source == nil {
+                        LazyVStack(alignment: .leading, spacing: Layout.sectionSpacing) {
+                            ForEach(groups(items), id: \.0) { service, group in
+                                VStack(alignment: .leading, spacing: 12) {
+                                    HStack(spacing: 8) {
+                                        ServiceBadge(service: service, size: 20)
+                                        SectionHeader(service.displayName, detail: "\(group.count)")
+                                    }
+                                    grid(group)
+                                }
+                            }
+                        }
+                    } else {
+                        grid(items)
+                    }
+                }
+                .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
+                .padding(.horizontal, Layout.pageInset).padding(.vertical, 22)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func groups(_ items: [FavoriteItem]) -> [(StreamingService, [FavoriteItem])] {
+        var order: [StreamingService] = []
+        var grouped: [StreamingService: [FavoriteItem]] = [:]
+        for item in items {
+            if grouped[item.service] == nil { order.append(item.service) }
+            grouped[item.service, default: []].append(item)
+        }
+        return order.map { ($0, grouped[$0] ?? []) }
+    }
+
+    private func grid(_ items: [FavoriteItem]) -> some View {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 24) {
+            ForEach(items) { item in WatchlistCard(item: item, entry: history.entry(for: item), favorites: favorites, onOpen: onOpen) }
+        }
+    }
+}
+
+private struct WatchlistCard: View {
+    let item: FavoriteItem
+    let entry: PlaybackItem?
+    let favorites: FavoritesStore
+    let onOpen: (FavoriteItem) -> Void
+    @State private var hovering = false
+
+    private var subtitle: String {
+        if let watchedAt = item.watchedAt { return "\(item.service.displayName) · Watched \(watchedAt.formatted(.relative(presentation: .named)))" }
+        if let entry, !entry.completed, entry.duration > 0 { return "\(item.service.displayName) · \(entry.remainingMinutes)" }
+        return "\(item.service.displayName) · Added \(item.dateAdded.formatted(.relative(presentation: .named)))"
+    }
+
+    var body: some View {
+        Button { onOpen(item) } label: {
+            WideCard(title: item.title, subtitle: subtitle, artwork: item.artwork ?? entry?.artwork, service: item.service,
+                     progress: item.isWatched ? nil : entry.flatMap { $0.completed ? nil : $0.progress },
+                     watched: item.isWatched, showsWatchedBadge: false, width: nil)
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            if item.isWatched || hovering {
+                Button { favorites.setWatched(!item.isWatched, id: item.id) } label: {
+                    Image(systemName: item.isWatched ? "checkmark.circle.fill" : "checkmark.circle")
+                        .font(.title2)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, item.isWatched ? Color.accentColor : Color.black.opacity(0.45))
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                }
+                .buttonStyle(.plain)
+                .padding(8)
+                .help(item.isWatched ? "Mark as To Watch" : "Mark as Watched")
+                .accessibilityLabel(item.isWatched ? "Mark \(item.title) as to watch" : "Mark \(item.title) as watched")
+            }
+        }
+        .onHover { hovering = $0 }
+        .accessibilityAction(named: item.isWatched ? "Mark as To Watch" : "Mark as Watched") { favorites.setWatched(!item.isWatched, id: item.id) }
         .contextMenu {
             Button("Open", systemImage: "arrow.up.right") { onOpen(item) }
+            Button(item.isWatched ? "Mark as To Watch" : "Mark as Watched", systemImage: item.isWatched ? "arrow.uturn.backward.circle" : "checkmark.circle") {
+                favorites.setWatched(!item.isWatched, id: item.id)
+            }
             Button("Copy Link", systemImage: "doc.on.doc") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(item.url.absoluteString, forType: .string)
             }
             Divider()
-            Button("Remove", systemImage: "trash", role: .destructive) { favorites.remove(id: item.id) }
+            Button("Remove from Watchlist", systemImage: "trash", role: .destructive) { favorites.remove(id: item.id) }
         }
     }
 }
