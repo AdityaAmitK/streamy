@@ -119,3 +119,9 @@ Recovery uses a floating card with Retry Playback, Safari, and Dismiss actions, 
 **Settings** is split into General, Sources, Playback, Discovery, and Credits tabs. TMDB and JustWatch attribution appears only in Credits.
 
 Recommended manual checks: Home and Search at narrow and wide sizes in light and dark appearance. With a token, check country changes, filter chips, a country where some sources aren't listed, and offline behavior with a cached provider list. In the watchlist, mark items watched or to watch, relaunch, and confirm the state persists. Open an older `watchlist.json` without `watchedAt`. During playback, drag the timeline and use arrow keys on it; confirm a player message doesn't resize the video and the playback drawer still overlays without a resize. Only compile and static checks were performed for this change.
+
+## Shelf scrolling
+
+Overflowing horizontal shelves expose Previous Items / Next Items buttons and native horizontal scroll indicators. Buttons move about 80 percent of the visible row and disable at either end; trackpad scrolling stays native. Paging respects Reduced Motion. The shared shelf covers film/series suggestions, saved titles, and source shortcuts.
+
+Recommended manual checks: use both arrow buttons through the first and last suggested titles; swipe horizontally with a trackpad or drag the horizontal scrollbar; resize the window and change the discovery filter; confirm vertical Home scrolling still works. Compile and package checks only; no runtime checks or test code added.

@@ -75,16 +75,54 @@ struct HeaderAction: View {
     }
 }
 
-/// Horizontal shelf that keeps cards top-aligned and hides scroll indicators.
+/// Horizontal shelf with native scrolling and explicit mouse/keyboard paging.
 struct Shelf<Content: View>: View {
     var spacing: CGFloat = 16
     @ViewBuilder var content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var position = ScrollPosition(x: 0)
+    @State private var geometry: ScrollGeometry?
+
+    private var maximumOffset: CGFloat {
+        guard let geometry else { return 0 }
+        return max(0, geometry.contentSize.width - geometry.containerSize.width)
+    }
+    private var offset: CGFloat { geometry?.contentOffset.x ?? 0 }
+
     var body: some View {
-        ScrollView(.horizontal) {
-            LazyHStack(alignment: .top, spacing: spacing) { content }
-                .padding(.vertical, 2)
+        VStack(alignment: .trailing, spacing: 6) {
+            if maximumOffset > 1 {
+                HStack(spacing: 8) {
+                    pageButton("chevron.left", label: "Previous items", direction: -1)
+                        .disabled(offset <= 1)
+                    pageButton("chevron.right", label: "Next items", direction: 1)
+                        .disabled(offset >= maximumOffset - 1)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: spacing) { content }
+                    .padding(.top, 2).padding(.bottom, 10)
+            }
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, value in
+                geometry = value
+            }
+            .scrollIndicators(.visible)
         }
-        .scrollIndicators(.never)
+    }
+
+    private func pageButton(_ symbol: String, label: String, direction: CGFloat) -> some View {
+        Button {
+            let distance = max(1, (geometry?.containerSize.width ?? 0) * 0.8)
+            let target = min(maximumOffset, max(0, offset + direction * distance))
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { position.scrollTo(x: target) }
+        } label: {
+            Image(systemName: symbol).frame(width: 20, height: 20)
+        }
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 
