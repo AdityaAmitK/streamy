@@ -142,6 +142,16 @@ private struct NowPlayingPanel: View {
     }
 }
 
+/// Sidebar section titles with stronger contrast than the system default.
+private struct SidebarHeader: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+    var body: some View {
+        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
 /// An indeterminate hairline shown while a source page loads.
 private struct LoadingBar: View {
     @State private var phase = false
@@ -368,14 +378,14 @@ struct ContentView: View {
 
     private var sidebar: some View {
         List(selection: sidebarSelection) {
-            Section("Library") {
+            Section {
                 Label("Home", systemImage: "house.fill").tag(AppSection.home)
                 Label("Search", systemImage: "magnifyingglass").tag(AppSection.search)
                 Label("Watchlist", systemImage: "bookmark.fill")
                     .badge(favorites.unwatchedCount)
                     .tag(AppSection.watchlist)
-            }
-            Section("Sources") {
+            } header: { SidebarHeader("Library") }
+            Section {
                 ForEach(servicesInSidebar) { service in
                     let controller = store.existingController(for: service)
                     HStack(spacing: 9) {
@@ -399,9 +409,9 @@ struct ContentView: View {
                     let hidden = StreamingService.ordered(serviceOrder).filter { !visible.contains($0) }
                     serviceOrder = (visible + hidden).map(\.rawValue).joined(separator: ",")
                 }
-            }
+            } header: { SidebarHeader("Sources") }
             if let playing = nowPlaying {
-                Section("Now Playing") { NowPlayingPanel(store: store, controller: playing) }
+                Section { NowPlayingPanel(store: store, controller: playing) } header: { SidebarHeader("Now Playing") }
             }
             Section {
                 Button { store.showsSources = true } label: { Label("Manage Sources…", systemImage: "slider.horizontal.3") }
