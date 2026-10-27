@@ -256,6 +256,7 @@ struct ContentView: View {
     @State private var focusMode = false
     @State private var sidebarOpen = false
     @AppStorage("sidebarPinned") private var sidebarPinned = true
+    @AppStorage("viewingHintShown") private var viewingHintShown = false
     @State private var windowWidth: CGFloat = 1280
     @AppStorage("automaticViewingMode") private var automaticViewing = true
     @State private var automaticModeDismissed = false
@@ -333,6 +334,13 @@ struct ContentView: View {
             if !hasVideo { automaticModeDismissed = false }
         }
         .onChange(of: store.selectedController.video.ended) { _, ended in if ended { automaticModeDismissed = false } }
+        .onChange(of: store.miniPlayer) { _, mini in if mini { sidebarOpen = false } }
+        .onChange(of: isViewing) { _, viewing in
+            // Viewing mode hides the sidebar; say once how to bring back navigation and Now Playing.
+            guard viewing, !viewingHintShown, !store.miniPlayer, sidebarPinned else { return }
+            viewingHintShown = true
+            store.selectedController.showMessage("Viewing mode hides the sidebar. Press ⌘S or use the button at the top left for navigation and Now Playing controls.")
+        }
         .onDisappear { store.flushHistory() }
         .background(.windowBackground)
         .onAppear {

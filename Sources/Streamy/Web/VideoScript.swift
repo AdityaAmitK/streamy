@@ -29,6 +29,7 @@ enum VideoScript {
         html[data-streamy-isolate] [data-streamy-primary] {
           position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
           max-width: none !important; max-height: none !important; margin: 0 !important; transform: none !important;
+          translate: none !important; scale: none !important; rotate: none !important; zoom: 1 !important;
           z-index: 2147483647 !important; background: #000 !important; object-fit: contain !important;
         }
       `;
@@ -125,7 +126,7 @@ enum VideoScript {
 
       // Ancestors with transforms, filters, containment, or their own stacking order trap a fixed-position
       // video inside the page layout. While isolated, those properties are neutralized and later restored.
-      const ISOLATE_OVERRIDES = { transform: 'none', filter: 'none', 'backdrop-filter': 'none', contain: 'none', 'container-type': 'normal', 'content-visibility': 'visible', 'will-change': 'auto', perspective: 'none', 'z-index': '2147483647', 'clip-path': 'none' };
+      const ISOLATE_OVERRIDES = { transform: 'none', translate: 'none', scale: 'none', rotate: 'none', zoom: '1', filter: 'none', 'backdrop-filter': 'none', contain: 'none', 'container-type': 'normal', 'content-visibility': 'visible', 'will-change': 'auto', perspective: 'none', 'z-index': '2147483647', 'clip-path': 'none', mask: 'none' };
       let isolatedAncestors = [];
       function restoreIsolation() {
         for (const { element, saved } of isolatedAncestors) {

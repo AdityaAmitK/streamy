@@ -92,7 +92,15 @@ final class ServiceWebController {
 
     /// Shows only the video, filling the page, for the mini-player.
     var isolatesVideo = false {
-        didSet { if isolatesVideo != oldValue { applyVideoSettings() } }
+        didSet {
+            guard isolatesVideo != oldValue else { return }
+            applyVideoSettings()
+            // Re-apply once the window has finished resizing, when players often re-lay themselves out.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(450))
+                if let self, self.isolatesVideo { self.applyVideoSettings() }
+            }
+        }
     }
 
     /// Turns Zoom to Fill on or off for this service and applies it to the page.
