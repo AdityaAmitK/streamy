@@ -136,6 +136,18 @@ final class WebViewStore {
         controller(for: selectedService)
     }
 
+    @ObservationIgnored private var prewarmed = false
+    /// Loads the first few sources in the background, suspended, so switching to them is instant.
+    func prewarm(_ candidates: [StreamingService]) {
+        guard !prewarmed else { return }
+        prewarmed = true
+        for service in candidates.filter({ !$0.prefersSafari && $0 != selectedService }).prefix(3) where controllers[service] == nil {
+            let controller = controller(for: service)
+            _ = controller.webView
+            controller.setSuspended(true)
+        }
+    }
+
     /// A controller only if the service was already opened; never creates a web view.
     func existingController(for service: StreamingService) -> ServiceWebController? { controllers[service] }
 

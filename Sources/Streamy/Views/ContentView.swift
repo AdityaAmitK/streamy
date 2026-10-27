@@ -21,49 +21,134 @@ private struct MusicModeView: View {
 
     var body: some View {
         ZStack {
-            Color(nsColor: .windowBackgroundColor)
-            VStack(spacing: 20) {
-                HStack {
-                    Button("Back to Video", systemImage: "chevron.left") { store.musicMode = false }
-                    Spacer()
-                    Button("Play in Background", systemImage: "speaker.wave.2") { NSApp.hide(nil) }
-                }
+            Color.black
+            CachedImage(url: video.artwork) { Color.clear }
+                .blur(radius: 80).opacity(0.5).clipped()
+            Color.black.opacity(0.25)
+            VStack(spacing: 18) {
                 Spacer(minLength: 0)
-                AsyncImage(url: video.artwork) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
+                CachedImage(url: video.artwork) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 16).fill(.quaternary)
-                        Image(systemName: "music.note").font(.system(size: 64)).foregroundStyle(.secondary)
+                        RoundedRectangle(cornerRadius: 18).fill(.white.opacity(0.08))
+                        Image(systemName: "music.note").font(.system(size: 64)).foregroundStyle(.white.opacity(0.6))
                     }
                 }
-                .frame(width: 260, height: 260)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                Text(video.pageTitle.isEmpty ? store.selectedController.title : video.pageTitle)
-                    .font(.title2.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center)
-                Text(store.selectedService.displayName).foregroundStyle(.secondary)
+                .frame(width: 280, height: 280)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+                VStack(spacing: 4) {
+                    Text(video.pageTitle.isEmpty ? store.selectedController.title : video.pageTitle)
+                        .font(.title2.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center)
+                    Text(store.selectedService.displayName).font(.callout).foregroundStyle(.white.opacity(0.7))
+                }
+                .padding(.top, 6)
                 if !video.isLive && video.duration > 0 {
-                    Slider(value: Binding(get: { seeking ? seekPosition : min(video.position, video.duration) }, set: { value in
-                        if seeking { seekPosition = value } else { store.playbackCommand("position", value: value) }
-                    }), in: 0...max(video.duration, 1)) { editing in
-                        seeking = editing
-                        if !editing { store.playbackCommand("position", value: seekPosition) }
+                    VStack(spacing: 4) {
+                        Slider(value: Binding(get: { seeking ? seekPosition : min(video.position, video.duration) }, set: { value in
+                            if seeking { seekPosition = value } else { store.playbackCommand("position", value: value) }
+                        }), in: 0...max(video.duration, 1)) { editing in
+                            seeking = editing
+                            if !editing { store.playbackCommand("position", value: seekPosition) }
+                        }
+                        .controlSize(.small)
+                        .accessibilityLabel("Playback position")
+                        HStack {
+                            Text(Self.format(seeking ? seekPosition : video.position))
+                            Spacer()
+                            Text("-" + Self.format(max(0, video.duration - (seeking ? seekPosition : video.position))))
+                        }
+                        .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
                     }
-                    .accessibilityLabel("Playback position")
-                    .frame(maxWidth: 360)
                 }
-                HStack(spacing: 28) {
-                    Button { store.playbackCommand("seek", value: -10) } label: { Image(systemName: "gobackward.10") }
+                HStack(spacing: 36) {
+                    Button { store.playbackCommand("seek", value: -10) } label: { Image(systemName: "gobackward.10").font(.title2) }
                         .help("Back 10 seconds").accessibilityLabel("Back 10 seconds")
-                    Button { store.playbackCommand("toggle") } label: { Image(systemName: video.playing ? "pause.fill" : "play.fill").font(.title) }
-                        .help(video.playing ? "Pause" : "Play").accessibilityLabel(video.playing ? "Pause" : "Play")
-                    Button { store.playbackCommand("seek", value: 10) } label: { Image(systemName: "goforward.10") }
+                    Button { store.playbackCommand("toggle") } label: {
+                        Image(systemName: video.playing ? "pause.fill" : "play.fill").font(.system(size: 34))
+                            .contentTransition(.symbolEffect(.replace)).frame(width: 44, height: 44)
+                    }
+                    .keyboardShortcut(.space, modifiers: [])
+                    .help(video.playing ? "Pause" : "Play").accessibilityLabel(video.playing ? "Pause" : "Play")
+                    Button { store.playbackCommand("seek", value: 10) } label: { Image(systemName: "goforward.10").font(.title2) }
                         .help("Forward 10 seconds").accessibilityLabel("Forward 10 seconds")
                 }
-                .buttonStyle(.borderless).font(.title2)
+                .buttonStyle(PressableButtonStyle())
                 Spacer(minLength: 0)
             }
-            .padding(24)
+            .frame(maxWidth: 420)
+            .padding(32)
+        }
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+        .overlay(alignment: .top) {
+            HStack {
+                Button("Back to Video", systemImage: "chevron.left") { store.musicMode = false }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Play in Background", systemImage: "speaker.wave.2") { NSApp.hide(nil) }
+                    .help("Hide Streamy and keep listening")
+            }
+            .buttonStyle(.bordered)
+            .padding(.horizontal, 20).padding(.top, 40)
+        }
+    }
+
+    private static func format(_ seconds: Double) -> String {
+        let pattern: Duration.TimeFormatStyle.Pattern = seconds >= 3600 ? .hourMinuteSecond : .minuteSecond
+        return Duration.seconds(max(0, seconds.rounded(.down))).formatted(.time(pattern: pattern))
+    }
+}
+
+/// Hover-revealed shortcuts to Streamy's viewing modes, so they are found where the video is.
+private struct PlaybackModesPill: View {
+    let store: WebViewStore
+    let isViewing: Bool
+    let toggleViewing: () -> Void
+    @State private var visible = false
+    @State private var hideTask: Task<Void, Never>?
+    private var video: VideoState { store.selectedController.video }
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .overlay(alignment: .topTrailing) {
+                if visible {
+                    HStack(spacing: 2) {
+                        item("pip.enter", "Mini-player") { store.toggleMiniPlayer() }
+                        if video.canPictureInPicture { item("rectangle.on.rectangle", "Picture in Picture") { store.playbackCommand("pip") } }
+                        item("music.note", "Music Mode") { store.musicMode = true }
+                        item(isViewing ? "sidebar.left" : "rectangle.expand.vertical", isViewing ? "Show Navigation" : "Viewing Mode", action: toggleViewing)
+                        item("arrow.up.left.and.arrow.down.right", "Full Screen") { store.toggleFullScreen() }
+                    }
+                    .padding(4)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.1)))
+                    .environment(\.colorScheme, .dark)
+                    .shadow(color: .black.opacity(0.3), radius: 10, y: 3)
+                    .padding(.top, 12).padding(.trailing, 14)
+                    .transition(.opacity.combined(with: .offset(y: -6)))
+                    .onHover { inside in if inside { hideTask?.cancel() } else { scheduleHide() } }
+                }
+            }
+            .background { PointerTracker { reveal() } }
+            .animation(.easeOut(duration: 0.18), value: visible)
+    }
+
+    private func item(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.callout.weight(.semibold)).foregroundStyle(.white)
+                .frame(width: 32, height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .help(label).accessibilityLabel(label)
+    }
+
+    private func reveal() { visible = true; scheduleHide() }
+    private func scheduleHide() {
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { visible = false }
         }
     }
 }
@@ -176,7 +261,7 @@ struct ContentView: View {
     }
 
     /// The sidebar docks beside content on wide windows, except while watching.
-    private var canPinSidebar: Bool { windowWidth >= 760 && !isViewing && !store.miniPlayer }
+    private var canPinSidebar: Bool { windowWidth >= 980 && !isViewing && !store.miniPlayer }
     private var showsPinnedSidebar: Bool { sidebarPinned && canPinSidebar }
 
     var body: some View {
@@ -184,7 +269,7 @@ struct ContentView: View {
             if showsPinnedSidebar {
                 sidebar
                     .safeAreaPadding(.top, 30)
-                    .frame(width: 228)
+                    .frame(width: 212)
                     .background(.thinMaterial)
                     .transition(.move(edge: .leading))
                 Divider()
@@ -322,6 +407,9 @@ struct ContentView: View {
                 .overlay {
                     if store.musicMode { MusicModeView(store: store) }
                     else if store.miniPlayer { MiniPlayerControls(store: store) }
+                    else if controller.video.hasVideo && !controller.video.inFullscreen {
+                        PlaybackModesPill(store: store, isViewing: isViewing) { if isViewing { exitViewing() } else { focusMode = true } }
+                    }
                 }
                 .overlay(alignment: .top) {
                     if let message = controller.commandMessage {
