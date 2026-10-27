@@ -285,7 +285,7 @@ struct LibraryHome: View {
                 Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                 Shelf {
                     ForEach(titles, id: \.key) { title in
-                        CardButton { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: showsKind) }
+                        CardButton(action: { selectedTitle = title }, onDwell: { catalog.prefetch(title, country: country) })  { CatalogPoster(title: title, showsKind: showsKind) }
                     }
                 }
             }
@@ -339,7 +339,7 @@ struct LibraryHome: View {
             SectionHeader("Series You Follow")
             Shelf {
                 ForEach(catalog.followed) { title in
-                    CardButton { selectedTitle = title } label: { CatalogPoster(title: title) }
+                    CardButton(action: { selectedTitle = title }, onDwell: { catalog.prefetch(title, country: country) })  { CatalogPoster(title: title) }
                         .contextMenu { Button("Unfollow") { catalog.toggleFollow(title) } }
                 }
             }

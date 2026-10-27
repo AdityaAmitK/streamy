@@ -113,7 +113,7 @@ struct LibrarySearch: View {
                 SectionHeader(catalog.discoveryScope?.personalized == false ? "Popular Now" : "On Your Services")
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.poster.width, maximum: Layout.poster.width + 16), spacing: 16, alignment: .top)], alignment: .leading, spacing: 20) {
                     ForEach(Array(interleaved(catalog.discoveryFilms, catalog.discoverySeries).filter { CatalogLanguage.selected(languageSelection).map(\.rawValue).contains($0.original_language ?? "") }.prefix(18)), id: \.key) { title in
-                        CardButton { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: true) }
+                        CardButton(action: { selectedTitle = title }, onDwell: { catalog.prefetch(title, country: country) })  { CatalogPoster(title: title, showsKind: true) }
                     }
                 }
             }
@@ -163,7 +163,7 @@ struct LibrarySearch: View {
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.poster.width, maximum: Layout.poster.width + 16), spacing: 16, alignment: .top)], alignment: .leading, spacing: 20) {
                     ForEach(catalogResults, id: \.key) { title in
-                        CardButton { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: scope == .all) }
+                        CardButton(action: { selectedTitle = title }, onDwell: { catalog.prefetch(title, country: country) })  { CatalogPoster(title: title, showsKind: scope == .all) }
                     }
                 }
                 if catalog.hasMoreSearch && catalog.resultQuery == term {
