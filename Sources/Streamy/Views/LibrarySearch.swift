@@ -49,12 +49,15 @@ struct LibrarySearch: View {
                 Text("Search").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 NativeSearchField(text: $query, prompt: "Films, series, YouTube, and your library", large: true, focusRequest: focusRequest)
                     .frame(height: 36)
-                CatalogLanguageFilter(selection: $languageSelection)
-                if !term.isEmpty && catalog.configured {
-                    Picker("Catalog results", selection: $scope) {
-                        ForEach(SearchScope.allCases) { Text($0.label).tag($0) }
+                HStack(spacing: 12) {
+                    if !term.isEmpty && catalog.configured {
+                        Picker("Catalog results", selection: $scope) {
+                            ForEach(SearchScope.allCases) { Text($0.label).tag($0) }
+                        }
+                        .pickerStyle(.segmented).labelsHidden().fixedSize()
                     }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    Spacer(minLength: 0)
+                    CatalogLanguageFilter(selection: $languageSelection)
                 }
             }
             .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
@@ -142,27 +145,6 @@ struct LibrarySearch: View {
                 VStack(spacing: 2) { ForEach(libraryMatches) { libraryRow($0) } }
             }
         }
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "YouTube Videos") {
-                if youtubeQuery == term && youtube.loading { ProgressView().controlSize(.small).accessibilityLabel("Searching YouTube") }
-                HeaderAction(title: "Open YouTube Search") { store.searchTitle(term, in: .youtube) }
-            }
-            if term.count < 2 {
-                Text("Keep typing to search YouTube.").font(.callout).foregroundStyle(.secondary)
-            } else if youtubeQuery == term, let error = youtube.error {
-                Text(error).font(.callout).foregroundStyle(.secondary)
-            } else if youtubeQuery == term && !youtube.results.isEmpty {
-                Shelf {
-                    ForEach(youtube.results) { video in
-                        CardButton { store.open(video.url, in: .youtube) } label: {
-                            WideCard(title: video.title, subtitle: video.channel.isEmpty ? "YouTube" : video.channel, artwork: video.artwork, service: .youtube)
-                        }
-                    }
-                }
-            } else {
-                ProgressView("Searching YouTube…").controlSize(.small)
-            }
-        }
         if catalog.configured {
             VStack(alignment: .leading, spacing: 12) {
                 SectionHeader(title: scope == .all ? "Films and Series" : scope.label) {
@@ -190,6 +172,27 @@ struct LibrarySearch: View {
                     Text("Results are filtered by original language. Load more to find additional matches.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
+            }
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "YouTube Videos") {
+                if youtubeQuery == term && youtube.loading { ProgressView().controlSize(.small).accessibilityLabel("Searching YouTube") }
+                HeaderAction(title: "Open YouTube Search") { store.searchTitle(term, in: .youtube) }
+            }
+            if term.count < 2 {
+                Text("Keep typing to search YouTube.").font(.callout).foregroundStyle(.secondary)
+            } else if youtubeQuery == term, let error = youtube.error {
+                Text(error).font(.callout).foregroundStyle(.secondary)
+            } else if youtubeQuery == term && !youtube.results.isEmpty {
+                Shelf {
+                    ForEach(youtube.results) { video in
+                        CardButton { store.open(video.url, in: .youtube) } label: {
+                            WideCard(title: video.title, subtitle: video.channel.isEmpty ? "YouTube" : video.channel, artwork: video.artwork, service: .youtube)
+                        }
+                    }
+                }
+            } else {
+                ProgressView("Searching YouTube…").controlSize(.small)
             }
         }
         VStack(alignment: .leading, spacing: 10) {
