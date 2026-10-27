@@ -51,6 +51,12 @@ final class PlaybackHistory {
     }
 
     func remove(_ item: PlaybackItem) { items.removeAll { $0.id == item.id }; save() }
+    /// Puts back an item removed by mistake, in its original recency order.
+    func restore(_ item: PlaybackItem) {
+        guard !items.contains(where: { $0.id == item.id }) else { return }
+        items.insert(item, at: items.firstIndex { $0.updatedAt < item.updatedAt } ?? items.endIndex)
+        save()
+    }
     func clear() { items.removeAll(); save() }
     func flush() { if !items.isEmpty { save() } }
 

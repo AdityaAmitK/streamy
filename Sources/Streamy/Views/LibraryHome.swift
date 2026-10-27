@@ -13,6 +13,7 @@ struct LibraryHome: View {
     @AppStorage("catalogLanguages") private var languageSelection = "en,hi,mr"
     @State private var selectedTitle: CatalogTitle?
     @AppStorage("homeTipsDismissed") private var tipsDismissed = false
+    @State private var undoItem: PlaybackItem?
 
     private var services: [StreamingService] {
         StreamingService.ordered(serviceOrder).filter { store.services.contains($0) && visible.split(separator: ",").contains(Substring($0.rawValue)) }
@@ -33,7 +34,7 @@ struct LibraryHome: View {
             VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                 header
                 if !tipsDismissed { tips.transition(.opacity.combined(with: .move(edge: .top))) }
-                if let featured { ResumeFeature(item: featured, store: store) }
+                if let featured { ResumeFeature(item: featured, store: store, onRemove: removeFromHistory) }
                 if showsSourceShortcuts { sources }
                 if continuing.count > 1 { alsoWatching }
                 if !upNext.isEmpty { watchlist }
@@ -50,6 +51,27 @@ struct LibraryHome: View {
             .frame(maxWidth: .infinity)
         }
         .background(.windowBackground)
+        .overlay(alignment: .bottom) {
+            if let item = undoItem {
+                HStack(spacing: 12) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
+                    Text("Removed “\(item.displayTitle)”").font(.callout).lineLimit(1)
+                    Button("Undo") { withAnimation(.snappy) { store.history.restore(item); undoItem = nil } }
+                        .buttonStyle(.borderedProminent).controlSize(.small)
+                        .keyboardShortcut("z", modifiers: .command)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.2), radius: 10, y: 3)
+                .padding(.bottom, 20)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .task(id: item.id) {
+                    AccessibilityNotification.Announcement("Removed \(item.displayTitle). Press Command Z to undo.").post()
+                    try? await Task.sleep(for: .seconds(6))
+                    withAnimation(.snappy) { if undoItem?.id == item.id { undoItem = nil } }
+                }
+            }
+        }
         .task(id: discoveryTask) { await catalog.discover(country: country, sources: services, filter: filterService, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue)) }
         .task(id: "\(catalog.configured):\(catalog.followed.map(\.key).joined(separator: ","))") { await catalog.refreshUpcoming() }
         .task {
@@ -80,6 +102,13 @@ struct LibraryHome: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Search")
+        }
+    }
+
+    private func removeFromHistory(_ item: PlaybackItem) {
+        withAnimation(.snappy) {
+            store.history.remove(item)
+            undoItem = item
         }
     }
 
@@ -147,7 +176,7 @@ struct LibraryHome: View {
                         WideCard(title: item.displayTitle, subtitle: [item.displaySubtitle ?? item.service.displayName, item.remainingMinutes].joined(separator: " · "),
                                  artwork: item.artwork, service: item.service, progress: item.progress)
                     }
-                    .contextMenu { Button("Remove from Continue Watching", role: .destructive) { withAnimation(.snappy) { store.history.remove(item) } } }
+                    .contextMenu { Button("Remove from Continue Watching", role: .destructive) { removeFromHistory(item) } }
                 }
             }
         }
@@ -321,6 +350,7 @@ struct LibraryHome: View {
 private struct ResumeFeature: View {
     let item: PlaybackItem
     let store: WebViewStore
+    let onRemove: (PlaybackItem) -> Void
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -363,7 +393,7 @@ private struct ResumeFeature: View {
                     .buttonStyle(PressableButtonStyle(scale: 0.96))
                     .keyboardShortcut(.defaultAction)
                     Menu {
-                        Button("Remove from Continue Watching", systemImage: "xmark", role: .destructive) { withAnimation(.snappy) { store.history.remove(item) } }
+                        Button("Remove from Continue Watching", systemImage: "xmark", role: .destructive) { onRemove(item) }
                     } label: {
                         Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(.white)
                             .frame(width: 34, height: 34).background(.white.opacity(0.18), in: Circle())
