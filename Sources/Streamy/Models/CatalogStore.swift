@@ -160,6 +160,8 @@ final class CatalogStore {
     private(set) var configured = false
     private(set) var upcomingError: String?
     @ObservationIgnored private var metadataCache: [String: (date: Date, details: CatalogMetadata)] = [:]
+    @ObservationIgnored private var availabilityCache: [String: (date: Date, value: RegionalAvailability?)] = [:]
+    @ObservationIgnored private var prefetching: Set<String> = []
     @ObservationIgnored private var searchID = UUID()
     @ObservationIgnored private let session: URLSession
 
@@ -191,7 +193,7 @@ final class CatalogStore {
         catch { self.error = "Could not remove the token: \(error.localizedDescription)"; return }
         searchID = UUID(); configured = false; results = []; upcoming = []; error = nil; isLoading = false
         clearDiscovery()
-        metadataCache.removeAll()
+        metadataCache.removeAll(); availabilityCache.removeAll()
         NotificationCenter.default.post(name: Self.credentialsChanged, object: nil)
     }
 
@@ -366,9 +368,33 @@ final class CatalogStore {
     }
 
     func availability(for title: CatalogTitle, country: String) async throws -> RegionalAvailability? {
+        if let cached = cachedAvailability(for: title, country: country) { return cached.value }
         struct Response: Decodable { let results: [String: RegionalAvailability] }
         let response: Response = try await request("\(title.kind)/\(title.id)/watch/providers")
+        if availabilityCache.count >= 200 { availabilityCache.removeAll() }
+        availabilityCache["\(title.key):\(country)"] = (Date(), response.results[country])
         return response.results[country]
+    }
+
+    /// Synchronous cache reads so an opened title can draw its details on the first frame.
+    func cachedMetadata(for title: CatalogTitle) -> CatalogMetadata? {
+        guard let cached = metadataCache[title.key], Date().timeIntervalSince(cached.date) < 3600 else { return nil }
+        return cached.details
+    }
+    func cachedAvailability(for title: CatalogTitle, country: String) -> (value: RegionalAvailability?, date: Date)? {
+        guard let cached = availabilityCache["\(title.key):\(country)"], Date().timeIntervalSince(cached.date) < 3600 else { return nil }
+        return (cached.value, cached.date)
+    }
+
+    /// Warms details and availability while the pointer rests on a title, so opening it feels instant.
+    func prefetch(_ title: CatalogTitle, country: String) {
+        guard configured, cachedMetadata(for: title) == nil || cachedAvailability(for: title, country: country) == nil,
+              prefetching.insert(title.key).inserted else { return }
+        Task { [weak self] in
+            _ = try? await self?.metadata(for: title)
+            _ = try? await self?.availability(for: title, country: country)
+            self?.prefetching.remove(title.key)
+        }
     }
 
     func toggleFollow(_ title: CatalogTitle) { error = followedStore.toggle(title) }
@@ -381,7 +407,7 @@ final class CatalogStore {
         guard enabled != configured else { return }
         configured = enabled
         searchID = UUID(); results = []; upcoming = []; isLoading = false
-        clearDiscovery(); metadataCache.removeAll()
+        clearDiscovery(); metadataCache.removeAll(); availabilityCache.removeAll()
     }
 
     func refreshUpcoming() async {

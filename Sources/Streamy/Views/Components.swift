@@ -209,8 +209,11 @@ struct Shelf<Content: View>: View {
 /// Return or Space to activate, and a single combined VoiceOver element with the button trait.
 struct CardButton<Label: View>: View {
     let action: () -> Void
+    /// Called after the pointer rests on the card briefly; used to prefetch what opening it needs.
+    var onDwell: (() -> Void)? = nil
     @ViewBuilder var label: Label
     @FocusState private var focused: Bool
+    @State private var dwell: Task<Void, Never>?
 
     var body: some View {
         label
@@ -228,6 +231,11 @@ struct CardButton<Label: View>: View {
             .onKeyPress(.return) { action(); return .handled }
             .onKeyPress(.space) { action(); return .handled }
             .onTapGesture(perform: action)
+            .onHover { inside in
+                dwell?.cancel()
+                guard inside, let onDwell else { return }
+                dwell = Task { try? await Task.sleep(for: .milliseconds(120)); if !Task.isCancelled { onDwell() } }
+            }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { action() }

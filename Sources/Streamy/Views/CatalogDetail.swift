@@ -134,6 +134,8 @@ struct CatalogDetail: View {
                 Text(factsLine).font(.callout.weight(.medium)).foregroundStyle(.secondary)
                 if let genres = metadata?.genres, !genres.isEmpty {
                     Text(genres.prefix(3).map(\.name).joined(separator: ", ")).font(.callout).foregroundStyle(.secondary)
+                } else if metadata == nil && metadataLoading {
+                    Text("Science Fiction, Adventure").font(.callout).redacted(reason: .placeholder).accessibilityHidden(true)
                 }
                 watchActions.padding(.top, 8)
                 if let first = watchSources.first, exactLink(for: first.service) == nil, catalog.destinations.configured {
@@ -411,6 +413,7 @@ struct CatalogDetail: View {
     }
 
     private func loadMetadata() async {
+        if let cached = catalog.cachedMetadata(for: title) { metadata = cached; metadataLoading = false; metadataError = nil; return }
         metadata = nil; metadataLoading = true; metadataError = nil
         defer { metadataLoading = false }
         do { let result = try await catalog.metadata(for: title); try Task.checkCancellation(); metadata = result }
@@ -422,7 +425,9 @@ struct CatalogDetail: View {
         let requestedCountry = country
         linksID = UUID(); linksLoading = false; linksError = nil
         destinationResult = catalog.destinations.cachedResult(title, country: requestedCountry)
-        loading = true; error = nil; availability = nil
+        error = nil
+        if let cached = catalog.cachedAvailability(for: title, country: requestedCountry) { availability = cached.value; loading = false; return }
+        loading = true; availability = nil
         defer { if loadID == id { loading = false } }
         do {
             let result = try await catalog.availability(for: title, country: requestedCountry)
