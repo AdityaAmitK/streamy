@@ -345,6 +345,7 @@ struct ContentView: View {
         .background(ViewingWindowMode(mini: store.miniPlayer))
         .sheet(isPresented: Binding(get: { store.showsSources }, set: { store.showsSources = $0 })) { SourcesView(store: store) }
         .sheet(isPresented: Binding(get: { store.showsDiagnostics }, set: { store.showsDiagnostics = $0 })) { PlaybackDiagnostics(store: store) }
+        .sheet(isPresented: Binding(get: { store.showsShortcuts }, set: { store.showsShortcuts = $0 })) { ShortcutsView() }
         .onChange(of: store.selectedService) { _, _ in automaticModeDismissed = false; focusMode = false; sidebarOpen = false }
         .onChange(of: store.selectedController.video.hasVideo) { _, hasVideo in
             if !hasVideo { automaticModeDismissed = false }
@@ -355,7 +356,7 @@ struct ContentView: View {
             // Viewing mode hides the sidebar; say once how to bring back navigation and Now Playing.
             guard viewing, !viewingHintShown, !store.miniPlayer, sidebarPinned else { return }
             viewingHintShown = true
-            store.selectedController.showMessage("Viewing mode hides the sidebar. Press ⌘S or use the button at the top left for navigation and Now Playing controls.")
+            store.selectedController.showMessage("Viewing mode hides the sidebar. Press ⌘S or the sidebar button at the top left to bring back navigation and Now Playing. ⌘/ lists every shortcut.")
         }
         .onDisappear { store.flushHistory() }
         .background(.windowBackground)

@@ -41,6 +41,7 @@ final class WebViewStore {
     }
     var musicMode = false
     var showsDiagnostics = false
+    var showsShortcuts = false
     @ObservationIgnored private var nowPlayingService: StreamingService?
     @ObservationIgnored private var maintenance: Task<Void, Never>?
     @ObservationIgnored private var remoteTargets: [(MPRemoteCommand, Any)] = []

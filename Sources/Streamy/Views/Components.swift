@@ -317,7 +317,8 @@ struct CatalogPoster: View {
                 .clipShape(.rect(cornerRadius: 8, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.primary.opacity(0.06)) }
                 .hoverHighlight()
-            Text(title.displayTitle).font(.callout.weight(.medium)).lineLimit(1)
+            Text(title.displayTitle).font(.callout.weight(.medium)).lineLimit(2, reservesSpace: true)
+                .help(title.displayTitle)
             Text([title.year, showsKind ? title.kindLabel : nil].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · "))
                 .font(.subheadline).foregroundStyle(.secondary)
         }

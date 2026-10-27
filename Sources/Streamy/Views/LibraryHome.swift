@@ -12,6 +12,7 @@ struct LibraryHome: View {
     @AppStorage("discoveryFilter") private var discoveryFilter = ""
     @AppStorage("catalogLanguages") private var languageSelection = "en,hi,mr"
     @State private var selectedTitle: CatalogTitle?
+    @AppStorage("homeTipsDismissed") private var tipsDismissed = false
 
     private var services: [StreamingService] {
         StreamingService.ordered(serviceOrder).filter { store.services.contains($0) && visible.split(separator: ",").contains(Substring($0.rawValue)) }
@@ -31,6 +32,7 @@ struct LibraryHome: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                 header
+                if !tipsDismissed { tips.transition(.opacity.combined(with: .move(edge: .top))) }
                 if let featured { ResumeFeature(item: featured, store: store) }
                 if showsSourceShortcuts { sources }
                 if continuing.count > 1 { alsoWatching }
@@ -79,6 +81,46 @@ struct LibraryHome: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Search")
         }
+    }
+
+    /// First-run guide to the shortcuts that matter most; dismissed for good with one click.
+    private var tips: some View {
+        HStack(alignment: .center, spacing: 18) {
+            Image(systemName: "keyboard").font(.title2).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Get around faster").font(.headline)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { tipItems }
+                    VStack(alignment: .leading, spacing: 6) { tipItems }
+                }
+            }
+            Spacer(minLength: 8)
+            Button("All Shortcuts") { store.showsShortcuts = true }
+            Button { withAnimation(.snappy) { tipsDismissed = true } } label: { Image(systemName: "xmark").font(.callout.weight(.semibold)) }
+                .buttonStyle(.borderless).help("Hide tips").accessibilityLabel("Hide tips")
+        }
+        .padding(16)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.accentColor.opacity(0.18)))
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private var tipItems: some View {
+        tip("⌘K", "Search everything")
+        tip("⌘1–⌘7", "Switch source")
+        tip("⇧⌘F", "Viewing mode")
+        tip("⌘S", "Sidebar")
+        tip("Right-click", "Video options")
+    }
+
+    private func tip(_ keys: String, _ label: String) -> some View {
+        HStack(spacing: 6) {
+            Text(keys).font(.callout.monospaced().weight(.semibold))
+                .padding(.horizontal, 6).padding(.vertical, 1)
+                .background(.quaternary.opacity(0.7), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            Text(label).font(.callout).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var sources: some View {
