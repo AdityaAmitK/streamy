@@ -147,7 +147,7 @@ struct LibraryHome: View {
                         WideCard(title: item.displayTitle, subtitle: [item.displaySubtitle ?? item.service.displayName, item.remainingMinutes].joined(separator: " · "),
                                  artwork: item.artwork, service: item.service, progress: item.progress)
                     }
-                    .contextMenu { Button("Remove from Continue Watching", role: .destructive) { store.history.remove(item) } }
+                    .contextMenu { Button("Remove from Continue Watching", role: .destructive) { withAnimation(.snappy) { store.history.remove(item) } } }
                 }
             }
         }
@@ -166,9 +166,9 @@ struct LibraryHome: View {
                                  service: item.service, progress: entry.flatMap { $0.completed ? nil : $0.progress })
                     }
                     .contextMenu {
-                        Button("Mark as Watched", systemImage: "checkmark.circle") { favorites.setWatched(true, id: item.id) }
+                        Button("Mark as Watched", systemImage: "checkmark.circle") { withAnimation(.snappy) { favorites.setWatched(true, id: item.id) } }
                         Divider()
-                        Button("Remove from Watchlist", systemImage: "trash", role: .destructive) { favorites.remove(id: item.id) }
+                        Button("Remove from Watchlist", systemImage: "trash", role: .destructive) { withAnimation(.snappy) { favorites.remove(id: item.id) } }
                     }
                 }
             }
@@ -363,7 +363,7 @@ private struct ResumeFeature: View {
                     .buttonStyle(PressableButtonStyle(scale: 0.96))
                     .keyboardShortcut(.defaultAction)
                     Menu {
-                        Button("Remove from Continue Watching", systemImage: "xmark", role: .destructive) { store.history.remove(item) }
+                        Button("Remove from Continue Watching", systemImage: "xmark", role: .destructive) { withAnimation(.snappy) { store.history.remove(item) } }
                     } label: {
                         Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(.white)
                             .frame(width: 34, height: 34).background(.white.opacity(0.18), in: Circle())

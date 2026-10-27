@@ -451,8 +451,10 @@ struct ContentView: View {
                 }
                 .overlay(alignment: .top) {
                     if let message = controller.commandMessage {
+                        let confirmation = message.count <= 30
                         HStack(spacing: 10) {
-                            Image(systemName: "info.circle").foregroundStyle(.secondary)
+                            Image(systemName: confirmation ? "checkmark.circle.fill" : "info.circle")
+                                .foregroundStyle(confirmation ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
                             Text(message).font(.callout).lineLimit(3)
                             if message.contains("Mini-player") && controller.video.hasVideo && !store.miniPlayer {
                                 Button("Use Mini-player") { controller.dismissMessage(); store.toggleMiniPlayer() }
@@ -466,9 +468,16 @@ struct ContentView: View {
                         .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
                         .padding(.top, 14).padding(.horizontal, 20)
                         .frame(maxWidth: 640)
-                        .transition(.opacity)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .task(id: message) {
+                            AccessibilityNotification.Announcement(message).post()
+                            // Confirmations clear quickly; longer guidance stays long enough to read.
+                            try? await Task.sleep(for: .seconds(confirmation ? 2.5 : 9))
+                            if controller.commandMessage == message { withAnimation(.easeOut(duration: 0.2)) { controller.dismissMessage() } }
+                        }
                     }
                 }
+                .animation(.snappy(duration: 0.25), value: controller.commandMessage)
                 .overlay(alignment: .center) {
                     if controller.playbackIssue != nil || controller.isRecovering {
                         PlaybackRecoveryBanner(controller: controller, onOpenInSafari: { store.openCurrentInSafari() }).padding(20)

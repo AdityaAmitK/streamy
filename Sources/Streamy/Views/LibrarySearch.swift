@@ -235,12 +235,12 @@ struct LibrarySearch: View {
         .buttonStyle(RowButtonStyle())
         .contextMenu {
             if case .history(let item) = match {
-                Button("Remove from Recently Watched", role: .destructive) { store.history.remove(item) }
+                Button("Remove from Recently Watched", role: .destructive) { withAnimation(.snappy) { store.history.remove(item) } }
             }
         }
         .overlay(alignment: .trailing) {
             if case .history(let item) = match {
-                Button { store.history.remove(item) } label: { Image(systemName: "xmark.circle").frame(width: 28, height: 28) }
+                Button { withAnimation(.snappy) { store.history.remove(item) } } label: { Image(systemName: "xmark.circle").frame(width: 28, height: 28) }
                     .buttonStyle(.borderless).padding(.trailing, 8)
                     .help("Remove from Recently Watched").accessibilityLabel("Remove \(item.displayTitle) from Recently Watched")
             }

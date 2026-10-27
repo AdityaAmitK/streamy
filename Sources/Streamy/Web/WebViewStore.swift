@@ -450,6 +450,7 @@ final class WebViewStore {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(navigationController.currentURL.absoluteString, forType: .string)
+        navigationController.showMessage("Link copied")
     }
 
     /// Saves the selected service's current page to the watchlist. Returns `false` if it was already saved.
@@ -457,7 +458,9 @@ final class WebViewStore {
     func addCurrentPageToWatchlist(_ favorites: FavoritesStore) -> Bool {
         guard companionHasFocus || (!showsWatchlist && !showsHome && !showsSearch) else { return false }
         let controller = navigationController
-        return favorites.add(title: controller.title, service: controller.service, url: controller.currentURL, artwork: controller.video.artwork)
+        let added = favorites.add(title: controller.title, service: controller.service, url: controller.currentURL, artwork: controller.video.artwork)
+        controller.showMessage(added ? "Saved to Watchlist" : "Already in your Watchlist")
+        return added
     }
 
     // MARK: Video
