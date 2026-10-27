@@ -242,8 +242,8 @@ struct LibraryHome: View {
             } else if !hasResults {
                 Text("Nothing is reported for this selection right now.").font(.callout).foregroundStyle(.secondary)
             } else {
-                posterShelf("Films", catalog.discoveryFilms)
-                posterShelf("Series", catalog.discoverySeries)
+                rankedShelf("Top 10 Films", catalog.discoveryFilms)
+                rankedShelf("Top 10 Series", catalog.discoverySeries)
                 if !catalog.discoveryGenres.isEmpty {
                     SectionHeader("Browse by Genre")
                         .padding(.top, 12)
@@ -286,6 +286,31 @@ struct LibraryHome: View {
                 Shelf {
                     ForEach(titles, id: \.key) { title in
                         CardButton(action: { selectedTitle = title }, onDwell: { catalog.prefetch(title, country: country) })  { CatalogPoster(title: title, showsKind: showsKind) }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The ten most popular titles with large rank numerals, giving the first shelves a distinct rhythm.
+    @ViewBuilder private func rankedShelf(_ title: String, _ titles: [CatalogTitle]) -> some View {
+        if !titles.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                Shelf(spacing: 10) {
+                    ForEach(Array(titles.prefix(10).enumerated()), id: \.element.key) { index, title in
+                        CardButton(action: { selectedTitle = title }, onDwell: { catalog.prefetch(title, country: country) }) {
+                            HStack(alignment: .bottom, spacing: -14) {
+                                Text("\(index + 1)")
+                                    .font(.system(size: 120, weight: .heavy, design: .rounded))
+                                    .foregroundStyle(LinearGradient(colors: [.primary.opacity(0.32), .primary.opacity(0.08)], startPoint: .top, endPoint: .bottom))
+                                    .frame(minWidth: 56)
+                                    .offset(y: 30)
+                                    .accessibilityHidden(true)
+                                CatalogPoster(title: title)
+                            }
+                            .accessibilityLabel("Number \(index + 1), \(title.displayTitle), \(title.year)")
+                        }
                     }
                 }
             }
