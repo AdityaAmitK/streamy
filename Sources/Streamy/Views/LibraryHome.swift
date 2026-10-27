@@ -14,6 +14,7 @@ struct LibraryHome: View {
     @State private var selectedTitle: CatalogTitle?
     @AppStorage("homeTipsDismissed") private var tipsDismissed = false
     @State private var undoItem: PlaybackItem?
+    @State private var expandedShelf: GenreShelf?
 
     private var services: [StreamingService] {
         StreamingService.ordered(serviceOrder).filter { store.services.contains($0) && visible.split(separator: ",").contains(Substring($0.rawValue)) }
@@ -80,6 +81,9 @@ struct LibraryHome: View {
             if !Task.isCancelled { store.prewarm(services) }
         }
         .sheet(item: $selectedTitle) { CatalogDetail(title: $0, catalog: catalog, store: store, favorites: favorites) }
+        .sheet(item: $expandedShelf) { shelf in
+            ShelfGrid(shelf: shelf, catalog: catalog, store: store, favorites: favorites)
+        }
     }
 
     private var header: some View {
@@ -282,7 +286,13 @@ struct LibraryHome: View {
     @ViewBuilder private func posterShelf(_ title: String, _ titles: [CatalogTitle], showsKind: Bool = false) -> some View {
         if !titles.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if titles.count > 6 {
+                        HeaderAction(title: "See All \(titles.count)") { expandedShelf = GenreShelf(name: title, titles: titles) }
+                    }
+                }
                 Shelf {
                     ForEach(titles, id: \.key) { title in
                         CardButton(action: { selectedTitle = title }, onDwell: { catalog.prefetch(title, country: country) })  { CatalogPoster(title: title, showsKind: showsKind) }
@@ -296,7 +306,15 @@ struct LibraryHome: View {
     @ViewBuilder private func rankedShelf(_ title: String, _ titles: [CatalogTitle]) -> some View {
         if !titles.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if titles.count > 10 {
+                        HeaderAction(title: "See All \(titles.count)") {
+                            expandedShelf = GenreShelf(name: title.replacingOccurrences(of: "Top 10 ", with: "Popular "), titles: titles)
+                        }
+                    }
+                }
                 Shelf(spacing: 10) {
                     ForEach(Array(titles.prefix(10).enumerated()), id: \.element.key) { index, title in
                         CardButton(action: { selectedTitle = title }, onDwell: { catalog.prefetch(title, country: country) }) {
@@ -509,5 +527,46 @@ extension PlaybackHistory {
     func entry(for item: FavoriteItem) -> PlaybackItem? {
         let url = Self.normalizedURL(item.url, service: item.service)
         return items.first { $0.service == item.service && $0.url == url }
+    }
+}
+
+/// Every title in a shelf as a grid, so a long row can be scanned at once.
+private struct ShelfGrid: View {
+    let shelf: GenreShelf
+    let catalog: CatalogStore
+    let store: WebViewStore
+    let favorites: FavoritesStore
+    @AppStorage("catalogCountry") private var country = "IN"
+    @State private var selected: CatalogTitle?
+    @Environment(\.dismiss) private var dismiss
+    @State private var size: CGSize = {
+        let window = (NSApp.keyWindow ?? NSApp.mainWindow)?.frame.size ?? CGSize(width: 1280, height: 860)
+        return CGSize(width: max(560, min(980, window.width - 60)), height: max(460, min(820, window.height - 70)))
+    }()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(shelf.name).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text("\(shelf.titles.count) titles").foregroundStyle(.secondary)
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding(24)
+            Divider()
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.poster.width, maximum: Layout.poster.width + 20), spacing: 18, alignment: .top)],
+                          alignment: .leading, spacing: 22) {
+                    ForEach(shelf.titles, id: \.key) { title in
+                        CardButton(action: { selected = title }, onDwell: { catalog.prefetch(title, country: country) }) {
+                            CatalogPoster(title: title, showsKind: true)
+                        }
+                    }
+                }
+                .padding(24)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .sheet(item: $selected) { CatalogDetail(title: $0, catalog: catalog, store: store, favorites: favorites) }
     }
 }
