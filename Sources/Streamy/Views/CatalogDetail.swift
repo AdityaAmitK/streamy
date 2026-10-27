@@ -132,7 +132,7 @@ struct CatalogDetail: View {
                 watchActions.padding(.top, 8)
                 if let first = watchSources.first, exactLink(for: first.service) == nil, catalog.destinations.configured {
                     Text("Find opens \(first.service.displayName) and searches for this title. Get direct links below to open it exactly.")
-                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .font(.callout).foregroundStyle(.primary.opacity(0.72)).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -274,9 +274,12 @@ struct CatalogDetail: View {
                         }
                         .frame(width: 104, alignment: .topLeading)
                         .help([person.name, person.description].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .accessibilityElement(children: .combine)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel([person.name, person.description].filter { !$0.isEmpty }.joined(separator: ", "))
                     }
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Cast")
             }
             if !details.crew.isEmpty {
                 DisclosureGroup("Full Crew (\(details.crew.count))") {
