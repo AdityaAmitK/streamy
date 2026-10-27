@@ -114,13 +114,15 @@ struct LibraryHome: View {
 
     /// First-run guide to the shortcuts that matter most; dismissed for good with one click.
     private var tips: some View {
-        HStack(alignment: .center, spacing: 18) {
+        HStack(alignment: .center, spacing: 14) {
             Image(systemName: "keyboard").font(.title2).foregroundStyle(Color.accentColor).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Get around faster").font(.headline)
+                // Narrow windows get a single compact line, so the tips never push browsing down.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { tipItems }
-                    VStack(alignment: .leading, spacing: 6) { tipItems }
+                    HStack(spacing: 16) { tip("⌘K", "Search"); tip("⇧⌘F", "Viewing mode"); tip("⌘/", "All shortcuts") }
+                    HStack(spacing: 16) { tip("⌘K", "Search"); tip("⌘/", "Shortcuts") }
                 }
             }
             Spacer(minLength: 8)
@@ -128,7 +130,7 @@ struct LibraryHome: View {
             Button { withAnimation(.snappy) { tipsDismissed = true } } label: { Image(systemName: "xmark").font(.callout.weight(.semibold)) }
                 .buttonStyle(.borderless).help("Hide tips").accessibilityLabel("Hide tips")
         }
-        .padding(16)
+        .padding(.horizontal, 16).padding(.vertical, 12)
         .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.accentColor.opacity(0.18)))
         .accessibilityElement(children: .contain)

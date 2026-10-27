@@ -24,6 +24,12 @@ struct CatalogDetail: View {
     @State private var savedMessage: String?
     @Environment(\.dismiss) private var dismiss
 
+    /// Fits inside the window it is presented from, up to a comfortable reading size.
+    @State private var sheetSize: CGSize = {
+        let window = (NSApp.keyWindow ?? NSApp.mainWindow)?.frame.size ?? CGSize(width: 1280, height: 860)
+        return CGSize(width: max(520, min(760, window.width - 60)), height: max(460, min(780, window.height - 70)))
+    }()
+
     private var regionName: String { Locale.current.localizedString(forRegionCode: country) ?? country }
     private var following: Bool { catalog.followed.contains { $0.key == title.key } }
 
@@ -98,7 +104,7 @@ struct CatalogDetail: View {
             }
         }
         .animation(.snappy, value: savedMessage)
-        .frame(width: 760, height: 780)
+        .frame(width: sheetSize.width, height: sheetSize.height)
         .task(id: title.key) { await loadMetadata() }
         .task(id: "\(title.key):\(country):\(catalog.destinations.revision)") { await loadAvailability() }
         .sheet(isPresented: $showsGuide) { if let link = availability?.link { CatalogWatchGuide(url: link, store: store, onOpen: { dismiss() }) } }
