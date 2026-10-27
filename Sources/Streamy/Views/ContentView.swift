@@ -439,8 +439,23 @@ struct ContentView: View {
                 // Mini-player is edge to edge, like QuickTime; the window controls float over the video.
                 .ignoresSafeArea(edges: store.miniPlayer ? .top : [])
                 .background(store.miniPlayer ? Color.black : Color.clear)
+                .overlay {
+                    // A source's first page can take a moment; show what is happening instead of a blank page.
+                    if !controller.hasPainted && !store.miniPlayer {
+                        VStack(spacing: 16) {
+                            ServiceBadge(service: controller.service, size: 64)
+                            Text("Opening \(controller.service.displayName)…").font(.title3.weight(.medium))
+                            ProgressView(value: max(0.08, controller.estimatedProgress)).frame(width: 180)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.windowBackground)
+                        .transition(.opacity)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .animation(.easeOut(duration: 0.25), value: controller.hasPainted)
                 .overlay(alignment: .top) {
-                    if controller.isLoading && !store.miniPlayer { LoadingBar().transition(.opacity) }
+                    if controller.isLoading && controller.hasPainted && !store.miniPlayer { LoadingBar().transition(.opacity) }
                 }
                 .animation(.easeOut(duration: 0.2), value: controller.isLoading)
                 .navigationTitle(controller.title)

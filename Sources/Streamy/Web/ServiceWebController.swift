@@ -14,6 +14,8 @@ final class ServiceWebController {
     private(set) var title: String
     private(set) var url: URL?
     private(set) var isLoading = false
+    /// False until the first page has shown something; drives the "Opening…" state.
+    private(set) var hasPainted = false
     private(set) var estimatedProgress = 0.0
     private(set) var canGoBack = false
     private(set) var canGoForward = false
@@ -311,6 +313,7 @@ final class ServiceWebController {
         storedWebView = nil
         video = VideoState()
         isLoading = false
+        hasPainted = false
     }
 
     func command(_ action: String, value: Double = 0) {
@@ -475,6 +478,7 @@ final class ServiceWebController {
         url = webView.url
         isLoading = webView.isLoading
         estimatedProgress = webView.estimatedProgress
+        if !hasPainted, (webView.title?.isEmpty == false) || !webView.isLoading || webView.estimatedProgress >= 0.6 { hasPainted = true }
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
         if let url = webView.url, previousURL != url || previousTitle != title { onPageChange(service, title, url) }
