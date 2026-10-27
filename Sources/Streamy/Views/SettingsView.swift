@@ -54,7 +54,7 @@ struct SettingsView: View {
             Section("Viewing") {
                 Toggle(isOn: $automaticViewing) {
                     Text("Enter viewing mode automatically")
-                    Text("Hides navigation during playback. Move the pointer to reveal controls; use Show Navigation to open the sidebar without leaving playback.")
+                    Text("Hides the sidebar while a title plays. Press ⌘S or the sidebar button at the top left for navigation and Now Playing controls; ⇧⌘F turns viewing mode on or off.")
                 }
             }
             Section("Memory") {
@@ -84,7 +84,7 @@ struct SettingsView: View {
                     }
                 }
             } header: {
-                Text("Shown in the sidebar")
+                Text("Shown in the Sidebar")
             } footer: {
                 HStack { Spacer(); Button("Manage Sources…") { managesSources = true } }
             }
@@ -94,12 +94,12 @@ struct SettingsView: View {
                         Button("Clear Data…") { pendingClear = service }
                     }
                 }
-                if let clearMessage { Text(clearMessage).font(.caption).foregroundStyle(.secondary) }
+                if let clearMessage { Text(clearMessage).font(.subheadline).foregroundStyle(.secondary) }
             } header: {
-                Text("Website data")
+                Text("Website Data")
             } footer: {
                 Text("Clearing signs you out and removes cookies and cached website data for that source.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -118,10 +118,10 @@ struct SettingsView: View {
                     }
                 }
             } header: {
-                Text("By source")
+                Text("By Source")
             } footer: {
                 Text("Quality targets are advisory. Streamy cannot change a provider’s stream quality.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -137,7 +137,7 @@ struct SettingsView: View {
                     }
                 }
             } footer: {
-                Text("Used for availability and for matching Home discovery to your sources.").font(.caption).foregroundStyle(.secondary)
+                Text("Used for availability and for matching Home discovery to your sources.").font(.subheadline).foregroundStyle(.secondary)
             }
             Section {
                 SecureField("TMDB API Read Access Token", text: $token)
@@ -147,7 +147,7 @@ struct SettingsView: View {
                     Spacer()
                     Link("Get a Token", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
                 }
-                if let error = catalog.error { Text(error).font(.caption).foregroundStyle(.red) }
+                if let error = catalog.error { Text(error).font(.subheadline).foregroundStyle(.red) }
                 SecureField("TMDB API Key (optional)", text: $tmdbAPIKey)
                 HStack {
                     Button(hasTMDBAPIKey ? "Replace API Key" : "Save API Key") {
@@ -170,7 +170,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-                if let tmdbAPIKeyError { Text(tmdbAPIKeyError).font(.caption).foregroundStyle(.red) }
+                if let tmdbAPIKeyError { Text(tmdbAPIKeyError).font(.subheadline).foregroundStyle(.red) }
             } header: {
                 Text("Catalog")
             } footer: {
@@ -179,7 +179,7 @@ struct SettingsView: View {
                     Text("The optional TMDB API key is stored locally and is not currently used.")
                     Text("Search terms, selected titles, your country, and the catalog provider IDs matched to your enabled sources are sent to the catalog. Viewing history stays on this Mac.")
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(.secondary)
             }
             Section {
                 SecureField("Movie of the Night developer-portal API key", text: $destinationKey)
@@ -192,16 +192,16 @@ struct SettingsView: View {
                 Stepper("Local monthly cap: \(destinationCap)", value: $destinationCap, in: 1...1000, step: 50)
                 LabeledContent("Usage", value: catalog.destinations.usageLabel)
                 LabeledContent("Cached titles", value: "\(catalog.destinations.cachedTitles)")
-                if let error = catalog.destinations.settingsError { Text(error).font(.caption).foregroundStyle(.red) }
+                if let error = catalog.destinations.settingsError { Text(error).font(.subheadline).foregroundStyle(.red) }
             } header: {
-                Text("Exact streaming links")
+                Text("Direct Links to Titles")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(catalog.destinations.configured ? "Key saved in Streamy’s local .env file." : "Add your developer-portal key to enable exact provider links.")
-                    Text("Links are fetched only when you open a title, then reused for seven days, including after relaunch and country changes. Home discovery never uses this key.")
+                    Text("Links are fetched only when you choose Get Direct Links on a title, then reused for seven days, including after relaunch and country changes. Home discovery never uses this key.")
                     Text("The counter tracks attempts on this Mac in UTC calendar months, including errors. It cannot count usage elsewhere or match your billing cycle. No automatic retries or background refreshes.")
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -210,9 +210,9 @@ struct SettingsView: View {
 
     private var credits: some View {
         Form {
-            Section("Catalog and availability") {
+            Section("Catalog and Availability") {
                 CatalogAttribution()
-                Link("Streaming availability information provided by Streaming Availability API by Movie of the Night", destination: URL(string: "https://www.movieofthenight.com/about/api")!).font(.caption)
+                Link("Streaming availability information provided by Streaming Availability API by Movie of the Night", destination: URL(string: "https://www.movieofthenight.com/about/api")!).font(.subheadline)
             }
         }
         .formStyle(.grouped)
