@@ -382,7 +382,7 @@ final class WebViewStore {
 
     // MARK: Navigation commands for the focused source
 
-    /// ⌘W: pause the current service and return to Home; on Home or Watchlist, close the window.
+    /// ⌘W: reset the current service to its home page and return to Home; on library pages, close the window.
     func closeCurrent() {
         if navigationController.fullscreenState != .notInFullscreen { navigationController.command("exitFullscreen"); return }
         if companionHasFocus { endWatchalong(); return }
@@ -390,6 +390,8 @@ final class WebViewStore {
             NSApp.keyWindow?.performClose(nil)
         } else {
             selectedController.pauseMedia()
+            selectedController.load(selectedService.homeURL)
+            sessions.recordPage(service: selectedService, title: selectedService.displayName, url: selectedService.homeURL)
             showHome()
         }
     }

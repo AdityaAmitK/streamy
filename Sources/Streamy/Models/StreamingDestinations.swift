@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import Security
 
 struct StreamingDestination: Codable, Identifiable, Sendable {
     struct Service: Codable, Sendable { let id: String; let name: String }
@@ -70,8 +69,6 @@ final class StreamingDestinationsStore {
     @ObservationIgnored private var storageAvailable = true
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let session: URLSession
-    private let keychainService = "Streamy.MovieOfTheNight"
-    private let keychainAccount = "api-key"
 
     init() {
         file = FavoritesStore.defaultFileURL().deletingLastPathComponent().appendingPathComponent("streaming-destinations-v1.json")
@@ -106,32 +103,21 @@ final class StreamingDestinationsStore {
     @discardableResult func saveKey(_ key: String) -> Bool {
         let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !value.contains("\n"), !value.contains("\r") else { settingsError = "Enter a valid developer-portal API key."; return false }
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: keychainService, kSecAttrAccount as String: keychainAccount]
-        let data = Data(value.utf8)
-        var status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            var item = query
-            item[kSecValueData as String] = data
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
-            status = SecItemAdd(item as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else { settingsError = "Keychain could not save the key (\(status))."; return false }
+        do { try LocalCredentials.set("MOTN_API_KEY", value: value) }
+        catch { settingsError = "Could not save the key: \(error.localizedDescription)"; return false }
         credentialGeneration += 1; configured = true; state.keyRejected = false; state.blockedUntil = nil
         failures.removeAll(); revision += 1
         do { try persist(); settingsError = nil } catch { settingsError = error.localizedDescription }
         return true
     }
     func removeKey() {
-        let status = SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: keychainService, kSecAttrAccount as String: keychainAccount] as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { settingsError = "Keychain could not remove the key (\(status))."; return }
+        do { try LocalCredentials.set("MOTN_API_KEY", value: nil) }
+        catch { settingsError = "Could not remove the key: \(error.localizedDescription)"; return }
         credentialGeneration += 1; configured = false; revision += 1
         // Retain cached links and usage; removing/replacing a key must not reset the request budget.
     }
     private func readKey() -> String? {
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: keychainService, kSecAttrAccount as String: keychainAccount, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne] as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        LocalCredentials.get("MOTN_API_KEY")
     }
 
     func hasCached(_ title: CatalogTitle) -> Bool { state.entries["\(title.kind)/\(title.id)"] != nil }

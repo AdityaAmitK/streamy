@@ -9,6 +9,9 @@ struct SettingsView: View {
     @AppStorage("catalogCountry") private var country = "IN"
     @State private var managesSources = false
     @State private var token = ""
+    @State private var tmdbAPIKey = ""
+    @State private var hasTMDBAPIKey = LocalCredentials.get("TMDB_API_KEY") != nil
+    @State private var tmdbAPIKeyError: String?
     @State private var destinationKey = ""
     @AppStorage("destinationMonthlyCap") private var destinationCap = 900
     @AppStorage("defaultStartService") private var defaultStartService = "lastSession"
@@ -145,11 +148,35 @@ struct SettingsView: View {
                     Link("Get a Token", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
                 }
                 if let error = catalog.error { Text(error).font(.caption).foregroundStyle(.red) }
+                SecureField("TMDB API Key (optional)", text: $tmdbAPIKey)
+                HStack {
+                    Button(hasTMDBAPIKey ? "Replace API Key" : "Save API Key") {
+                        let value = tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !value.isEmpty, !value.contains("\n"), !value.contains("\r") else {
+                            tmdbAPIKeyError = "Enter a valid API key."
+                            return
+                        }
+                        do {
+                            try LocalCredentials.set("TMDB_API_KEY", value: value)
+                            hasTMDBAPIKey = true; tmdbAPIKey = ""; tmdbAPIKeyError = nil
+                        } catch { tmdbAPIKeyError = "Could not save the API key: \(error.localizedDescription)" }
+                    }.disabled(tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if hasTMDBAPIKey {
+                        Button("Remove API Key", role: .destructive) {
+                            do {
+                                try LocalCredentials.set("TMDB_API_KEY", value: nil)
+                                hasTMDBAPIKey = false; tmdbAPIKey = ""; tmdbAPIKeyError = nil
+                            } catch { tmdbAPIKeyError = "Could not remove the API key: \(error.localizedDescription)" }
+                        }
+                    }
+                }
+                if let tmdbAPIKeyError { Text(tmdbAPIKeyError).font(.caption).foregroundStyle(.red) }
             } header: {
                 Text("Catalog")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(catalog.configured ? "Token saved in macOS Keychain." : "Optional. Library search and source searches work without a token.")
+                    Text(catalog.configured ? "Token saved in Streamy’s local .env file." : "Optional. Library search and source searches work without a token.")
+                    Text("The optional TMDB API key is stored locally and is not currently used.")
                     Text("Search terms, selected titles, your country, and the catalog provider IDs matched to your enabled sources are sent to the catalog. Viewing history stays on this Mac.")
                 }
                 .font(.caption).foregroundStyle(.secondary)
@@ -170,7 +197,7 @@ struct SettingsView: View {
                 Text("Exact streaming links")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(catalog.destinations.configured ? "Key saved in macOS Keychain." : "Add your developer-portal key to enable exact provider links.")
+                    Text(catalog.destinations.configured ? "Key saved in Streamy’s local .env file." : "Add your developer-portal key to enable exact provider links.")
                     Text("Links are fetched only when you open a title, then reused for seven days, including after relaunch and country changes. Home discovery never uses this key.")
                     Text("The counter tracks attempts on this Mac in UTC calendar months, including errors. It cannot count usage elsewhere or match your billing cycle. No automatic retries or background refreshes.")
                 }

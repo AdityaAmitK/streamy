@@ -44,6 +44,8 @@ final class ServiceWebController {
     @ObservationIgnored private var pendingResume: (url: URL, position: Double, duration: Double, deadline: Date, play: Bool)?
     @ObservationIgnored private var restoreURL: URL?
     @ObservationIgnored private var storedWebView: WKWebView?
+    @ObservationIgnored private var sonySetup: Task<Bool, Never>?
+    @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private let delegate: ServiceWebDelegate
     @ObservationIgnored private let onPageChange: @MainActor (StreamingService, String, URL) -> Void
@@ -176,7 +178,7 @@ final class ServiceWebController {
         if let storedWebView { return storedWebView }
         let webView = createWebView()
         if let restoredSession { prepareRestore(restoredSession, play: false); self.restoredSession = nil }
-        webView.load(URLRequest(url: restoreURL ?? service.homeURL))
+        loadPage(restoreURL ?? service.homeURL, in: webView)
         return webView
     }
 
@@ -198,7 +200,22 @@ final class ServiceWebController {
         video = VideoState()
         commandMessage = nil
         let webView = storedWebView ?? createWebView()
-        webView.load(URLRequest(url: url))
+        loadPage(url, in: webView)
+    }
+
+    private func loadPage(_ url: URL, in webView: WKWebView) {
+        loadGeneration += 1
+        let generation = loadGeneration
+        guard service == .sonyliv, let sonySetup else {
+            webView.load(URLRequest(url: url))
+            return
+        }
+        Task { @MainActor [weak self, weak webView] in
+            let ready = await sonySetup.value
+            guard let self, let webView, self.loadGeneration == generation else { return }
+            if !ready { self.commandMessage = "Sony LIV ad filtering could not be initialized." }
+            webView.load(URLRequest(url: url))
+        }
     }
 
     func searchTitle(_ query: String) {
@@ -381,8 +398,23 @@ final class ServiceWebController {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.userContentController.addUserScript(VideoScript.userScript())
         configuration.userContentController.add(VideoMessageProxy(target: self), contentWorld: .defaultClient, name: VideoScript.messageName)
-
         let webView = WKWebView(frame: .zero, configuration: configuration)
+
+        if service == .sonyliv,
+           let url = Bundle.main.url(forResource: "google-ima3", withExtension: "js", subdirectory: "SonyLIV"),
+           let script = try? String(contentsOf: url, encoding: .utf8) {
+            let rules = #"[{"trigger":{"url-filter":"^https://imasdk\\.googleapis\\.com/js/sdkloader/ima3\\.js([?].*)?$","resource-type":["script"]},"action":{"type":"block"}}]"#
+            sonySetup = Task { @MainActor in
+                do {
+                    guard let list = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "streamy-sonyliv-ima3-v1", encodedContentRuleList: rules) else { return false }
+                    webView.configuration.userContentController.add(list)
+                    let guarded = "if (location.hostname === 'sonyliv.com' || location.hostname.endsWith('.sonyliv.com')) {\n" + script + "\n}"
+                    webView.configuration.userContentController.addUserScript(WKUserScript(source: guarded, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+                    return true
+                } catch { return false }
+            }
+        }
+
         webView.setAllMediaPlaybackSuspended(isSuspended)
         webView.customUserAgent = Self.userAgent
         webView.allowsBackForwardNavigationGestures = true

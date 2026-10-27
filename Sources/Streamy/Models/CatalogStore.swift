@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import Security
 
 struct CatalogTitle: Codable, Identifiable, Hashable, Sendable {
     let id: Int
@@ -163,8 +162,6 @@ final class CatalogStore {
     @ObservationIgnored private var metadataCache: [String: (date: Date, details: CatalogMetadata)] = [:]
     @ObservationIgnored private var searchID = UUID()
     @ObservationIgnored private let session: URLSession
-    @ObservationIgnored private let keychainService = "Streamy.TMDB"
-    @ObservationIgnored private let keychainAccount = "read-access-token"
 
     init(destinations: StreamingDestinationsStore = StreamingDestinationsStore(), followed: FollowedSeriesStore = FollowedSeriesStore()) {
         self.destinations = destinations
@@ -181,27 +178,17 @@ final class CatalogStore {
     func saveToken(_ token: String) -> Bool {
         let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { error = "Enter a TMDB API Read Access Token."; return false }
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: keychainService, kSecAttrAccount as String: keychainAccount]
-        let data = Data(value.utf8)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        let finalStatus: OSStatus
-        if status == errSecItemNotFound {
-            var item = query
-            item[kSecValueData as String] = data
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
-            finalStatus = SecItemAdd(item as CFDictionary, nil)
-        } else { finalStatus = status }
-        guard finalStatus == errSecSuccess else { error = "Keychain could not save the token (\(finalStatus))."; return false }
+        guard !value.contains("\n"), !value.contains("\r") else { error = "Enter a valid token."; return false }
+        do { try LocalCredentials.set("TMDB_TOKEN", value: value) }
+        catch { self.error = "Could not save the token: \(error.localizedDescription)"; return false }
         configured = true; error = nil
         NotificationCenter.default.post(name: Self.credentialsChanged, object: nil)
         return true
     }
 
     func removeToken() {
-        let status = SecItemDelete([kSecClass as String: kSecClassGenericPassword,
-                                   kSecAttrService as String: keychainService, kSecAttrAccount as String: keychainAccount] as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { error = "Keychain could not remove the token (\(status))."; return }
+        do { try LocalCredentials.set("TMDB_TOKEN", value: nil) }
+        catch { self.error = "Could not remove the token: \(error.localizedDescription)"; return }
         searchID = UUID(); configured = false; results = []; upcoming = []; error = nil; isLoading = false
         clearDiscovery()
         metadataCache.removeAll()
@@ -209,12 +196,7 @@ final class CatalogStore {
     }
 
     private func readToken() -> String? {
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching([kSecClass as String: kSecClassGenericPassword,
-                                         kSecAttrService as String: keychainService, kSecAttrAccount as String: keychainAccount,
-                                         kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne] as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        LocalCredentials.get("TMDB_TOKEN")
     }
 
     private(set) var hasMoreSearch = false

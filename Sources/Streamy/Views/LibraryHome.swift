@@ -270,12 +270,13 @@ private struct ResumeFeature: View {
         Group {
             if wide {
                 HStack(alignment: .center, spacing: 22) {
-                    artwork.frame(width: 360, height: 202)
+                    artwork.frame(width: 360, height: 202).clipShape(.rect(cornerRadius: 9, style: .continuous))
                     information.frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     artwork.aspectRatio(16 / 9, contentMode: .fit).frame(maxWidth: .infinity)
+                        .clipShape(.rect(cornerRadius: 9, style: .continuous))
                     information
                 }
             }
