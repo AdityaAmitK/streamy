@@ -22,9 +22,9 @@ private struct MusicModeView: View {
     var body: some View {
         ZStack {
             Color.black
-            CachedImage(url: video.artwork) { Color.clear }
-                .blur(radius: 80).opacity(0.5).clipped()
-            Color.black.opacity(0.25)
+                .overlay { CachedImage(url: video.artwork) { Color.clear }.blur(radius: 80).opacity(0.5) }
+                .overlay { Color.black.opacity(0.25) }
+                .clipped()
             VStack(spacing: 18) {
                 Spacer(minLength: 0)
                 CachedImage(url: video.artwork) {
@@ -104,13 +104,15 @@ private struct MusicModeView: View {
 private struct SourceToolbar: View {
     let store: WebViewStore
     let isViewing: Bool
-    let leadingInset: CGFloat
+    let showsSidebarButton: Bool
+    let toggleSidebar: () -> Void
     let toggleViewing: () -> Void
     private var controller: ServiceWebController { store.selectedController }
     private var video: VideoState { controller.video }
 
     var body: some View {
         HStack(spacing: 2) {
+            if showsSidebarButton { item("sidebar.left", "Show Navigation (⌘S)", action: toggleSidebar).padding(.trailing, 6) }
             item("chevron.left", "Back") { store.goBack() }.disabled(!controller.canGoBack)
             item("chevron.right", "Forward") { store.goForward() }.disabled(!controller.canGoForward)
             item(controller.isLoading ? "xmark" : "arrow.clockwise", controller.isLoading ? "Stop" : "Reload") { store.reload() }
@@ -123,8 +125,9 @@ private struct SourceToolbar: View {
                 item("arrow.up.left.and.arrow.down.right", "Full Screen Video (⌥⌘F)") { store.toggleFullScreen() }
             }
         }
-        .padding(.leading, leadingInset).padding(.trailing, 10)
-        .frame(height: 28)
+        // Clears the window's traffic lights when the sidebar is hidden.
+        .padding(.leading, showsSidebarButton ? 76 : 8).padding(.trailing, 10)
+        .frame(height: 30)
     }
 
     private func item(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
@@ -304,7 +307,7 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if !sidebarOpen && !showsPinnedSidebar && !store.miniPlayer && !(store.musicMode && !store.showsHome && !store.showsSearch && !store.showsWatchlist) {
+            if !sidebarOpen && !showsPinnedSidebar && !store.miniPlayer && (store.showsHome || store.showsSearch || store.showsWatchlist) {
                 Button(action: toggleSidebar) {
                     Image(systemName: "sidebar.left").font(.body.weight(.medium))
                         .frame(width: 32, height: 26)
@@ -400,8 +403,17 @@ struct ContentView: View {
             LibraryHome(store: store, favorites: favorites, catalog: catalog, showsSourceShortcuts: !showsPinnedSidebar)
         } else {
             let controller = store.selectedController
-            WebViewContainer(webView: store.webView(for: store.selectedService), contextMenu: playbackMenu)
-                .id(store.selectedService)
+            VStack(spacing: 0) {
+                if !store.musicMode && !store.miniPlayer && !controller.video.inFullscreen {
+                    SourceToolbar(store: store, isViewing: isViewing, showsSidebarButton: !showsPinnedSidebar, toggleSidebar: toggleSidebar) {
+                        if isViewing { exitViewing() } else { focusMode = true }
+                    }
+                    .background(.bar)
+                    .overlay(alignment: .bottom) { Divider() }
+                }
+                WebViewContainer(webView: store.webView(for: store.selectedService), contextMenu: playbackMenu)
+                    .id(store.selectedService)
+            }
                 .navigationTitle(controller.title)
                 .overlay {
                     if store.musicMode { MusicModeView(store: store) }
@@ -409,18 +421,14 @@ struct ContentView: View {
 
                 }
                 .overlay(alignment: .top) {
-                    if !store.musicMode && !store.miniPlayer && !controller.video.inFullscreen {
-                        SourceToolbar(store: store, isViewing: isViewing, leadingInset: showsPinnedSidebar ? 8 : 120) {
-                            if isViewing { exitViewing() } else { focusMode = true }
-                        }
-                        .alignmentGuide(.top) { $0[.bottom] }
-                    }
-                }
-                .overlay(alignment: .top) {
                     if let message = controller.commandMessage {
                         HStack(spacing: 10) {
                             Image(systemName: "info.circle").foregroundStyle(.secondary)
                             Text(message).font(.callout).lineLimit(3)
+                            if message.contains("Mini-player") && controller.video.hasVideo && !store.miniPlayer {
+                                Button("Use Mini-player") { controller.dismissMessage(); store.toggleMiniPlayer() }
+                                    .buttonStyle(.borderedProminent).controlSize(.small)
+                            }
                             Button { controller.dismissMessage() } label: { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
                                 .buttonStyle(.borderless).help("Dismiss").accessibilityLabel("Dismiss message")
                         }

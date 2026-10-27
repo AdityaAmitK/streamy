@@ -130,6 +130,10 @@ struct CatalogDetail: View {
                     Text(genres.prefix(3).map(\.name).joined(separator: ", ")).font(.callout).foregroundStyle(.secondary)
                 }
                 watchActions.padding(.top, 8)
+                if let first = watchSources.first, exactLink(for: first.service) == nil, catalog.destinations.configured {
+                    Text("Find opens \(first.service.displayName) and searches for this title. Get direct links below to open it exactly.")
+                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.trailing, 30)

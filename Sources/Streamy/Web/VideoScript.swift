@@ -24,6 +24,8 @@ enum VideoScript {
       const sheetText = `
         html[data-streamy-fill] [data-streamy-primary] { object-fit: cover !important; }
         html[data-streamy-isolate], html[data-streamy-isolate] body { overflow: hidden !important; background: #000 !important; }
+        html[data-streamy-isolate] body * { visibility: hidden !important; }
+        html[data-streamy-isolate] [data-streamy-primary] { visibility: visible !important; }
         html[data-streamy-isolate] [data-streamy-primary] {
           position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
           max-width: none !important; max-height: none !important; margin: 0 !important; transform: none !important;
@@ -123,7 +125,7 @@ enum VideoScript {
 
       // Ancestors with transforms, filters, containment, or their own stacking order trap a fixed-position
       // video inside the page layout. While isolated, those properties are neutralized and later restored.
-      const ISOLATE_OVERRIDES = { transform: 'none', filter: 'none', contain: 'none', 'will-change': 'auto', perspective: 'none', 'z-index': '2147483647', 'clip-path': 'none' };
+      const ISOLATE_OVERRIDES = { transform: 'none', filter: 'none', 'backdrop-filter': 'none', contain: 'none', 'container-type': 'normal', 'content-visibility': 'visible', 'will-change': 'auto', perspective: 'none', 'z-index': '2147483647', 'clip-path': 'none' };
       let isolatedAncestors = [];
       function restoreIsolation() {
         for (const { element, saved } of isolatedAncestors) {
@@ -136,6 +138,8 @@ enum VideoScript {
       }
       function updateIsolation() {
         restoreIsolation();
+        // Only the frame that owns the video hides its page; a parent page keeps its embedded player visible.
+        root.toggleAttribute('data-streamy-isolate', config.isolate && !!primary);
         if (!config.isolate || !primary) return;
         for (let element = primary.parentElement; element && element !== root; element = element.parentElement) {
           const saved = {};
@@ -221,7 +225,7 @@ enum VideoScript {
           if (primary) primary.setAttribute('data-streamy-primary', '');
         }
         updateInlineFill();
-        if (config.isolate && primary && !isolatedAncestors.length) updateIsolation();
+        if (config.isolate && (!primary !== !root.hasAttribute('data-streamy-isolate') || (primary && !isolatedAncestors.length))) updateIsolation();
         const nextKey = primary ? location.href + '|' + primary.currentSrc : '';
         if (mediaKey !== nextKey) { mediaKey = nextKey; mediaIsLive = false; stalls = 0; waiting = false; }
         scheduleReport();
@@ -237,7 +241,6 @@ enum VideoScript {
         if (typeof next.inlineFill === 'boolean') config.inlineFill = next.inlineFill;
         if (typeof next.isolate === 'boolean') config.isolate = next.isolate;
         root.toggleAttribute('data-streamy-fill', config.fill);
-        root.toggleAttribute('data-streamy-isolate', config.isolate);
         updateIsolation();
         scan();
       }
