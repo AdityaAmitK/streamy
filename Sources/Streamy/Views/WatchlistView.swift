@@ -215,7 +215,7 @@ private struct WatchlistCard: View {
                 NSPasteboard.general.setString(item.url.absoluteString, forType: .string)
             }
             Divider()
-            Button("Remove from Watchlist", systemImage: "trash", role: .destructive) { favorites.remove(id: item.id) }
+            Button("Remove from Watchlist", systemImage: "trash", role: .destructive) { withAnimation(.snappy) { favorites.remove(id: item.id) } }
         }
     }
 }
