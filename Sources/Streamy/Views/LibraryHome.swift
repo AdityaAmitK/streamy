@@ -52,7 +52,7 @@ struct LibraryHome: View {
         .task(id: "\(catalog.configured):\(catalog.followed.map(\.key).joined(separator: ","))") { await catalog.refreshUpcoming() }
         .task {
             // After Home settles, warm the most-used sources so the first switch feels instant.
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(1.5))
             if !Task.isCancelled { store.prewarm(services) }
         }
         .sheet(item: $selectedTitle) { CatalogDetail(title: $0, catalog: catalog, store: store, favorites: favorites) }
@@ -101,11 +101,10 @@ struct LibraryHome: View {
             SectionHeader("Also in Progress")
             Shelf {
                 ForEach(continuing.filter { $0.id != featured?.id }.prefix(10)) { item in
-                    Button { store.resume(item) } label: {
+                    CardButton { store.resume(item) } label: {
                         WideCard(title: item.displayTitle, subtitle: [item.displaySubtitle ?? item.service.displayName, item.remainingMinutes].joined(separator: " · "),
                                  artwork: item.artwork, service: item.service, progress: item.progress)
                     }
-                    .buttonStyle(PressableButtonStyle(scale: 0.97))
                     .contextMenu { Button("Remove from Continue Watching", role: .destructive) { store.history.remove(item) } }
                 }
             }
@@ -120,11 +119,10 @@ struct LibraryHome: View {
             Shelf {
                 ForEach(upNext) { item in
                     let entry = store.history.entry(for: item)
-                    Button { store.open(item.url, in: item.service) } label: {
+                    CardButton { store.open(item.url, in: item.service) } label: {
                         WideCard(title: item.title, subtitle: item.service.displayName, artwork: item.artwork ?? entry?.artwork,
                                  service: item.service, progress: entry.flatMap { $0.completed ? nil : $0.progress })
                     }
-                    .buttonStyle(PressableButtonStyle(scale: 0.97))
                     .contextMenu {
                         Button("Mark as Watched", systemImage: "checkmark.circle") { favorites.setWatched(true, id: item.id) }
                         Divider()
@@ -214,7 +212,7 @@ struct LibraryHome: View {
                 Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                 Shelf {
                     ForEach(titles, id: \.key) { title in
-                        Button { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: showsKind) }.buttonStyle(PressableButtonStyle(scale: 0.97))
+                        CardButton { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: showsKind) }
                     }
                 }
             }
@@ -268,8 +266,7 @@ struct LibraryHome: View {
             SectionHeader("Series You Follow")
             Shelf {
                 ForEach(catalog.followed) { title in
-                    Button { selectedTitle = title } label: { CatalogPoster(title: title) }
-                        .buttonStyle(.plain)
+                    CardButton { selectedTitle = title } label: { CatalogPoster(title: title) }
                         .contextMenu { Button("Unfollow") { catalog.toggleFollow(title) } }
                 }
             }

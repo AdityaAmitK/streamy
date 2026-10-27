@@ -141,7 +141,7 @@ final class WebViewStore {
     func prewarm(_ candidates: [StreamingService]) {
         guard !prewarmed else { return }
         prewarmed = true
-        for service in candidates.filter({ !$0.prefersSafari && $0 != selectedService }).prefix(3) where controllers[service] == nil {
+        for service in candidates.filter({ !$0.prefersSafari && $0 != selectedService }).prefix(4) where controllers[service] == nil {
             let controller = controller(for: service)
             _ = controller.webView
             controller.setSuspended(true)
