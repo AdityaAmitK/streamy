@@ -121,7 +121,7 @@ struct LibraryHome: View {
         HStack(alignment: .center, spacing: 14) {
             Image(systemName: "keyboard").font(.title2).foregroundStyle(Color.accentColor).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
-                Text("Get around faster").font(.headline)
+                Text("Get Around Faster").font(.headline)
                 // Narrow windows get a single compact line, so the tips never push browsing down.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { tipItems }
@@ -310,7 +310,7 @@ struct LibraryHome: View {
                     Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                     Spacer()
                     if titles.count > 10 {
-                        HeaderAction(title: "See All \(titles.count)") {
+                        HeaderAction(title: "Browse All \(titles.count)") {
                             expandedShelf = GenreShelf(name: title.replacingOccurrences(of: "Top 10 ", with: "Popular "), titles: titles)
                         }
                     }

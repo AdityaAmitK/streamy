@@ -156,7 +156,7 @@ struct PlaybackDiagnostics: View {
         let controller = store.selectedController
         let video = controller.video
         VStack(alignment: .leading, spacing: 16) {
-            HStack { Text("Playback quality").font(.title2.bold()); Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
+            HStack { Text("Playback Quality").font(.title2.bold()); Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
             Text(controller.service.displayName).foregroundStyle(.secondary)
             Grid(alignment: .leading, horizontalSpacing: 36, verticalSpacing: 10) {
                 row("Video resolution", video.resolution)
@@ -173,7 +173,7 @@ struct PlaybackDiagnostics: View {
             QualitySettings(service: controller.service)
             Text(controller.service.compatibilityGuidance).font(.callout)
             Text("Resolution is the video’s intrinsic frame size, not a measure of bitrate or visual sharpness. Ads and previews can also report video data. Embedded or protected players may expose no data.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(.secondary)
             HStack {
                 Button("Compare in Safari") { store.openCurrentInSafari() }
                 if controller.service == .netflix {
