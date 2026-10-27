@@ -23,10 +23,16 @@ enum VideoScript {
 
       const sheetText = `
         html[data-streamy-fill] [data-streamy-primary] { object-fit: cover !important; }
+        html[data-streamy-isolate] { overflow: hidden !important; }
+        html[data-streamy-isolate] [data-streamy-primary] {
+          position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
+          max-width: none !important; max-height: none !important; margin: 0 !important; transform: none !important;
+          z-index: 2147483647 !important; background: #000 !important; object-fit: contain !important;
+        }
       `;
       installStyles(sheetText);
 
-      const config = { fill: true, active: true, inlineFill: false };
+      const config = { fill: true, active: true, inlineFill: false, isolate: false };
       let primary = null;
       let fillStyles = null;
       const fillObserver = new MutationObserver(() => updateInlineFill());
@@ -201,7 +207,9 @@ enum VideoScript {
         if (typeof next.active === 'boolean') config.active = next.active;
         if (typeof next.fill === 'boolean') config.fill = next.fill;
         if (typeof next.inlineFill === 'boolean') config.inlineFill = next.inlineFill;
+        if (typeof next.isolate === 'boolean') config.isolate = next.isolate;
         root.toggleAttribute('data-streamy-fill', config.fill);
+        root.toggleAttribute('data-streamy-isolate', config.isolate);
         scan();
       }
 

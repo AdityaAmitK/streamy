@@ -199,7 +199,7 @@ struct CatalogDetail: View {
             Menu("Other Source") {
                 ForEach(store.services) { service in Button(service.displayName) { save(in: service) } }
             }
-        } label: { Image(systemName: saved ? "bookmark.fill" : "bookmark") }
+        } label: { Label(saved ? "Saved" : "Save", systemImage: saved ? "bookmark.fill" : "bookmark") }
         .menuIndicator(.hidden).fixedSize().controlSize(.large)
         .help(saved ? "In your watchlist" : "Save to Watchlist")
         .accessibilityLabel("Save to Watchlist")
@@ -300,17 +300,18 @@ struct CatalogDetail: View {
                 Text(result.stale ? "Saved links · may be out of date" : "Links checked \(result.fetchedAt.formatted(.relative(presentation: .named)))")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if let note = result.note { Text(note).font(.subheadline).foregroundStyle(.secondary) }
-            } else if let availability {
-                let rows = VStack(spacing: 6) {
-                    providerRows("Subscription", availability.flatrate)
-                    providerRows("Free", availability.free)
-                    providerRows("With ads", availability.ads)
-                    providerRows("Rent", availability.rent)
-                    providerRows("Buy", availability.buy)
-                }
-                if [availability.flatrate, availability.free, availability.ads, availability.rent, availability.buy].allSatisfy({ $0?.isEmpty ?? true }) {
+            } else if availability != nil {
+                let groups = providerGroups
+                if groups.matched.isEmpty && groups.other.isEmpty {
                     Text("No streaming services are listed for \(regionName).").font(.callout).foregroundStyle(.secondary)
-                } else { rows }
+                }
+                VStack(spacing: 6) {
+                    ForEach(groups.matched, id: \.service) { entry in serviceRow(entry.service, access: entry.access) }
+                }
+                if !groups.other.isEmpty {
+                    Text("Also available from " + groups.other.map { "\($0.name) (\($0.access.joined(separator: ", ").lowercased()))" }.formatted(.list(type: .and)) + ".")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             if let error {
                 HStack {
@@ -336,26 +337,37 @@ struct CatalogDetail: View {
         }
     }
 
-    @ViewBuilder private func providerRows(_ label: String, _ providers: [CatalogProvider]?) -> some View {
-        if let providers, !providers.isEmpty {
-            ForEach(providers) { provider in
-                HStack(spacing: 12) {
-                    if let service = store.services.first(where: { $0.matchesWatchProvider(provider.provider_name) }) {
-                        ServiceBadge(service: service, size: 30)
-                        providerText(provider.provider_name, label)
-                        Spacer()
-                        Button("Open") { store.searchTitle(title.displayTitle, in: service); dismiss() }.help("Opens \(service.displayName) and searches for this title")
-                    } else {
-                        Image(systemName: "play.tv").frame(width: 30).foregroundStyle(.secondary)
-                        providerText(provider.provider_name, label)
-                        Spacer()
-                        if availability?.link != nil { Button("View") { showsGuide = true } }
-                    }
-                }
-                .padding(10)
-                .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    /// Providers merged per service, so one service never appears as several near-identical rows.
+    private var providerGroups: (matched: [(service: StreamingService, access: [String])], other: [(name: String, access: [String])]) {
+        guard let availability else { return ([], []) }
+        var matched: [(service: StreamingService, access: [String])] = []
+        var other: [(name: String, access: [String])] = []
+        for (label, providers) in [("Subscription", availability.flatrate), ("Free", availability.free), ("With ads", availability.ads), ("Rent", availability.rent), ("Buy", availability.buy)] {
+            for provider in providers ?? [] {
+                if let service = store.services.first(where: { $0.matchesWatchProvider(provider.provider_name) }) {
+                    if let index = matched.firstIndex(where: { $0.service == service }) {
+                        if !matched[index].access.contains(label) { matched[index].access.append(label) }
+                    } else { matched.append((service, [label])) }
+                } else if let index = other.firstIndex(where: { $0.name == provider.provider_name }) {
+                    if !other[index].access.contains(label) { other[index].access.append(label) }
+                } else { other.append((provider.provider_name, [label])) }
             }
         }
+        return (matched, other)
+    }
+
+    private func serviceRow(_ service: StreamingService, access: [String]) -> some View {
+        let exact = exactLink(for: service) != nil
+        return HStack(spacing: 12) {
+            ServiceBadge(service: service, size: 32)
+            providerText(service.displayName, access.joined(separator: " · "))
+            Spacer()
+            Button(exact ? "Watch" : "Find") { watch(service) }
+                .controlSize(.large)
+                .help(exact ? "Opens this title in \(service.displayName)" : "Opens \(service.displayName) and searches for this title")
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func providerText(_ name: String, _ label: String) -> some View {

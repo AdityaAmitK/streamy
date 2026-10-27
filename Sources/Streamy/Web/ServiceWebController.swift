@@ -90,6 +90,11 @@ final class ServiceWebController {
         }
     }
 
+    /// Shows only the video, filling the page, for the mini-player.
+    var isolatesVideo = false {
+        didSet { if isolatesVideo != oldValue { applyVideoSettings() } }
+    }
+
     /// Turns Zoom to Fill on or off for this service and applies it to the page.
     func setFillsVideo(_ enabled: Bool) {
         fillsVideo = enabled
@@ -106,7 +111,7 @@ final class ServiceWebController {
     private func configureVideo(in frame: WKFrameInfo?) {
         guard let storedWebView else { return }
         let settings: [String: Any] = [
-            "active": !isSuspended, "fill": fillsVideo, "inlineFill": service == .fancode,
+            "active": !isSuspended, "fill": fillsVideo, "inlineFill": service == .fancode, "isolate": isolatesVideo,
         ]
         storedWebView.callAsyncJavaScript("window.__streamyVideo?.configure(config);",
                                          arguments: ["config": settings], in: frame, in: .defaultClient, completionHandler: nil)

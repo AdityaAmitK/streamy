@@ -283,20 +283,28 @@ private struct ResumeFeature: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            ContentArtwork(url: item.artwork, service: item.service)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .scaleEffect(hovering ? 1.02 : 1)
-            LinearGradient(stops: [.init(color: .black.opacity(0.88), location: 0), .init(color: .black.opacity(0.55), location: 0.45), .init(color: .clear, location: 1)],
+        ZStack(alignment: .leading) {
+            // A blurred wash of the artwork fills the banner; the artwork itself keeps its 16:9 shape on the right.
+            Color.black
+                .overlay { ContentArtwork(url: item.artwork, service: item.service).blur(radius: 40).opacity(0.55) }
+                .clipped()
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                Color.clear
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay { ContentArtwork(url: item.artwork, service: item.service).scaleEffect(hovering ? 1.03 : 1) }
+                    .clipped()
+                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.35)], startPoint: .leading, endPoint: .trailing))
+            }
+            LinearGradient(stops: [.init(color: .black.opacity(0.85), location: 0), .init(color: .black.opacity(0.4), location: 0.5), .init(color: .clear, location: 0.8)],
                            startPoint: .leading, endPoint: .trailing)
-            LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .top, endPoint: .bottom)
             VStack(alignment: .leading, spacing: 10) {
-                Text("CONTINUE WATCHING").font(.caption.weight(.bold)).tracking(1.2).foregroundStyle(.white.opacity(0.75))
+                Text("CONTINUE WATCHING").font(.caption.weight(.bold)).tracking(1.2).foregroundStyle(.white.opacity(0.8))
                 Text(item.displayTitle).font(.system(size: 30, weight: .bold)).foregroundStyle(.white)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 7) {
                     ServiceBadge(service: item.service, size: 18)
-                    Text(detail).font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                    Text(detail).font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.9)).lineLimit(1)
                 }
                 ProgressLine(value: item.progress, track: .white.opacity(0.25)).frame(maxWidth: 320)
                 HStack(spacing: 10) {
@@ -320,7 +328,7 @@ private struct ResumeFeature: View {
                 .padding(.top, 4)
             }
             .padding(28)
-            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: 520, alignment: .leading)
         }
         .frame(height: 280)
         .clipShape(.rect(cornerRadius: 16, style: .continuous))
@@ -355,7 +363,7 @@ extension PlaybackItem {
     }
 
     private var parsedTitle: (title: String, detail: String?) {
-        if hasGenericTitle { return titleFromAddress ?? ("Something on \(service.displayName)", nil) }
+        if hasGenericTitle { return titleFromAddress ?? ("Continue on \(service.displayName)", nil) }
         var value = title
         if value.lowercased().hasPrefix("watch ") { value = String(value.dropFirst(6)) }
         for suffix in [" on \(service.displayName)", " - \(service.displayName)", " | \(service.displayName)"] {
@@ -364,6 +372,10 @@ extension PlaybackItem {
         // "… Episode no. 771 TV Series Online - SonyLIV" → "…" + "Episode 771"
         for marker in [" TV Series Online", " Online on ", " Full Episode Online", " Online"] {
             if let range = value.range(of: marker, options: .caseInsensitive) { value = String(value[..<range.lowerBound]) }
+        }
+        // Trailing hashtags ("… #ballondor #harrykane") are search tags, not part of the name.
+        if let range = value.range(of: #"(\s+#[^\s#]+)+\s*$"#, options: .regularExpression), range.lowerBound > value.startIndex {
+            value = String(value[..<range.lowerBound])
         }
         value = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if let range = value.range(of: #"\s+Episode(\s+no\.?)?\s+(\d+)$"#, options: [.regularExpression, .caseInsensitive]) {

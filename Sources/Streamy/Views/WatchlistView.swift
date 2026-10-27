@@ -5,6 +5,8 @@ struct WatchlistView: View {
     let favorites: FavoritesStore
     let history: PlaybackHistory
     let onOpen: (FavoriteItem) -> Void
+    var onBrowse: () -> Void = {}
+    var onSearch: () -> Void = {}
     @State private var query = ""
     @State private var focusRequest = 0
     @AppStorage("watchlistSort") private var sort = WatchlistSort.recent
@@ -20,8 +22,9 @@ struct WatchlistView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            content
+            content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(.windowBackground)
         .safeAreaInset(edge: .bottom) {
             if let error = favorites.lastError {
@@ -100,10 +103,17 @@ struct WatchlistView: View {
         let items = visibleItems
         if favorites.items.isEmpty {
             ContentUnavailableView {
-                Label("No Saved Titles", systemImage: "bookmark")
+                Label("Your Watchlist Is Empty", systemImage: "bookmark")
             } description: {
-                Text("Press ⌘D on a title’s page, or save a title from its details.")
+                Text("Save films and series you want to watch later. Use the bookmark button on any title, or press ⌘D while viewing a title’s page.")
+            } actions: {
+                HStack(spacing: 10) {
+                    Button("Browse Home", action: onBrowse).buttonStyle(.borderedProminent)
+                    Button("Search Titles", action: onSearch)
+                }
+                .controlSize(.large)
             }
+            .frame(maxHeight: .infinity)
         } else if items.isEmpty {
             if !query.isEmpty {
                 ContentUnavailableView.search(text: query)
