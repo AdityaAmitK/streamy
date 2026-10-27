@@ -63,6 +63,11 @@ struct StreamyCommands: Commands {
             }
         }
 
+        CommandGroup(replacing: .help) {
+            Button("Keyboard Shortcuts") { store.showsShortcuts = true }
+                .keyboardShortcut("/", modifiers: .command)
+        }
+
         CommandMenu("Navigate") {
             Button("Search Titles") { store.showSearch() }.keyboardShortcut("k", modifiers: .command)
             Divider()
