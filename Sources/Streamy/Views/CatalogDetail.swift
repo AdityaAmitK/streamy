@@ -326,7 +326,7 @@ struct CatalogDetail: View {
                         .help("Browse every provider's page for this title")
                 }
                 if catalog.destinations.configured {
-                    Button(destinationResult == nil ? "Find Exact Links" : "Refresh Links") {
+                    Button(destinationResult == nil ? "Get Direct Links to This Title" : "Refresh Direct Links") {
                         Task { await checkStreamingLinks(refresh: destinationResult != nil) }
                     }
                     .disabled(linksLoading)

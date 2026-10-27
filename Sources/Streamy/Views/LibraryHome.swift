@@ -50,6 +50,11 @@ struct LibraryHome: View {
         .background(.windowBackground)
         .task(id: discoveryTask) { await catalog.discover(country: country, sources: services, filter: filterService, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue)) }
         .task(id: "\(catalog.configured):\(catalog.followed.map(\.key).joined(separator: ","))") { await catalog.refreshUpcoming() }
+        .task {
+            // After Home settles, warm the most-used sources so the first switch feels instant.
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { store.prewarm(services) }
+        }
         .sheet(item: $selectedTitle) { CatalogDetail(title: $0, catalog: catalog, store: store, favorites: favorites) }
     }
 
@@ -135,11 +140,12 @@ struct LibraryHome: View {
         let personalized = scope?.personalized ?? true
         let hasResults = !catalog.discoveryFilms.isEmpty || !catalog.discoverySeries.isEmpty
         VStack(alignment: .leading, spacing: 14) {
-            SectionHeader(title: personalized ? "On Your Services" : "Popular Now") {
+            SectionHeader(title: personalized ? "Popular on Your Services" : "Popular Now") {
                 if catalog.discoveryLoading { ProgressView().controlSize(.small).accessibilityLabel("Loading") }
-                HeaderAction(title: "Search") { store.showSearch() }
+                HeaderAction(title: "Search All Titles") { store.showSearch() }
             }
             HStack(spacing: 12) {
+                Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary).accessibilityHidden(true)
                 if let scope, scope.matched.count > 1 {
                     ScrollView(.horizontal) {
                         HStack(spacing: 6) {

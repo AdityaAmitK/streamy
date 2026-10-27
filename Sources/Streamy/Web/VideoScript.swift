@@ -249,7 +249,7 @@ enum VideoScript {
               else if (document.pictureInPictureEnabled && primary.requestPictureInPicture) await primary.requestPictureInPicture();
               else if (primary.webkitSupportsPresentationMode?.('picture-in-picture'))
                 primary.webkitSetPresentationMode(primary.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
-              else return 'Picture in Picture is unavailable for this player. Try Mini-player.';
+              else return 'This player does not offer Picture in Picture. Use Mini-player to keep watching in a small floating window.';
               break;
             case 'exitFullscreen':
               if (document.fullscreenElement) await document.exitFullscreen();
@@ -263,7 +263,10 @@ enum VideoScript {
           }
           report();
           return null;
-        } catch (_) { return 'The service did not allow this action. Use its player controls.'; }
+        } catch (_) {
+          if (action === 'pip') return 'This service blocks Picture in Picture. Use Mini-player to keep watching in a small floating window.';
+          return 'The service did not allow this action. Use its player controls.';
+        }
       }
       document.addEventListener('timeupdate', event => {
         if (event.target !== primary || Date.now() - lastProgressReport < 1000) return;
