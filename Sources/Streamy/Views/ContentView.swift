@@ -38,7 +38,8 @@ private struct MusicModeView: View {
                 .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                 VStack(spacing: 4) {
                     Text(video.pageTitle.isEmpty ? store.selectedController.title : video.pageTitle)
-                        .font(.title2.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center)
+                        .font(.title2.weight(.semibold)).lineLimit(3).minimumScaleFactor(0.8).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(store.selectedService.displayName).font(.callout).foregroundStyle(.white.opacity(0.7))
                 }
                 .padding(.top, 6)
@@ -99,59 +100,61 @@ private struct MusicModeView: View {
     }
 }
 
-/// A slim toolbar in the window's title-bar band above source pages: page navigation on the left and
-/// Streamy's viewing modes on the right, without covering any of the provider's page.
-private struct SourceToolbar: View {
+/// Playback shortcuts in the sidebar: the current title, transport, and Streamy's viewing modes,
+/// placed beside the video rather than over it.
+private struct NowPlayingPanel: View {
     let store: WebViewStore
-    let isViewing: Bool
-    let showsSidebarButton: Bool
-    let toggleSidebar: () -> Void
-    let toggleViewing: () -> Void
-    private var controller: ServiceWebController { store.selectedController }
+    let controller: ServiceWebController
     private var video: VideoState { controller.video }
 
     var body: some View {
-        HStack(spacing: 2) {
-            if showsSidebarButton { item("sidebar.left", "Show Navigation (⌘S)", action: toggleSidebar).padding(.trailing, 6) }
-            item("chevron.left", "Back") { store.goBack() }.disabled(!controller.canGoBack)
-            item("chevron.right", "Forward") { store.goForward() }.disabled(!controller.canGoForward)
-            item(controller.isLoading ? "xmark" : "arrow.clockwise", controller.isLoading ? "Stop" : "Reload") { store.reload() }
-            Spacer(minLength: 12)
-            if video.hasVideo {
-                item("pip.enter", "Mini-player") { store.toggleMiniPlayer() }
-                if video.canPictureInPicture { item("rectangle.on.rectangle", "Picture in Picture") { store.playbackCommand("pip") } }
-                item("music.note", "Music Mode") { store.musicMode = true }
-                item(isViewing ? "rectangle.compress.vertical" : "rectangle.expand.vertical", isViewing ? "Exit Viewing Mode (⇧⌘F)" : "Viewing Mode (⇧⌘F)", action: toggleViewing)
-                item("arrow.up.left.and.arrow.down.right", "Full Screen Video (⌥⌘F)") { store.toggleFullScreen() }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                ServiceBadge(service: controller.service, size: 18)
+                Text(video.pageTitle.isEmpty ? controller.title : video.pageTitle)
+                    .font(.callout.weight(.medium)).lineLimit(2)
+            }
+            HStack(spacing: 14) {
+                Button { store.playbackCommand("seek", value: -10) } label: { Image(systemName: "gobackward.10") }
+                    .help("Back 10 seconds").accessibilityLabel("Back 10 seconds")
+                Button { store.playbackCommand("toggle") } label: {
+                    Image(systemName: video.playing ? "pause.fill" : "play.fill").font(.title3).contentTransition(.symbolEffect(.replace))
+                }
+                .help(video.playing ? "Pause" : "Play").accessibilityLabel(video.playing ? "Pause" : "Play")
+                Button { store.playbackCommand("seek", value: 10) } label: { Image(systemName: "goforward.10") }
+                    .help("Forward 10 seconds").accessibilityLabel("Forward 10 seconds")
+            }
+            .buttonStyle(.borderless)
+            .frame(maxWidth: .infinity)
+            VStack(alignment: .leading, spacing: 2) {
+                mode("pip.enter", "Mini-player") { store.toggleMiniPlayer() }
+                if video.canPictureInPicture { mode("rectangle.on.rectangle", "Picture in Picture") { store.playbackCommand("pip") } }
+                mode("music.note", "Music Mode") { store.musicMode = true }
+                mode("arrow.up.left.and.arrow.down.right", "Full Screen") { store.toggleFullScreen() }
             }
         }
-        // Clears the window's traffic lights when the sidebar is hidden.
-        .padding(.leading, showsSidebarButton ? 76 : 8).padding(.trailing, 10)
-        .frame(height: 30)
+        .padding(.vertical, 4)
     }
 
-    private func item(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-        ToolbarIconButton(symbol: symbol, label: label, action: action)
+    private func mode(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: symbol).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }
+            .buttonStyle(.borderless).foregroundStyle(.primary)
     }
 }
 
-private struct ToolbarIconButton: View {
-    let symbol: String
-    let label: String
-    let action: () -> Void
-    @State private var hovering = false
-    @Environment(\.isEnabled) private var isEnabled
+/// An indeterminate hairline shown while a source page loads.
+private struct LoadingBar: View {
+    @State private var phase = false
     var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 13, weight: .medium))
-                .foregroundStyle(isEnabled ? (hovering ? .primary : .secondary) : .tertiary)
-                .frame(width: 30, height: 24)
-                .background(.primary.opacity(hovering && isEnabled ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .contentShape(Rectangle())
+        GeometryReader { geometry in
+            Capsule().fill(Color.accentColor)
+                .frame(width: geometry.size.width * 0.3, height: 2)
+                .offset(x: phase ? geometry.size.width : -geometry.size.width * 0.3)
         }
-        .buttonStyle(PressableButtonStyle())
-        .onHover { hovering = $0 }
-        .help(label).accessibilityLabel(label)
+        .frame(height: 2)
+        .clipped()
+        .onAppear { withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { phase = true } }
+        .accessibilityLabel("Loading")
     }
 }
 
@@ -307,7 +310,7 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if !sidebarOpen && !showsPinnedSidebar && !store.miniPlayer && (store.showsHome || store.showsSearch || store.showsWatchlist) {
+            if !sidebarOpen && !showsPinnedSidebar && !store.miniPlayer && !(store.musicMode && !store.showsHome && !store.showsSearch && !store.showsWatchlist) {
                 Button(action: toggleSidebar) {
                     Image(systemName: "sidebar.left").font(.body.weight(.medium))
                         .frame(width: 32, height: 26)
@@ -383,6 +386,9 @@ struct ContentView: View {
                     serviceOrder = (visible + hidden).map(\.rawValue).joined(separator: ",")
                 }
             }
+            if let playing = nowPlaying {
+                Section("Now Playing") { NowPlayingPanel(store: store, controller: playing) }
+            }
             Section {
                 Button { store.showsSources = true } label: { Label("Manage Sources…", systemImage: "slider.horizontal.3") }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
@@ -403,17 +409,12 @@ struct ContentView: View {
             LibraryHome(store: store, favorites: favorites, catalog: catalog, showsSourceShortcuts: !showsPinnedSidebar)
         } else {
             let controller = store.selectedController
-            VStack(spacing: 0) {
-                if !store.musicMode && !store.miniPlayer && !controller.video.inFullscreen {
-                    SourceToolbar(store: store, isViewing: isViewing, showsSidebarButton: !showsPinnedSidebar, toggleSidebar: toggleSidebar) {
-                        if isViewing { exitViewing() } else { focusMode = true }
-                    }
-                    .background(.bar)
-                    .overlay(alignment: .bottom) { Divider() }
+            WebViewContainer(webView: store.webView(for: store.selectedService), contextMenu: playbackMenu)
+                .id(store.selectedService)
+                .overlay(alignment: .top) {
+                    if controller.isLoading && !store.miniPlayer { LoadingBar().transition(.opacity) }
                 }
-                WebViewContainer(webView: store.webView(for: store.selectedService), contextMenu: playbackMenu)
-                    .id(store.selectedService)
-            }
+                .animation(.easeOut(duration: 0.2), value: controller.isLoading)
                 .navigationTitle(controller.title)
                 .overlay {
                     if store.musicMode { MusicModeView(store: store) }
@@ -507,6 +508,12 @@ struct ContentView: View {
         add("Playback Quality…") { store.showsDiagnostics = true }
         add("Open in Safari") { store.openCurrentInSafari() }
         return menu
+    }
+
+    /// The selected source's video, when there is one, for the sidebar's playback shortcuts.
+    private var nowPlaying: ServiceWebController? {
+        guard let controller = store.existingController(for: store.selectedService), controller.video.hasVideo else { return nil }
+        return controller
     }
 
     private func toggleSidebar() {

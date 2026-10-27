@@ -183,12 +183,11 @@ private struct WatchlistCard: View {
     }
 
     var body: some View {
-        Button { onOpen(item) } label: {
+        CardButton { onOpen(item) } label: {
             WideCard(title: item.title, subtitle: subtitle, artwork: item.artwork ?? entry?.artwork, service: item.service,
                      progress: item.isWatched ? nil : entry.flatMap { $0.completed ? nil : $0.progress },
                      watched: item.isWatched, showsWatchedBadge: false, width: nil)
         }
-        .buttonStyle(.plain)
         .overlay(alignment: .topTrailing) {
             if item.isWatched || hovering {
                 Button { favorites.setWatched(!item.isWatched, id: item.id) } label: {

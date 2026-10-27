@@ -166,7 +166,7 @@ struct Shelf<Content: View>: View {
     var body: some View {
         ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: spacing) { content }
-                .padding(.vertical, 4)
+                .padding(.vertical, 6).padding(.horizontal, 5)
         }
         .scrollPosition($position)
         .scrollIndicators(.never)
@@ -199,6 +199,35 @@ struct Shelf<Content: View>: View {
         .opacity(hovering ? 1 : 0)
         .help(label)
         .accessibilityLabel(label)
+    }
+}
+
+/// A card that behaves like a button for every input: click, Tab focus with a visible ring,
+/// Return or Space to activate, and a single combined VoiceOver element with the button trait.
+struct CardButton<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder var label: Label
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        label
+            .overlay {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                    .padding(-4)
+                    .opacity(focused ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+            .focusable(interactions: .activate)
+            .focused($focused)
+            .focusEffectDisabled()
+            .onKeyPress(.return) { action(); return .handled }
+            .onKeyPress(.space) { action(); return .handled }
+            .onTapGesture(perform: action)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
     }
 }
 

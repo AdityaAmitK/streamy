@@ -110,7 +110,7 @@ struct LibrarySearch: View {
                 SectionHeader(catalog.discoveryScope?.personalized == false ? "Popular Now" : "On Your Services")
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.poster.width, maximum: Layout.poster.width + 16), spacing: 16, alignment: .top)], alignment: .leading, spacing: 20) {
                     ForEach(Array(interleaved(catalog.discoveryFilms, catalog.discoverySeries).filter { CatalogLanguage.selected(languageSelection).map(\.rawValue).contains($0.original_language ?? "") }.prefix(18)), id: \.key) { title in
-                        Button { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: true) }.buttonStyle(.plain)
+                        CardButton { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: true) }
                     }
                 }
             }
@@ -154,9 +154,9 @@ struct LibrarySearch: View {
             } else if youtubeQuery == term && !youtube.results.isEmpty {
                 Shelf {
                     ForEach(youtube.results) { video in
-                        Button { store.open(video.url, in: .youtube) } label: {
+                        CardButton { store.open(video.url, in: .youtube) } label: {
                             WideCard(title: video.title, subtitle: video.channel.isEmpty ? "YouTube" : video.channel, artwork: video.artwork, service: .youtube)
-                        }.buttonStyle(.plain)
+                        }
                     }
                 }
             } else {
@@ -181,7 +181,7 @@ struct LibrarySearch: View {
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.poster.width, maximum: Layout.poster.width + 16), spacing: 16, alignment: .top)], alignment: .leading, spacing: 20) {
                     ForEach(catalogResults, id: \.key) { title in
-                        Button { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: scope == .all) }.buttonStyle(.plain)
+                        CardButton { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: scope == .all) }
                     }
                 }
                 if catalog.hasMoreSearch && catalog.resultQuery == term {
