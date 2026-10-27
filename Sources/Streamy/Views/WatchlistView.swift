@@ -108,8 +108,8 @@ struct WatchlistView: View {
                 Text("Save films and series you want to watch later. Use the bookmark button on any title, or press ⌘D while viewing a title’s page.")
             } actions: {
                 HStack(spacing: 10) {
-                    Button("Browse Home", action: onBrowse).buttonStyle(.borderedProminent)
-                    Button("Search Titles", action: onSearch)
+                    Button("Browse Home", action: onBrowse).buttonStyle(.borderedProminent).fixedSize()
+                    Button("Search Titles", action: onSearch).fixedSize()
                 }
                 .controlSize(.large)
             }

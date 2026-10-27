@@ -23,7 +23,7 @@ enum VideoScript {
 
       const sheetText = `
         html[data-streamy-fill] [data-streamy-primary] { object-fit: cover !important; }
-        html[data-streamy-isolate] { overflow: hidden !important; }
+        html[data-streamy-isolate], html[data-streamy-isolate] body { overflow: hidden !important; background: #000 !important; }
         html[data-streamy-isolate] [data-streamy-primary] {
           position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
           max-width: none !important; max-height: none !important; margin: 0 !important; transform: none !important;
@@ -121,7 +121,34 @@ enum VideoScript {
         fillObserver.observe(primary, { attributes: true, attributeFilter: ['style'] });
       }
 
+      // Ancestors with transforms, filters, containment, or their own stacking order trap a fixed-position
+      // video inside the page layout. While isolated, those properties are neutralized and later restored.
+      const ISOLATE_OVERRIDES = { transform: 'none', filter: 'none', contain: 'none', 'will-change': 'auto', perspective: 'none', 'z-index': '2147483647', 'clip-path': 'none' };
+      let isolatedAncestors = [];
+      function restoreIsolation() {
+        for (const { element, saved } of isolatedAncestors) {
+          for (const [name, value] of Object.entries(saved)) {
+            if (value.value) element.style.setProperty(name, value.value, value.priority);
+            else element.style.removeProperty(name);
+          }
+        }
+        isolatedAncestors = [];
+      }
+      function updateIsolation() {
+        restoreIsolation();
+        if (!config.isolate || !primary) return;
+        for (let element = primary.parentElement; element && element !== root; element = element.parentElement) {
+          const saved = {};
+          for (const [name, value] of Object.entries(ISOLATE_OVERRIDES)) {
+            saved[name] = { value: element.style.getPropertyValue(name), priority: element.style.getPropertyPriority(name) };
+            element.style.setProperty(name, value, 'important');
+          }
+          isolatedAncestors.push({ element, saved });
+        }
+      }
+
       function detach() {
+        restoreIsolation();
         restoreInlineFill();
         if (primary) primary.removeAttribute('data-streamy-primary');
         primary = null;
@@ -194,6 +221,7 @@ enum VideoScript {
           if (primary) primary.setAttribute('data-streamy-primary', '');
         }
         updateInlineFill();
+        if (config.isolate && primary && !isolatedAncestors.length) updateIsolation();
         const nextKey = primary ? location.href + '|' + primary.currentSrc : '';
         if (mediaKey !== nextKey) { mediaKey = nextKey; mediaIsLive = false; stalls = 0; waiting = false; }
         scheduleReport();
@@ -210,6 +238,7 @@ enum VideoScript {
         if (typeof next.isolate === 'boolean') config.isolate = next.isolate;
         root.toggleAttribute('data-streamy-fill', config.fill);
         root.toggleAttribute('data-streamy-isolate', config.isolate);
+        updateIsolation();
         scan();
       }
 
