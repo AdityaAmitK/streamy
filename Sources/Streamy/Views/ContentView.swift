@@ -191,7 +191,7 @@ private struct MiniPlayerControls: View {
                     .background(.ultraThinMaterial, in: Capsule())
                     .environment(\.colorScheme, .dark)
                     .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 44)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
                     .onHover { inside in if inside { hideTask?.cancel() } else { scheduleHide() } }
                 }
@@ -419,6 +419,9 @@ struct ContentView: View {
             let controller = store.selectedController
             WebViewContainer(webView: store.webView(for: store.selectedService), contextMenu: playbackMenu)
                 .id(store.selectedService)
+                // Mini-player is edge to edge, like QuickTime; the window controls float over the video.
+                .ignoresSafeArea(edges: store.miniPlayer ? .top : [])
+                .background(store.miniPlayer ? Color.black : Color.clear)
                 .overlay(alignment: .top) {
                     if controller.isLoading && !store.miniPlayer { LoadingBar().transition(.opacity) }
                 }
