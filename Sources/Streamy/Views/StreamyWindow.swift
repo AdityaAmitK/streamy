@@ -92,6 +92,18 @@ struct StreamyWindow: View {
 
     var body: some View {
         ContentView(store: store, favorites: workspace.favorites, catalog: catalog, restoresSession: restoresSession)
+            .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+            .onOpenURL { url in
+                guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                      let host = url.host?.lowercased(),
+                      let service = store.services.first(where: { service in
+                          service.allowedHostSuffixes.contains { domain in
+                              guard domain != "accounts.google.com", !["amazon.com", "amazon.in", "amazon.co.uk"].contains(domain) else { return false }
+                              return host == domain || host.hasSuffix("." + domain)
+                          }
+                      }) else { return }
+                store.open(url, in: service)
+            }
             .background(WindowLifecycle(onAttach: { workspace.attach($0, to: store, id: id) }, onActivate: { workspace.activate(store) }, onClose: { workspace.close(store) }, onFullscreenTransition: { store.setFullscreenTransitioning($0) }))
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
                 if let window = notification.object as? NSWindow, store.ownsPresentation(window) { workspace.activate(store) }

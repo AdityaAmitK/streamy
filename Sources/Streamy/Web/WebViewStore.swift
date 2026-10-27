@@ -34,6 +34,7 @@ final class WebViewStore {
     @ObservationIgnored private var companionFullscreenTransitioning = false
     @ObservationIgnored private var fullscreenTransitionTimeout: Task<Void, Never>?
     var miniPlayer = false
+    var musicMode = false
     var showsDiagnostics = false
     @ObservationIgnored private var nowPlayingService: StreamingService?
     @ObservationIgnored private var maintenance: Task<Void, Never>?
@@ -248,6 +249,7 @@ final class WebViewStore {
     }
 
     private func selectInternally(_ service: StreamingService) {
+        if service != selectedService { musicMode = false }
         if service == companionService { endWatchalong() }
         enableSource(service)
         for other in StreamingService.allCases where other != service && other != companionService {
@@ -313,6 +315,7 @@ final class WebViewStore {
 
     /// Switches to `service` and loads `url` in its view.
     func open(_ url: URL, in service: StreamingService) {
+        launchPreferencesApplied = true
         if service.prefersSafari { openInSafari(url); return }
         selectInternally(service)
         controller(for: service).load(url)
@@ -350,6 +353,7 @@ final class WebViewStore {
     }
 
     private func pauseForLibrary() {
+        musicMode = false
         if !selectedController.video.pictureInPicture { selectedController.setSuspended(true) }
         history.flush()
         sessions.flush()

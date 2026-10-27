@@ -49,6 +49,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
+    <key>CFBundleURLTypes</key>
+    <array><dict><key>CFBundleURLName</key><string>Web links</string><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.entertainment</string>
     <key>NSHighResolutionCapable</key>

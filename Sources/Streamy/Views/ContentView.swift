@@ -2,6 +2,72 @@ import AppKit
 import SwiftUI
 import WebKit
 
+private final class PlaybackMenuItem: NSMenuItem {
+    private let handler: () -> Void
+    init(title: String, action: @escaping () -> Void) {
+        handler = action
+        super.init(title: title, action: #selector(performAction), keyEquivalent: "")
+        target = self
+    }
+    required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    @objc private func performAction() { handler() }
+}
+
+private struct MusicModeView: View {
+    let store: WebViewStore
+    @State private var seeking = false
+    @State private var seekPosition = 0.0
+    private var video: VideoState { store.selectedController.video }
+
+    var body: some View {
+        ZStack {
+            Color(nsColor: .windowBackgroundColor)
+            VStack(spacing: 20) {
+                HStack {
+                    Button("Back to Video", systemImage: "chevron.left") { store.musicMode = false }
+                    Spacer()
+                    Button("Play in Background", systemImage: "speaker.wave.2") { NSApp.hide(nil) }
+                }
+                Spacer(minLength: 0)
+                AsyncImage(url: video.artwork) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16).fill(.quaternary)
+                        Image(systemName: "music.note").font(.system(size: 64)).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 260, height: 260)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                Text(video.pageTitle.isEmpty ? store.selectedController.title : video.pageTitle)
+                    .font(.title2.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center)
+                Text(store.selectedService.displayName).foregroundStyle(.secondary)
+                if !video.isLive && video.duration > 0 {
+                    Slider(value: Binding(get: { seeking ? seekPosition : min(video.position, video.duration) }, set: { value in
+                        if seeking { seekPosition = value } else { store.playbackCommand("position", value: value) }
+                    }), in: 0...max(video.duration, 1)) { editing in
+                        seeking = editing
+                        if !editing { store.playbackCommand("position", value: seekPosition) }
+                    }
+                    .accessibilityLabel("Playback position")
+                    .frame(maxWidth: 360)
+                }
+                HStack(spacing: 28) {
+                    Button { store.playbackCommand("seek", value: -10) } label: { Image(systemName: "gobackward.10") }
+                        .help("Back 10 seconds").accessibilityLabel("Back 10 seconds")
+                    Button { store.playbackCommand("toggle") } label: { Image(systemName: video.playing ? "pause.fill" : "play.fill").font(.title) }
+                        .help(video.playing ? "Pause" : "Play").accessibilityLabel(video.playing ? "Pause" : "Play")
+                    Button { store.playbackCommand("seek", value: 10) } label: { Image(systemName: "goforward.10") }
+                        .help("Forward 10 seconds").accessibilityLabel("Forward 10 seconds")
+                }
+                .buttonStyle(.borderless).font(.title2)
+                Spacer(minLength: 0)
+            }
+            .padding(24)
+        }
+    }
+}
+
 struct ContentView: View {
     let store: WebViewStore
     let favorites: FavoritesStore
@@ -16,11 +82,6 @@ struct ContentView: View {
     @State private var sidebarOpen = false
     @AppStorage("automaticViewingMode") private var automaticViewing = true
     @State private var automaticModeDismissed = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @State private var controlsHaveFocus = false
-    @State private var pointerActive = true
-    @State private var hideControls: Task<Void, Never>?
 
     private var servicesInSidebar: [StreamingService] {
         let values = Set(visibleServices.split(separator: ",").map(String.init))
@@ -42,7 +103,7 @@ struct ContentView: View {
             if sidebarOpen {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
-                        HStack { Text("Navigation").font(.headline); Spacer(); Button { sidebarOpen = false } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }.buttonStyle(.plain).help("Close navigation").accessibilityLabel("Close navigation") }.padding(.horizontal, 16).frame(height: 44)
+                        HStack { Spacer(); Button { sidebarOpen = false } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }.buttonStyle(.plain).help("Close navigation").accessibilityLabel("Close navigation") }.padding(.horizontal, 16).frame(height: 44)
                         sidebar
                     }
                     .frame(width: 240).frame(maxHeight: .infinity)
@@ -76,7 +137,7 @@ struct ContentView: View {
             if !hasVideo { automaticModeDismissed = false }
         }
         .onChange(of: store.selectedController.video.ended) { _, ended in if ended { automaticModeDismissed = false } }
-        .onDisappear { hideControls?.cancel(); store.flushHistory() }
+        .onDisappear { store.flushHistory() }
         .background(.windowBackground)
         .onAppear {
             store.beginWindowSession(restoresSession: restoresSession, startService: defaultStartService, visibleServices: servicesInSidebar)
@@ -148,24 +209,11 @@ struct ContentView: View {
             LibraryHome(store: store, favorites: favorites, catalog: catalog)
         } else {
             let controller = store.selectedController
-            WebViewContainer(webView: store.webView(for: store.selectedService))
+            WebViewContainer(webView: store.webView(for: store.selectedService), contextMenu: playbackMenu)
                 .id(store.selectedService)
                 .navigationTitle(controller.title)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if !isViewing { browsingHeader }
-                }
-                .overlay(alignment: .bottom) {
-                    let showsControls = controller.video.hasVideo && (isViewing || store.selectedService.isViewingPage(controller.video.pageURL ?? controller.currentURL, video: controller.video)) && (pointerActive || controlsHaveFocus || voiceOver || !controller.video.playing)
-                    // Only the overlay animates; the web view underneath is never resized or moved.
-                    ZStack {
-                        if showsControls {
-                            PlaybackControls(store: store, onToggleSidebar: toggleSidebar, onExitViewing: { if isViewing { exitViewing() } else { focusMode = true } }, isViewing: isViewing, sidebarVisible: sidebarOpen, onFocusChanged: { controlsHaveFocus = $0 })
-                                .frame(maxWidth: 780)
-                                .padding(.horizontal, 20).padding(.bottom, 18)
-                                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
-                        }
-                    }
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: showsControls)
+                .overlay {
+                    if store.musicMode { MusicModeView(store: store) }
                 }
                 .overlay(alignment: .top) {
                     if let message = controller.commandMessage {
@@ -178,8 +226,7 @@ struct ContentView: View {
                         .padding(.horizontal, 14).padding(.vertical, 9)
                         .background(.regularMaterial, in: Capsule())
                         .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
-                        // The overlay spans the browsing header's inset, so clear its 38pt height.
-                        .padding(.top, isViewing ? 14 : 48).padding(.horizontal, 20)
+                        .padding(.top, 14).padding(.horizontal, 20)
                         .frame(maxWidth: 640)
                         .transition(.opacity)
                     }
@@ -189,19 +236,68 @@ struct ContentView: View {
                         PlaybackRecoveryBanner(controller: controller, onOpenInSafari: { store.openCurrentInSafari() }).padding(20)
                     }
                 }
-                .onContinuousHover { phase in
-                    switch phase {
-                    case .active:
-                        pointerActive = true
-                        hideControls?.cancel()
-                        hideControls = Task { @MainActor in
-                            try? await Task.sleep(for: .seconds(3))
-                            if !Task.isCancelled { pointerActive = false }
-                        }
-                    case .ended: break
-                    }
-                }
         }
+    }
+
+    private func playbackMenu() -> NSMenu {
+        let menu = NSMenu()
+        let video = store.selectedController.video
+        func add(_ title: String, enabled: Bool = true, action: @escaping () -> Void) {
+            let item = PlaybackMenuItem(title: title, action: action)
+            item.isEnabled = enabled
+            menu.addItem(item)
+        }
+        menu.autoenablesItems = false
+        add("Back", enabled: store.selectedController.canGoBack) { store.goBack() }
+        add("Forward", enabled: store.selectedController.canGoForward) { store.goForward() }
+        add("Reload") { store.reload() }
+        add("Search Titles") { store.showSearch() }
+        add("Copy Link") { store.copyCurrentLink() }
+        let currentURL = store.selectedController.currentURL
+        if let item = favorites.items.first(where: { $0.url.absoluteString == currentURL.absoluteString }) {
+            add("Remove from Watchlist") { favorites.remove(id: item.id) }
+        } else {
+            add("Save to Watchlist") { store.addCurrentPageToWatchlist(favorites) }
+        }
+        menu.addItem(.separator())
+        add(video.playing ? "Pause" : "Play", enabled: video.hasVideo) { store.playbackCommand("toggle") }
+        add("Back 10 Seconds", enabled: video.hasVideo) { store.playbackCommand("seek", value: -10) }
+        add("Forward 10 Seconds", enabled: video.hasVideo) { store.playbackCommand("seek", value: 10) }
+        add(video.muted ? "Unmute" : "Mute", enabled: video.hasVideo) { store.playbackCommand("mute") }
+        add(video.captionsEnabled ? "Hide Captions" : "Show Captions", enabled: video.hasCaptions) { store.playbackCommand("captions") }
+        if video.isLive { add("Go Live", enabled: video.canGoLive) { store.playbackCommand("live") } }
+        menu.addItem(.separator())
+        add("Play in Background") { NSApp.hide(nil) }
+        add("Music Mode", enabled: video.hasVideo && !video.inFullscreen && !store.fullscreenTransitioning) { store.musicMode = true }
+        add(isViewing ? "Exit Viewing Mode" : "Enter Viewing Mode") { if isViewing { exitViewing() } else { focusMode = true } }
+        add(store.miniPlayer ? "Exit Mini-player" : "Mini-player", enabled: video.hasVideo) { store.toggleMiniPlayer() }
+        add("Picture in Picture", enabled: video.canPictureInPicture) { store.playbackCommand("pip") }
+        add("Full Screen Video", enabled: video.hasVideo && !store.fullscreenTransitioning) { store.toggleFullScreen() }
+        add("Full Screen Window", enabled: !store.fullscreenTransitioning) { store.toggleWindowFullScreen() }
+        add(store.selectedController.fillsVideo ? "Turn Off Zoom to Fill" : "Zoom to Fill", enabled: video.hasVideo) { store.setFillsVideo(!store.selectedController.fillsVideo) }
+        add("Fit Window to Video", enabled: video.aspectRatio != nil && !video.inFullscreen) { store.fitWindowToVideo() }
+        let watchalong = NSMenu(title: "Watchalong")
+        watchalong.autoenablesItems = false
+        for service in store.services where service != store.selectedService {
+            watchalong.addItem(PlaybackMenuItem(title: service.displayName) { store.startWatchalong(service) })
+        }
+        if store.companionService != nil {
+            watchalong.addItem(.separator())
+            let move = PlaybackMenuItem(title: store.companionDetached ? "Return to Split View" : "Open in Separate Window") {
+                if store.companionDetached { store.returnWatchalongToSplit() } else { store.detachWatchalong() }
+            }
+            move.isEnabled = store.canMoveWatchalong
+            watchalong.addItem(move)
+            watchalong.addItem(PlaybackMenuItem(title: "Close Watchalong") { store.endWatchalong() })
+        }
+        let watchalongItem = NSMenuItem(title: "Watchalong", action: nil, keyEquivalent: "")
+        watchalongItem.submenu = watchalong
+        menu.addItem(watchalongItem)
+        menu.addItem(.separator())
+        add("Retry Playback") { store.selectedController.retryPlayback() }
+        add("Playback Quality…") { store.showsDiagnostics = true }
+        add("Open in Safari") { store.openCurrentInSafari() }
+        return menu
     }
 
     private func toggleSidebar() { sidebarOpen.toggle() }
@@ -212,48 +308,7 @@ struct ContentView: View {
     }
 
     private func exitViewing() {
-        focusMode = false; automaticModeDismissed = true; store.miniPlayer = false; pointerActive = true
-    }
-
-    private var browsingHeader: some View {
-        let controller = store.selectedController
-        let saved = favorites.contains(url: controller.currentURL)
-        return HStack(spacing: 6) {
-            headerButton("sidebar.left", "Toggle Navigation", action: toggleSidebar)
-            headerButton("chevron.left", "Back") { store.goBack() }.disabled(!controller.canGoBack)
-            headerButton("chevron.right", "Forward") { store.goForward() }.disabled(!controller.canGoForward)
-            HStack(spacing: 7) {
-                ServiceBadge(service: store.selectedService, size: 16)
-                Text(store.selectedService.displayName).font(.callout.weight(.semibold)).lineLimit(1)
-                if controller.isLoading { ProgressView().controlSize(.mini).accessibilityLabel("Loading") }
-            }
-            .padding(.leading, 6)
-            Spacer(minLength: 8)
-            headerButton(saved ? "bookmark.fill" : "bookmark", saved ? "Remove from Watchlist" : "Save to Watchlist") {
-                if let item = favorites.items.first(where: { $0.url.absoluteString == controller.currentURL.absoluteString }) { favorites.remove(id: item.id) }
-                else { store.addCurrentPageToWatchlist(favorites) }
-            }
-            headerButton("magnifyingglass", "Search Titles") { store.showSearch() }
-            Menu {
-                Button("Reload") { store.reload() }
-                Button("Copy Link") { store.copyCurrentLink() }
-                Button("Open in Safari") { store.openCurrentInSafari() }
-                Divider()
-                WatchalongMenu(store: store)
-                Button("Playback Quality…") { store.showsDiagnostics = true }
-            } label: { Image(systemName: "ellipsis.circle").frame(width: 26, height: 26) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("More").accessibilityLabel("Source options")
-        }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 10).frame(height: 38)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
-    }
-
-    private func headerButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).frame(width: 26, height: 26) }
-            .help(label).accessibilityLabel(label)
+        focusMode = false; automaticModeDismissed = true; store.miniPlayer = false
     }
 
     private var sidebarSelection: Binding<AppSection?> {

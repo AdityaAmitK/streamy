@@ -12,6 +12,8 @@ struct LibrarySearch: View {
     @AppStorage("discoveryFilter") private var discoveryFilter = ""
     @State private var clearsHistory = false
     @State private var query = ""
+    @State private var youtube = YouTubeSearch()
+    @State private var youtubeQuery = ""
     @State private var selectedTitle: CatalogTitle?
     @State private var focusRequest = 1
     @AppStorage("searchScope") private var scope = SearchScope.all
@@ -50,7 +52,7 @@ struct LibrarySearch: View {
                     Text("Search").font(.largeTitle.bold())
                     Spacer()
                 }
-                NativeSearchField(text: $query, prompt: "Films, series, history, and watchlist", large: true, focusRequest: focusRequest)
+                NativeSearchField(text: $query, prompt: "Films, series, YouTube, and your library", large: true, focusRequest: focusRequest)
                     .frame(height: 36)
                 CatalogLanguageFilter(selection: $languageSelection)
                 if !term.isEmpty && catalog.configured {
@@ -78,6 +80,14 @@ struct LibrarySearch: View {
         .task(id: "\(term):\(catalog.configured)") {
             do { try await Task.sleep(for: .milliseconds(350)); try Task.checkCancellation(); await catalog.search(term) }
             catch { }
+        }
+        .task(id: term) {
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+                try Task.checkCancellation()
+                youtubeQuery = term
+                youtube.search(term)
+            } catch { }
         }
         .task(id: "\(catalog.configured)|\(country)|\(languageSelection)|\(visibleServices)|\(discoveryFilter)") {
             await catalog.discover(country: country, sources: services, filter: services.first { $0.rawValue == discoveryFilter }, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue))
@@ -135,6 +145,27 @@ struct LibrarySearch: View {
             VStack(alignment: .leading, spacing: 8) {
                 SectionHeader("In Your Library")
                 VStack(spacing: 2) { ForEach(libraryMatches) { libraryRow($0) } }
+            }
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "YouTube Videos") {
+                if youtubeQuery == term && youtube.loading { ProgressView().controlSize(.small).accessibilityLabel("Searching YouTube") }
+                HeaderAction(title: "Open YouTube Search") { store.searchTitle(term, in: .youtube) }
+            }
+            if term.count < 2 {
+                Text("Keep typing to search YouTube.").font(.callout).foregroundStyle(.secondary)
+            } else if youtubeQuery == term, let error = youtube.error {
+                Text(error).font(.callout).foregroundStyle(.secondary)
+            } else if youtubeQuery == term && !youtube.results.isEmpty {
+                Shelf {
+                    ForEach(youtube.results) { video in
+                        Button { store.open(video.url, in: .youtube) } label: {
+                            WideCard(title: video.title, subtitle: video.channel.isEmpty ? "YouTube" : video.channel, artwork: video.artwork, service: .youtube)
+                        }.buttonStyle(.plain)
+                    }
+                }
+            } else {
+                ProgressView("Searching YouTube…").controlSize(.small)
             }
         }
         if catalog.configured {

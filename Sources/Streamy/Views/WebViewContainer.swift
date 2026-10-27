@@ -6,14 +6,16 @@ import WebKit
 struct WebViewContainer: NSViewRepresentable {
     let webView: WKWebView
     var allowsWindowTransfer = false
+    var contextMenu: (() -> NSMenu)? = nil
 
     func makeNSView(context: Context) -> HostView {
-        HostView(webView: webView, allowsWindowTransfer: allowsWindowTransfer)
+        HostView(webView: webView, allowsWindowTransfer: allowsWindowTransfer, contextMenu: contextMenu)
     }
 
     func updateNSView(_ container: HostView, context: Context) {
         container.webView = webView
         container.allowsWindowTransfer = allowsWindowTransfer
+        container.contextMenu = contextMenu
         container.attachIfReady()
     }
 
@@ -21,6 +23,7 @@ struct WebViewContainer: NSViewRepresentable {
         // A retiring SwiftUI host must not reclaim a player moved to a watchalong window.
         container.retired = true
         container.fullscreenObservation?.invalidate()
+        if let monitor = container.eventMonitor { NSEvent.removeMonitor(monitor); container.eventMonitor = nil }
     }
 
     final class HostView: NSView {
@@ -36,12 +39,24 @@ struct WebViewContainer: NSViewRepresentable {
         var fullscreenObservation: NSKeyValueObservation?
         var allowsWindowTransfer: Bool
         var retired = false
+        var contextMenu: (() -> NSMenu)?
+        var eventMonitor: Any?
 
-        init(webView: WKWebView, allowsWindowTransfer: Bool) {
+        init(webView: WKWebView, allowsWindowTransfer: Bool, contextMenu: (() -> NSMenu)?) {
             self.webView = webView
             self.allowsWindowTransfer = allowsWindowTransfer
+            self.contextMenu = contextMenu
             super.init(frame: .zero)
             observeFullscreen()
+            eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { [weak self] event in
+                guard let self, let contextMenu = self.contextMenu,
+                      event.type == .rightMouseDown || event.modifierFlags.contains(.control),
+                      let window = event.window, window === self.webView.window,
+                      let hit = window.contentView?.hitTest(event.locationInWindow),
+                      hit === self.webView || hit.isDescendant(of: self.webView) else { return event }
+                NSMenu.popUpContextMenu(contextMenu(), with: event, for: self.webView)
+                return nil
+            }
         }
         required init?(coder: NSCoder) { nil }
 

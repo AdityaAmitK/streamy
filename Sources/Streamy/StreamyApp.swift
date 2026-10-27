@@ -107,6 +107,11 @@ struct StreamyCommands: Commands {
         CommandMenu("Video") {
             WatchalongMenu(store: store)
             Divider()
+            Button("Play in Background") { NSApp.hide(nil) }
+                .keyboardShortcut("b", modifiers: [.command, .option])
+            Button(store.musicMode ? "Exit Music Mode" : "Music Mode") { store.musicMode.toggle() }
+                .disabled(store.activeVideo?.hasVideo != true || store.fullscreenTransitioning || store.activeVideo?.inFullscreen == true)
+            Divider()
             Button("Full Screen Video") { store.toggleFullScreen() }
                 .keyboardShortcut("f", modifiers: [.command, .option])
                 .disabled(store.fullscreenTransitioning || !store.navigationController.video.hasVideo)
