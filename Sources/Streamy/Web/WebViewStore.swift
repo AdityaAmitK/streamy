@@ -131,6 +131,9 @@ final class WebViewStore {
         controller(for: selectedService)
     }
 
+    /// A controller only if the service was already opened; never creates a web view.
+    func existingController(for service: StreamingService) -> ServiceWebController? { controllers[service] }
+
     func controller(for service: StreamingService) -> ServiceWebController {
         if let controller = controllers[service] { return controller }
         let controller = ServiceWebController(service: service, route: { [weak self] decision, url in

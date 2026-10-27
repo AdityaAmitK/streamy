@@ -1,13 +1,86 @@
 import AppKit
+import ImageIO
 import SwiftUI
 
 /// Shared layout values so Home, Search, and Watchlist line up.
 enum Layout {
     static let pageInset: CGFloat = 28
-    static let sectionSpacing: CGFloat = 30
+    static let sectionSpacing: CGFloat = 34
+    /// Clears the hidden title bar's window controls.
+    static let pageTop: CGFloat = 44
     static let maxContentWidth: CGFloat = 1240
     static let wideCard = CGSize(width: 248, height: 140)
     static let poster = CGSize(width: 132, height: 198)
+}
+
+/// Decoded artwork shared by every view, so revisiting a page draws images immediately.
+@MainActor
+final class ArtworkCache {
+    static let shared = ArtworkCache()
+    private let images = NSCache<NSURL, NSImage>()
+    private var inFlight: [URL: Task<NSImage?, Never>] = [:]
+    private let session: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = URLCache(memoryCapacity: 64 << 20, diskCapacity: 512 << 20)
+        configuration.requestCachePolicy = .returnCacheDataElseLoad
+        return URLSession(configuration: configuration)
+    }()
+
+    private init() { images.totalCostLimit = 256 << 20 }
+
+    func cached(_ url: URL) -> NSImage? { images.object(forKey: url as NSURL) }
+
+    func image(for url: URL) async -> NSImage? {
+        if let image = cached(url) { return image }
+        if let task = inFlight[url] { return await task.value }
+        let session = session
+        let task = Task<NSImage?, Never> {
+            guard let (data, _) = try? await session.data(from: url) else { return nil }
+            return await Task.detached(priority: .userInitiated) { Self.decode(data) }.value
+        }
+        inFlight[url] = task
+        let image = await task.value
+        inFlight[url] = nil
+        if let image { images.setObject(image, forKey: url as NSURL, cost: Int(image.size.width * image.size.height * 4)) }
+        return image
+    }
+
+    /// Decodes off the main thread so scrolling never waits on JPEG decompression.
+    nonisolated private static func decode(_ data: Data) -> NSImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        else { return nil }
+        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+    }
+}
+
+/// A remote image backed by `ArtworkCache`. Cached images draw on the first frame.
+struct CachedImage<Placeholder: View>: View {
+    let url: URL?
+    @ViewBuilder var placeholder: Placeholder
+    @State private var loaded: (url: URL, image: NSImage)?
+
+    private var image: NSImage? {
+        guard let url else { return nil }
+        if let loaded, loaded.url == url { return loaded.image }
+        return ArtworkCache.shared.cached(url)
+    }
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(nsImage: image).resizable().scaledToFill().transition(.opacity)
+            } else {
+                placeholder
+            }
+        }
+        .task(id: url) {
+            guard let url, ArtworkCache.shared.cached(url) == nil else { return }
+            if let image = await ArtworkCache.shared.image(for: url), !Task.isCancelled {
+                withAnimation(.easeOut(duration: 0.18)) { loaded = (url, image) }
+            }
+        }
+    }
 }
 
 /// Artwork with a quiet fallback. Never draws text over the image.
@@ -15,13 +88,13 @@ struct ContentArtwork: View {
     let url: URL?
     let service: StreamingService?
     var body: some View {
-        AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
-            if let image = phase.image { image.resizable().scaledToFill() }
-            else {
-                Rectangle().fill(.quaternary.opacity(0.6)).overlay {
-                    if let service { ServiceBadge(service: service, size: 30).opacity(0.9) }
-                    else { Image(systemName: "film").font(.title2).foregroundStyle(.tertiary) }
-                }
+        CachedImage(url: url) {
+            if let service {
+                LinearGradient(colors: [service.accentColor.opacity(0.55), service.accentColor.opacity(0.18)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .overlay { ServiceBadge(service: service, size: 34) }
+            } else {
+                Rectangle().fill(.quaternary.opacity(0.6))
+                    .overlay { Image(systemName: "film").font(.title2).foregroundStyle(.secondary) }
             }
         }
         .clipped()
@@ -32,10 +105,11 @@ struct ContentArtwork: View {
 /// A thin progress track for resumable titles. Uses the system accent color.
 struct ProgressLine: View {
     let value: Double
+    var track: Color?
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
-                Capsule().fill(.quaternary)
+                if let track { Capsule().fill(track) } else { Capsule().fill(.quaternary) }
                 Capsule().fill(Color.accentColor).frame(width: max(3, geometry.size.width * min(max(value, 0), 1)))
             }
         }
@@ -75,54 +149,66 @@ struct HeaderAction: View {
     }
 }
 
-/// Horizontal shelf with native scrolling and explicit mouse/keyboard paging.
+/// Horizontal shelf with native scrolling and edge paging arrows that appear on hover.
 struct Shelf<Content: View>: View {
     var spacing: CGFloat = 16
     @ViewBuilder var content: Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var position = ScrollPosition(x: 0)
-    @State private var geometry: ScrollGeometry?
+    @State private var edges = Edges()
+    @State private var hovering = false
+    /// Read only when paging, so scrolling does not re-render the shelf every frame.
+    @State private var metrics = Metrics()
 
-    private var maximumOffset: CGFloat {
-        guard let geometry else { return 0 }
-        return max(0, geometry.contentSize.width - geometry.containerSize.width)
-    }
-    private var offset: CGFloat { geometry?.contentOffset.x ?? 0 }
+    private struct Edges: Equatable { var back = false; var forward = false }
+    private final class Metrics { var offset: CGFloat = 0; var width: CGFloat = 0; var maximum: CGFloat = 0 }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            if maximumOffset > 1 {
-                HStack(spacing: 8) {
-                    pageButton("chevron.left", label: "Previous items", direction: -1)
-                        .disabled(offset <= 1)
-                    pageButton("chevron.right", label: "Next items", direction: 1)
-                        .disabled(offset >= maximumOffset - 1)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: spacing) { content }
-                    .padding(.top, 2).padding(.bottom, 10)
-            }
-            .scrollPosition($position)
-            .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, value in
-                geometry = value
-            }
-            .scrollIndicators(.visible)
+        ScrollView(.horizontal) {
+            LazyHStack(alignment: .top, spacing: spacing) { content }
+                .padding(.vertical, 4)
         }
+        .scrollPosition($position)
+        .scrollIndicators(.never)
+        .onScrollGeometryChange(for: Edges.self) { geometry in
+            let maximum = max(0, geometry.contentSize.width - geometry.containerSize.width)
+            metrics.offset = geometry.contentOffset.x
+            metrics.width = geometry.containerSize.width
+            metrics.maximum = maximum
+            return Edges(back: geometry.contentOffset.x > 1, forward: geometry.contentOffset.x < maximum - 1)
+        } action: { _, value in edges = value }
+        .overlay(alignment: .leading) { if edges.back { pageButton("chevron.left", label: "Previous items", direction: -1) } }
+        .overlay(alignment: .trailing) { if edges.forward { pageButton("chevron.right", label: "Next items", direction: 1) } }
+        .onHover { value in withAnimation(.easeOut(duration: 0.15)) { hovering = value } }
     }
 
     private func pageButton(_ symbol: String, label: String, direction: CGFloat) -> some View {
         Button {
-            let distance = max(1, (geometry?.containerSize.width ?? 0) * 0.8)
-            let target = min(maximumOffset, max(0, offset + direction * distance))
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { position.scrollTo(x: target) }
+            let target = min(metrics.maximum, max(0, metrics.offset + direction * max(1, metrics.width * 0.8)))
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { position.scrollTo(x: target) }
         } label: {
-            Image(systemName: symbol).frame(width: 20, height: 20)
+            Image(systemName: symbol).font(.body.weight(.semibold))
+                .frame(width: 34, height: 34)
+                .background(.regularMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(.primary.opacity(0.08)))
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                .contentShape(Circle())
         }
+        .buttonStyle(PressableButtonStyle())
+        .padding(.horizontal, 6)
+        .opacity(hovering ? 1 : 0)
         .help(label)
         .accessibilityLabel(label)
+    }
+}
+
+/// Slight scale on press, for custom-drawn buttons.
+struct PressableButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.94
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }
 
@@ -132,8 +218,9 @@ struct HoverHighlight: ViewModifier {
     @State private var hovering = false
     func body(content: Content) -> some View {
         content
-            .brightness(hovering ? 0.03 : 0)
-            .scaleEffect(hovering && !reduceMotion ? 1.015 : 1)
+            .brightness(hovering ? 0.05 : 0)
+            .scaleEffect(hovering && !reduceMotion ? 1.03 : 1)
+            .shadow(color: .black.opacity(hovering ? 0.3 : 0), radius: hovering ? 10 : 0, y: hovering ? 5 : 0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovering)
             .onHover { hovering = $0 }
     }
@@ -175,7 +262,7 @@ struct WideCard: View {
                 .foregroundStyle(watched ? .secondary : .primary)
             HStack(spacing: 5) {
                 ServiceBadge(service: service, size: 14)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
         }
         .frame(width: width, alignment: .leading)
@@ -200,7 +287,7 @@ struct CatalogPoster: View {
                 .hoverHighlight()
             Text(title.displayTitle).font(.callout.weight(.medium)).lineLimit(1)
             Text([title.year, showsKind ? title.kindLabel : nil].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · "))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(.secondary)
         }
         .frame(width: width, alignment: .leading)
         .contentShape(Rectangle())

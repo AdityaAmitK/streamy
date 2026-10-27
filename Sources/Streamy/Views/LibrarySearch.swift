@@ -46,12 +46,7 @@ struct LibrarySearch: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
-                    Button(action: onToggleSidebar) { Image(systemName: "sidebar.left").frame(width: 28, height: 28) }
-                        .buttonStyle(.borderless).help("Toggle navigation (⌘S)").accessibilityLabel("Toggle navigation")
-                    Text("Search").font(.largeTitle.bold())
-                    Spacer()
-                }
+                Text("Search").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 NativeSearchField(text: $query, prompt: "Films, series, YouTube, and your library", large: true, focusRequest: focusRequest)
                     .frame(height: 36)
                 CatalogLanguageFilter(selection: $languageSelection)
@@ -63,7 +58,7 @@ struct LibrarySearch: View {
                 }
             }
             .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
-            .padding(.horizontal, Layout.pageInset).padding(.top, 22).padding(.bottom, 18)
+            .padding(.horizontal, Layout.pageInset).padding(.top, Layout.pageTop).padding(.bottom, 18)
             .frame(maxWidth: .infinity)
             Divider()
             ScrollView {

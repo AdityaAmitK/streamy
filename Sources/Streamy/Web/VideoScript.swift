@@ -136,7 +136,10 @@ enum VideoScript {
         const seekableEnd = rangeCount ? video.seekable.end(rangeCount - 1) : null;
         const metadata = navigator.mediaSession?.metadata;
         const artwork = video?.poster || metadata?.artwork?.[0]?.src || document.querySelector('meta[property="og:image"]')?.content || '';
-        const pageTitle = metadata?.title || document.querySelector('meta[property="og:title"]')?.content || document.title;
+        // Netflix's player names the title and episode in its overlay rather than in page metadata.
+        const playerTitle = Array.from(document.querySelector('[data-uia="video-title"]')?.children || [])
+          .map(node => node.textContent.trim()).filter(Boolean).join(' · ');
+        const pageTitle = metadata?.title || playerTitle || document.querySelector('meta[property="og:title"]')?.content || document.title;
         return {
           kind: 'state', frameID, area: video ? visibleArea(video) : 0,
           hasVideo: !!video,

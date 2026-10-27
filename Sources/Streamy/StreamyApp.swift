@@ -105,6 +105,13 @@ struct StreamyCommands: Commands {
         }
 
         CommandMenu("Video") {
+            if store.activeVideo?.hasVideo != true {
+                Button(store.showsHome || store.showsSearch || store.showsWatchlist
+                       ? "Open a source and play a title to use video controls"
+                       : "Play a video on this page to use video controls") {}
+                    .disabled(true)
+                Divider()
+            }
             WatchalongMenu(store: store)
             Divider()
             Button("Play in Background") { NSApp.hide(nil) }

@@ -39,7 +39,9 @@ final class PlaybackHistory {
         let id = "\(service.rawValue):\(url.absoluteString)"
         let existing = items.first { $0.id == id }
         guard state.playing || existing != nil else { return }
-        let item = PlaybackItem(service: service, url: url, title: title, artwork: state.artwork ?? existing?.artwork,
+        // Keep a specific title once seen; providers often fall back to their site name while the player is idle.
+        let bestTitle = PlaybackItem.isGeneric(title, service: service) ? (existing?.title ?? title) : title
+        let item = PlaybackItem(service: service, url: url, title: bestTitle, artwork: state.artwork ?? existing?.artwork,
                                 position: state.position, duration: state.duration, updatedAt: Date(),
                                 completed: state.ended || state.position / state.duration >= 0.95)
         items.removeAll { $0.id == id }

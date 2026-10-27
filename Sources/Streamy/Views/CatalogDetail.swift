@@ -27,116 +27,248 @@ struct CatalogDetail: View {
     private var regionName: String { Locale.current.localizedString(forRegionCode: country) ?? country }
     private var following: Bool { catalog.followed.contains { $0.key == title.key } }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    header
-                    if metadataLoading { ProgressView("Loading details…").controlSize(.small) }
-                    if let metadataError {
-                        HStack {
-                            Text(metadataError).font(.callout).foregroundStyle(.secondary)
-                            Button("Retry Details") { Task { await loadMetadata() } }
-                        }
-                    }
-                    if let overview = (metadata?.overview?.isEmpty == false ? metadata?.overview : title.overview), !overview.isEmpty { synopsis(overview) }
-                    if let metadata { titleFacts(metadata) }
-                    whereToWatch
-                    if let metadata { credits(metadata) }
-                    if let savedMessage { Label(savedMessage, systemImage: "checkmark.circle").font(.callout).foregroundStyle(.secondary) }
-                    if let error = catalog.error { Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary) }
+    /// Enabled sources the catalog reports for this title, best access type first.
+    private var watchSources: [(service: StreamingService, label: String)] {
+        guard let availability else { return [] }
+        var seen = Set<StreamingService>()
+        var result: [(StreamingService, String)] = []
+        for (label, providers) in [("Subscription", availability.flatrate), ("Free", availability.free), ("With ads", availability.ads), ("Rent", availability.rent), ("Buy", availability.buy)] {
+            for provider in providers ?? [] {
+                if let service = store.services.first(where: { $0.matchesWatchProvider(provider.provider_name) }), seen.insert(service).inserted {
+                    result.append((service, label))
                 }
-                .padding(24)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Divider()
-            footer
         }
-        .frame(width: 720, height: 760)
+        return result
+    }
+
+    private func exactLink(for service: StreamingService) -> StreamingDestination? {
+        destinationResult?.options.first { store.source(for: $0) == service && $0.url != nil }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 26) {
+                header
+                if let metadataError {
+                    HStack {
+                        Label(metadataError, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
+                        Button("Try Again") { Task { await loadMetadata() } }
+                    }
+                }
+                if let overview = (metadata?.overview?.isEmpty == false ? metadata?.overview : title.overview), !overview.isEmpty { synopsis(overview) }
+                whereToWatch
+                if let metadata { credits(metadata) }
+                if let metadata { titleFacts(metadata) }
+                if let error = catalog.error { Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary) }
+            }
+            .padding(28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(alignment: .top) {
+            ContentArtwork(url: title.artwork, service: nil)
+                .frame(height: 300).frame(maxWidth: .infinity)
+                .blur(radius: 60).opacity(0.45)
+                .mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom))
+                .allowsHitTesting(false)
+        }
+        .overlay(alignment: .topTrailing) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark").font(.callout.weight(.bold)).foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28).background(.regularMaterial, in: Circle())
+            }
+            .buttonStyle(PressableButtonStyle())
+            .keyboardShortcut(.cancelAction)
+            .padding(14)
+            .help("Close").accessibilityLabel("Close")
+        }
+        .overlay(alignment: .bottom) {
+            if let savedMessage {
+                Label(savedMessage, systemImage: "checkmark.circle.fill")
+                    .font(.callout.weight(.medium))
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
+                    .padding(.bottom, 18)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .task(id: savedMessage) {
+                        try? await Task.sleep(for: .seconds(2.5))
+                        withAnimation { self.savedMessage = nil }
+                    }
+            }
+        }
+        .animation(.snappy, value: savedMessage)
+        .frame(width: 760, height: 780)
         .task(id: title.key) { await loadMetadata() }
         .task(id: "\(title.key):\(country):\(catalog.destinations.revision)") { await loadAvailability() }
         .sheet(isPresented: $showsGuide) { if let link = availability?.link { CatalogWatchGuide(url: link, store: store, onOpen: { dismiss() }) } }
     }
 
+    private var factsLine: String {
+        var parts = [title.year, title.kindLabel].filter { !$0.isEmpty }
+        if let metadata {
+            if let minutes = metadata.runtime ?? metadata.episode_run_time?.first, minutes > 0 {
+                parts.append(minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m")
+            }
+            if let seasons = metadata.number_of_seasons { parts.append(seasons == 1 ? "1 season" : "\(seasons) seasons") }
+            if let rating = metadata.vote_average, (metadata.vote_count ?? 0) > 0 { parts.append(String(format: "★ %.1f", rating)) }
+        }
+        return parts.joined(separator: "  ·  ")
+    }
+
     private var header: some View {
-        HStack(alignment: .top, spacing: 20) {
+        HStack(alignment: .bottom, spacing: 24) {
             ContentArtwork(url: title.artwork, service: nil)
-                .frame(width: 128, height: 192)
-                .clipShape(.rect(cornerRadius: 9, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(.primary.opacity(0.06)) }
+                .frame(width: 160, height: 240)
+                .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.08)) }
+                .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
             VStack(alignment: .leading, spacing: 10) {
-                Text(title.displayTitle).font(.title.weight(.bold)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                Text([title.year, title.kindLabel].filter { !$0.isEmpty }.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
-                HStack(spacing: 10) {
-                    if availability?.link != nil {
-                        Button { showsGuide = true } label: { Label("Choose Provider", systemImage: "play.fill") }
-                            .buttonStyle(.borderedProminent).controlSize(.large)
-                    }
-                    if title.kind == "tv" {
-                        Button { catalog.toggleFollow(title) } label: {
-                            Label(following ? "Following" : "Follow Series", systemImage: following ? "checkmark" : "plus")
-                        }
-                        .controlSize(.large)
-                        .help(following ? "Stop following this series" : "Show upcoming episodes on Home")
-                    }
+                Text(title.displayTitle).font(.system(size: 30, weight: .bold)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Text(factsLine).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                if let genres = metadata?.genres, !genres.isEmpty {
+                    Text(genres.prefix(3).map(\.name).joined(separator: ", ")).font(.callout).foregroundStyle(.secondary)
                 }
-                .padding(.top, 4)
+                watchActions.padding(.top, 8)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, 30)
         }
     }
 
+    @ViewBuilder private var watchActions: some View {
+        let sources = watchSources
+        HStack(spacing: 10) {
+            if let first = sources.first {
+                watchButton(first.service, prominent: true)
+                if sources.count > 1 {
+                    Menu {
+                        ForEach(sources.dropFirst(), id: \.service) { entry in
+                            Button("\(exactLink(for: entry.service) == nil ? "Find on" : "Watch on") \(entry.service.displayName) · \(entry.label)") { watch(entry.service) }
+                        }
+                    } label: { Text("\(sources.count - 1) More") }
+                    .fixedSize().controlSize(.large)
+                    .help("Other services that carry this title")
+                }
+            } else if loading {
+                ProgressView().controlSize(.small)
+                Text("Checking where to watch…").font(.callout).foregroundStyle(.secondary)
+            } else {
+                Menu {
+                    ForEach(store.services) { service in Button(service.displayName) { store.searchTitle(title.displayTitle, in: service); dismiss() } }
+                } label: { Label("Search in a Source", systemImage: "magnifyingglass") }
+                .fixedSize().controlSize(.large)
+            }
+            if title.kind == "tv" {
+                Button { catalog.toggleFollow(title) } label: {
+                    Label(following ? "Following" : "Follow", systemImage: following ? "checkmark" : "plus")
+                }
+                .controlSize(.large)
+                .help(following ? "Stop following this series" : "Show upcoming episodes on Home")
+            }
+            watchlistMenu
+        }
+    }
+
+    private func watchButton(_ service: StreamingService, prominent: Bool) -> some View {
+        let exact = exactLink(for: service) != nil
+        return Button { watch(service) } label: {
+            HStack(spacing: 8) {
+                ServiceBadge(service: service, size: 18)
+                Text("\(exact ? "Watch on" : "Find on") \(service.displayName)").fontWeight(.semibold)
+            }
+            .padding(.horizontal, 4)
+        }
+        .buttonStyle(.borderedProminent).controlSize(.large)
+        .help(exact ? "Opens this title in \(service.displayName)" : "Opens \(service.displayName) and searches for this title")
+    }
+
+    private func watch(_ service: StreamingService) {
+        if let option = exactLink(for: service) { store.openDestination(option) }
+        else { store.searchTitle(title.displayTitle, in: service) }
+        dismiss()
+    }
+
+    private var watchlistMenu: some View {
+        let saved = favorites.items.contains { $0.title == title.displayTitle }
+        return Menu {
+            ForEach(watchSources, id: \.service) { entry in
+                Button(entry.service.displayName) { save(in: entry.service) }
+            }
+            if !watchSources.isEmpty { Divider() }
+            Menu("Other Source") {
+                ForEach(store.services) { service in Button(service.displayName) { save(in: service) } }
+            }
+        } label: { Image(systemName: saved ? "bookmark.fill" : "bookmark") }
+        .menuIndicator(.hidden).fixedSize().controlSize(.large)
+        .help(saved ? "In your watchlist" : "Save to Watchlist")
+        .accessibilityLabel("Save to Watchlist")
+    }
+
+    private func save(in service: StreamingService) {
+        let url = exactLink(for: service)?.url ?? service.searchURL(for: title.displayTitle)
+        savedMessage = favorites.add(title: title.displayTitle, service: service, url: url, artwork: title.artwork)
+            ? "Saved to Watchlist" : "Already in your Watchlist"
+    }
+
     private func synopsis(_ overview: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(overview).font(.body).lineSpacing(2).lineLimit(expandedSynopsis ? nil : 4).textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 8) {
+            if let tagline = metadata?.tagline, !tagline.isEmpty { Text(tagline).font(.headline).italic().foregroundStyle(.secondary) }
+            Text(overview).font(.body).lineSpacing(3).lineLimit(expandedSynopsis ? nil : 4).textSelection(.enabled)
             if overview.count > 280 {
-                Button(expandedSynopsis ? "Show Less" : "Show More") { expandedSynopsis.toggle() }
-                    .buttonStyle(.borderless).font(.callout)
+                Button(expandedSynopsis ? "Show Less" : "Show More") { withAnimation(.snappy) { expandedSynopsis.toggle() } }
+                    .buttonStyle(.borderless).font(.callout.weight(.medium))
             }
         }
     }
 
     private func titleFacts(_ details: CatalogMetadata) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let tagline = details.tagline, !tagline.isEmpty { Text(tagline).italic().foregroundStyle(.secondary) }
-            if let genres = details.genres, !genres.isEmpty { Text(genres.map(\.name).joined(separator: " · ")).font(.callout.weight(.medium)) }
-            if let minutes = details.runtime ?? details.episode_run_time?.first, minutes > 0 {
-                LabeledContent(title.kind == "tv" ? "Episode runtime" : "Runtime", value: "\(minutes) min")
-            }
-            if let seasons = details.number_of_seasons {
-                LabeledContent("Series", value: "\(seasons) seasons · \(details.number_of_episodes ?? 0) episodes")
-            }
-            if let rating = details.vote_average, (details.vote_count ?? 0) > 0 {
-                LabeledContent("Audience rating", value: String(format: "%.1f / 10 · %d votes", rating, details.vote_count ?? 0))
-            }
-            if let status = details.status { LabeledContent("Status", value: status) }
-            if let creators = details.created_by, !creators.isEmpty { LabeledContent("Created by", value: creators.map(\.name).joined(separator: ", ")) }
-            let directors = details.crew.filter { $0.job == "Director" }.map(\.name)
-            if !directors.isEmpty { LabeledContent("Directed by", value: directors.joined(separator: ", ")) }
-            if let languages = details.spoken_languages, !languages.isEmpty { LabeledContent("Languages", value: languages.map(\.name).joined(separator: ", ")) }
-            if let countries = details.production_countries, !countries.isEmpty { LabeledContent("Production countries", value: countries.map(\.name).joined(separator: ", ")) }
-            if let companies = details.production_companies, !companies.isEmpty { LabeledContent("Production", value: companies.map(\.name).joined(separator: ", ")) }
+        let directors = details.crew.filter { $0.job == "Director" }.map(\.name)
+        var rows: [(String, String)] = []
+        func add(_ label: String, _ values: [String]?) {
+            if let values, !values.isEmpty { rows.append((label, values.joined(separator: ", "))) }
         }
-        .font(.callout).textSelection(.enabled)
+        add("Created by", details.created_by?.map(\.name))
+        add("Directed by", directors)
+        if let seasons = details.number_of_seasons { rows.append(("Series", "\(seasons) seasons · \(details.number_of_episodes ?? 0) episodes")) }
+        if let rating = details.vote_average, let votes = details.vote_count, votes > 0 {
+            rows.append(("Audience rating", String(format: "%.1f / 10 from %d votes", rating, votes)))
+        }
+        if let status = details.status { rows.append(("Status", status)) }
+        add("Languages", details.spoken_languages?.map(\.name))
+        add("Countries", details.production_countries?.map(\.name))
+        add("Production", details.production_companies?.map(\.name))
+        return VStack(alignment: .leading, spacing: 12) {
+            SectionHeader("Details")
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 18, verticalSpacing: 8) {
+                ForEach(rows, id: \.0) { label, value in
+                    GridRow {
+                        Text(label).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+                        Text(value)
+                    }
+                }
+            }
+            .font(.callout).textSelection(.enabled)
+        }
     }
 
     private func credits(_ details: CatalogMetadata) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            SectionHeader("Cast", detail: "\(details.cast.count)")
+            SectionHeader("Cast")
             if details.cast.isEmpty { Text("No cast is listed for this title.").font(.callout).foregroundStyle(.secondary) }
             else {
-                Shelf {
+                Shelf(spacing: 14) {
                     ForEach(Array(details.cast.enumerated()), id: \.offset) { _, person in
                         VStack(alignment: .leading, spacing: 5) {
-                            AsyncImage(url: person.artwork) { image in image.resizable().scaledToFill() } placeholder: {
+                            CachedImage(url: person.artwork) {
                                 Rectangle().fill(.quaternary).overlay { Image(systemName: "person.fill").font(.largeTitle).foregroundStyle(.secondary) }
                             }
-                            .frame(width: 112, height: 168).clipped().clipShape(.rect(cornerRadius: 8))
+                            .frame(width: 104, height: 140).clipped().clipShape(.rect(cornerRadius: 10, style: .continuous))
                             .accessibilityHidden(true)
                             Text(person.name).font(.callout.weight(.medium)).lineLimit(2)
-                            Text(person.description).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                            Text(person.description).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                         }
-                        .frame(width: 112, alignment: .topLeading)
+                        .frame(width: 104, alignment: .topLeading)
                         .help([person.name, person.description].filter { !$0.isEmpty }.joined(separator: " · "))
                         .accessibilityElement(children: .combine)
                     }
@@ -163,70 +295,45 @@ struct CatalogDetail: View {
             SectionHeader(title: "Where to Watch", detail: regionName) {
                 if loading || linksLoading { ProgressView().controlSize(.small) }
             }
-            HStack {
-                Button(destinationResult == nil ? "Check Streaming Links" : "Refresh Streaming Links") {
-                    Task { await checkStreamingLinks(refresh: destinationResult != nil) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(linksLoading || !catalog.destinations.configured)
-                if !catalog.destinations.configured { SettingsLink { Text("Add Key…") } }
-            }
-            Text("Checks Movie of the Night only when you click. A new check uses up to 1 API request; saved links can be viewed without a request.")
-                .font(.caption).foregroundStyle(.secondary)
-            if let linksError { Label(linksError, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary) }
-            if let result = destinationResult {
+            if let result = destinationResult, !result.options.isEmpty {
                 VStack(spacing: 6) { ForEach(result.options) { option in destinationRow(option) } }
-                if result.options.isEmpty { Text("No links are saved for \(regionName).").font(.callout).foregroundStyle(.secondary) }
                 Text(result.stale ? "Saved links · may be out of date" : "Links checked \(result.fetchedAt.formatted(.relative(presentation: .named)))")
-                    .font(.caption).foregroundStyle(.secondary)
-                if let note = result.note { Text(note).font(.caption).foregroundStyle(.secondary) }
+                    .font(.subheadline).foregroundStyle(.secondary)
+                if let note = result.note { Text(note).font(.subheadline).foregroundStyle(.secondary) }
             } else if let availability {
-                VStack(spacing: 6) {
+                let rows = VStack(spacing: 6) {
                     providerRows("Subscription", availability.flatrate)
                     providerRows("Free", availability.free)
                     providerRows("With ads", availability.ads)
                     providerRows("Rent", availability.rent)
                     providerRows("Buy", availability.buy)
                 }
-                Text("Reported providers from the catalog. Find opens a source search; check streaming links for exact destinations.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if [availability.flatrate, availability.free, availability.ads, availability.rent, availability.buy].allSatisfy({ $0?.isEmpty ?? true }) {
+                    Text("No streaming services are listed for \(regionName).").font(.callout).foregroundStyle(.secondary)
+                } else { rows }
             }
             if let error {
                 HStack {
                     Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
-                    Button("Retry Providers") { Task { await loadAvailability() } }
+                    Button("Try Again") { Task { await loadAvailability() } }
                 }
             }
-        }
-    }
-
-    private var footer: some View {
-        HStack(spacing: 10) {
-            Menu("Find in Source") {
-                ForEach(store.services) { service in Button(service.displayName) { store.searchTitle(title.displayTitle, in: service); dismiss() } }
+            if let linksError { Label(linksError, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary) }
+            HStack(spacing: 16) {
+                if availability?.link != nil {
+                    Button("All Providers…") { showsGuide = true }
+                        .help("Browse every provider's page for this title")
+                }
+                if catalog.destinations.configured {
+                    Button(destinationResult == nil ? "Find Exact Links" : "Refresh Links") {
+                        Task { await checkStreamingLinks(refresh: destinationResult != nil) }
+                    }
+                    .disabled(linksLoading)
+                    .help("Looks up direct links to this title (uses one request to the links service)")
+                }
             }
-            .fixedSize()
-            Menu {
-                ForEach(destinationResult?.options ?? []) { option in
-                    if let source = store.source(for: option), let url = option.url {
-                        Button("\(option.service.name) · \(option.description)") {
-                            savedMessage = favorites.add(title: title.displayTitle, service: source, url: url, artwork: title.artwork) ? "Saved the exact provider link." : "Already in your watchlist."
-                        }
-                    }
-                }
-                Menu("Save a Source Search") {
-                    ForEach(store.services) { service in
-                        Button(service.displayName) {
-                            savedMessage = favorites.add(title: title.displayTitle, service: service, url: service.searchURL(for: title.displayTitle), artwork: title.artwork) ? "Saved a search in \(service.displayName)." : "Already in your watchlist."
-                        }
-                    }
-                }
-            } label: { Label("Save to Watchlist", systemImage: "bookmark") }
-                .fixedSize()
-            Spacer()
-            Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            .buttonStyle(.link).font(.callout.weight(.medium))
         }
-        .padding(.horizontal, 20).padding(.vertical, 14)
     }
 
     @ViewBuilder private func providerRows(_ label: String, _ providers: [CatalogProvider]?) -> some View {
@@ -237,12 +344,12 @@ struct CatalogDetail: View {
                         ServiceBadge(service: service, size: 30)
                         providerText(provider.provider_name, label)
                         Spacer()
-                        Button("Find") { store.searchTitle(title.displayTitle, in: service); dismiss() }.help("Search for this title in \(service.displayName)")
+                        Button("Open") { store.searchTitle(title.displayTitle, in: service); dismiss() }.help("Opens \(service.displayName) and searches for this title")
                     } else {
                         Image(systemName: "play.tv").frame(width: 30).foregroundStyle(.secondary)
                         providerText(provider.provider_name, label)
                         Spacer()
-                        if availability?.link != nil { Button("Provider Links") { showsGuide = true } }
+                        if availability?.link != nil { Button("View") { showsGuide = true } }
                     }
                 }
                 .padding(10)
@@ -254,7 +361,7 @@ struct CatalogDetail: View {
     private func providerText(_ name: String, _ label: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(name).font(.callout.weight(.semibold))
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.subheadline).foregroundStyle(.secondary)
         }
     }
 

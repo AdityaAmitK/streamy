@@ -58,7 +58,7 @@ struct WatchlistView: View {
                 }
             }
         }
-        .padding(.horizontal, Layout.pageInset).padding(.top, 22).padding(.bottom, 14)
+        .padding(.horizontal, Layout.pageInset).padding(.top, Layout.pageTop).padding(.bottom, 14)
     }
 
     private var searchField: some View {

@@ -4,6 +4,8 @@ struct LibraryHome: View {
     let store: WebViewStore
     let favorites: FavoritesStore
     let catalog: CatalogStore
+    /// Hidden when the docked sidebar already lists every source.
+    var showsSourceShortcuts = true
     @AppStorage("serviceOrder") private var serviceOrder = ""
     @AppStorage("visibleServices") private var visible = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
     @AppStorage("catalogCountry") private var country = "IN"
@@ -15,6 +17,10 @@ struct LibraryHome: View {
         StreamingService.ordered(serviceOrder).filter { store.services.contains($0) && visible.split(separator: ",").contains(Substring($0.rawValue)) }
     }
     private var continuing: [PlaybackItem] { store.history.continuing }
+    /// Prefer a recent title the banner can show well: real artwork and a specific name.
+    private var featured: PlaybackItem? {
+        continuing.prefix(4).first { $0.artwork != nil && !$0.hasGenericTitle } ?? continuing.first
+    }
     private var upNext: [FavoriteItem] { favorites.items.filter { !$0.isWatched }.prefix(12).map { $0 } }
     private var filterService: StreamingService? { services.first { $0.rawValue == discoveryFilter } }
     private var discoveryTask: String {
@@ -25,8 +31,8 @@ struct LibraryHome: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                 header
-                if let item = continuing.first { ResumeFeature(item: item, store: store) }
-                sources
+                if let featured { ResumeFeature(item: featured, store: store) }
+                if showsSourceShortcuts { sources }
                 if continuing.count > 1 { alsoWatching }
                 if !upNext.isEmpty { watchlist }
                 if catalog.configured { discovery }
@@ -38,7 +44,7 @@ struct LibraryHome: View {
                 }
             }
             .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
-            .padding(.horizontal, Layout.pageInset).padding(.top, 22).padding(.bottom, 36)
+            .padding(.horizontal, Layout.pageInset).padding(.top, Layout.pageTop).padding(.bottom, 36)
             .frame(maxWidth: .infinity)
         }
         .background(.windowBackground)
@@ -56,11 +62,13 @@ struct LibraryHome: View {
                     Image(systemName: "magnifyingglass")
                     Text("Films, series, and your library")
                     Spacer(minLength: 24)
-                    Text("⌘K").font(.caption.monospaced()).foregroundStyle(.tertiary)
+                    Text("⌘K").font(.callout.monospaced()).foregroundStyle(.secondary)
                 }
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 10).frame(width: 300, height: 30)
-                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, 12).frame(width: 320, height: 34)
+                .background(.quaternary.opacity(0.5), in: Capsule())
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.06)))
+                .hoverHighlight()
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -72,7 +80,7 @@ struct LibraryHome: View {
         Shelf(spacing: 8) {
             ForEach(services) { service in
                 Button { store.select(service) } label: { SourceChip(service: service) }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableButtonStyle(scale: 0.96))
                     .help("Open \(service.displayName)")
             }
             Button { store.showsSources = true } label: {
@@ -85,14 +93,14 @@ struct LibraryHome: View {
 
     private var alsoWatching: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader("Also Watching")
+            SectionHeader("Also in Progress")
             Shelf {
-                ForEach(continuing.dropFirst().prefix(10)) { item in
+                ForEach(continuing.filter { $0.id != featured?.id }.prefix(10)) { item in
                     Button { store.resume(item) } label: {
-                        WideCard(title: item.displayTitle, subtitle: "\(item.service.displayName) · \(item.remainingMinutes)",
+                        WideCard(title: item.displayTitle, subtitle: [item.displaySubtitle ?? item.service.displayName, item.remainingMinutes].joined(separator: " · "),
                                  artwork: item.artwork, service: item.service, progress: item.progress)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableButtonStyle(scale: 0.97))
                     .contextMenu { Button("Remove from Continue Watching", role: .destructive) { store.history.remove(item) } }
                 }
             }
@@ -111,7 +119,7 @@ struct LibraryHome: View {
                         WideCard(title: item.title, subtitle: item.service.displayName, artwork: item.artwork ?? entry?.artwork,
                                  service: item.service, progress: entry.flatMap { $0.completed ? nil : $0.progress })
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableButtonStyle(scale: 0.97))
                     .contextMenu {
                         Button("Mark as Watched", systemImage: "checkmark.circle") { favorites.setWatched(true, id: item.id) }
                         Divider()
@@ -131,17 +139,20 @@ struct LibraryHome: View {
                 if catalog.discoveryLoading { ProgressView().controlSize(.small).accessibilityLabel("Loading") }
                 HeaderAction(title: "Search") { store.showSearch() }
             }
-            CatalogLanguageFilter(selection: $languageSelection)
-            if let scope, scope.matched.count > 1 {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 6) {
-                        FilterChip(title: "All", selected: scope.filter == nil) { discoveryFilter = "" }
-                        ForEach(scope.matched) { service in
-                            FilterChip(title: service.displayName, service: service, selected: scope.filter == service) { discoveryFilter = service.rawValue }
+            HStack(spacing: 12) {
+                if let scope, scope.matched.count > 1 {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 6) {
+                            FilterChip(title: "All", selected: scope.filter == nil) { discoveryFilter = "" }
+                            ForEach(scope.matched) { service in
+                                FilterChip(title: service.displayName, service: service, selected: scope.filter == service) { discoveryFilter = service.rawValue }
+                            }
                         }
                     }
+                    .scrollIndicators(.never)
                 }
-                .scrollIndicators(.never)
+                Spacer(minLength: 0)
+                CatalogLanguageFilter(selection: $languageSelection)
             }
             if !hasResults, let error = catalog.discoveryError {
                 HStack(spacing: 10) {
@@ -194,10 +205,10 @@ struct LibraryHome: View {
     @ViewBuilder private func posterShelf(_ title: String, _ titles: [CatalogTitle], showsKind: Bool = false) -> some View {
         if !titles.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                 Shelf {
                     ForEach(titles, id: \.key) { title in
-                        Button { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: showsKind) }.buttonStyle(.plain)
+                        Button { selectedTitle = title } label: { CatalogPoster(title: title, showsKind: showsKind) }.buttonStyle(PressableButtonStyle(scale: 0.97))
                     }
                 }
             }
@@ -261,82 +272,119 @@ struct LibraryHome: View {
     }
 }
 
-/// The most recent unfinished title. Compact enough that Home content stays above the fold.
+/// The most recent unfinished title as a cinematic banner. Clicking anywhere resumes it.
 private struct ResumeFeature: View {
     let item: PlaybackItem
     let store: WebViewStore
-    @State private var wide = true
-    var body: some View {
-        Group {
-            if wide {
-                HStack(alignment: .center, spacing: 22) {
-                    artwork.frame(width: 360, height: 202).clipShape(.rect(cornerRadius: 9, style: .continuous))
-                    information.frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 14) {
-                    artwork.aspectRatio(16 / 9, contentMode: .fit).frame(maxWidth: .infinity)
-                        .clipShape(.rect(cornerRadius: 9, style: .continuous))
-                    information
-                }
-            }
-        }
-        .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.06)) }
-        .onGeometryChange(for: Bool.self) { $0.size.width >= 640 } action: { wide = $0 }
+    @State private var hovering = false
+
+    private var detail: String {
+        [item.displaySubtitle, item.service.displayName, item.remainingMinutes].compactMap { $0 }.joined(separator: " · ")
     }
 
-    private var artwork: some View {
-        Button { store.resume(item) } label: {
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
             ContentArtwork(url: item.artwork, service: item.service)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipShape(.rect(cornerRadius: 9, style: .continuous))
-                .overlay {
-                    Image(systemName: "play.fill").font(.title2).foregroundStyle(.white)
-                        .frame(width: 52, height: 52).background(.black.opacity(0.45), in: Circle())
+                .scaleEffect(hovering ? 1.02 : 1)
+            LinearGradient(stops: [.init(color: .black.opacity(0.88), location: 0), .init(color: .black.opacity(0.55), location: 0.45), .init(color: .clear, location: 1)],
+                           startPoint: .leading, endPoint: .trailing)
+            LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .top, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("CONTINUE WATCHING").font(.caption.weight(.bold)).tracking(1.2).foregroundStyle(.white.opacity(0.75))
+                Text(item.displayTitle).font(.system(size: 30, weight: .bold)).foregroundStyle(.white)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 7) {
+                    ServiceBadge(service: item.service, size: 18)
+                    Text(detail).font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
                 }
-                .contentShape(Rectangle())
-                .hoverHighlight()
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Resume \(item.displayTitle)")
-    }
-
-    private var information: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Continue Watching").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                Spacer()
-                Menu {
-                    Button("Remove from Continue Watching", role: .destructive) { store.history.remove(item) }
-                } label: { Image(systemName: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                ProgressLine(value: item.progress, track: .white.opacity(0.25)).frame(maxWidth: 320)
+                HStack(spacing: 10) {
+                    Button { store.resume(item) } label: {
+                        Label("Resume", systemImage: "play.fill").font(.body.weight(.semibold))
+                            .padding(.horizontal, 18).padding(.vertical, 8)
+                            .foregroundStyle(.black)
+                            .background(.white, in: Capsule())
+                    }
+                    .buttonStyle(PressableButtonStyle(scale: 0.96))
+                    .keyboardShortcut(.defaultAction)
+                    Menu {
+                        Button("Remove from Continue Watching", systemImage: "xmark", role: .destructive) { store.history.remove(item) }
+                    } label: {
+                        Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(.white)
+                            .frame(width: 34, height: 34).background(.white.opacity(0.18), in: Circle())
+                    }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                     .accessibilityLabel("Title options")
-            }
-            Text(item.displayTitle).font(.title2.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 6) {
-                ServiceBadge(service: item.service, size: 16)
-                Text("\(item.service.displayName) · \(item.remainingMinutes)").font(.callout).foregroundStyle(.secondary)
-            }
-            ProgressLine(value: item.progress).frame(maxWidth: 320)
-            Button { store.resume(item) } label: { Label("Resume", systemImage: "play.fill").padding(.horizontal, 6) }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                }
                 .padding(.top, 4)
+            }
+            .padding(28)
+            .frame(maxWidth: 560, alignment: .leading)
         }
+        .frame(height: 280)
+        .clipShape(.rect(cornerRadius: 16, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.08)) }
+        .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
+        .contentShape(.rect(cornerRadius: 16))
+        .onTapGesture { store.resume(item) }
+        .onHover { value in withAnimation(.easeOut(duration: 0.25)) { hovering = value } }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Continue watching \(item.displayTitle)")
     }
 }
 
 extension PlaybackItem {
-    var displayTitle: String {
+    /// The show or film name, without provider boilerplate. Falls back to the page address when the
+    /// provider only exposed a generic site title.
+    var displayTitle: String { parsedTitle.title }
+    /// Episode or chapter detail when the provider exposes one ("The Nexus Event", "Episode 771").
+    var displaySubtitle: String? { parsedTitle.detail }
+    var remainingMinutes: String {
+        let minutes = max(1, Int(ceil((duration - position) / 60)))
+        return minutes >= 60 ? "\(minutes / 60) hr \(minutes % 60) min left" : "\(minutes) min left"
+    }
+
+    var hasGenericTitle: Bool { Self.isGeneric(title, service: service) }
+
+    static func isGeneric(_ title: String, service: StreamingService) -> Bool {
+        let value = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let name = service.displayName.lowercased()
+        return value.isEmpty || value == name || value.hasPrefix("\(name) - watch") || value.hasPrefix("\(name) | watch")
+            || value.contains("watch tv shows, movies") || value == "home - \(name)" || value == "\(name) - home"
+    }
+
+    private var parsedTitle: (title: String, detail: String?) {
+        if hasGenericTitle { return titleFromAddress ?? ("Something on \(service.displayName)", nil) }
         var value = title
         if value.lowercased().hasPrefix("watch ") { value = String(value.dropFirst(6)) }
         for suffix in [" on \(service.displayName)", " - \(service.displayName)", " | \(service.displayName)"] {
             if value.range(of: suffix, options: [.caseInsensitive, .anchored, .backwards]) != nil { value = String(value.dropLast(suffix.count)) }
         }
-        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+        // "… Episode no. 771 TV Series Online - SonyLIV" → "…" + "Episode 771"
+        for marker in [" TV Series Online", " Online on ", " Full Episode Online", " Online"] {
+            if let range = value.range(of: marker, options: .caseInsensitive) { value = String(value[..<range.lowerBound]) }
+        }
+        value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = value.range(of: #"\s+Episode(\s+no\.?)?\s+(\d+)$"#, options: [.regularExpression, .caseInsensitive]) {
+            let number = value[range].split(separator: " ").last.map(String.init) ?? ""
+            return (String(value[..<range.lowerBound]), "Episode \(number)")
+        }
+        if let range = value.range(of: " · ") {
+            return (String(value[..<range.lowerBound]), String(value[range.upperBound...]))
+        }
+        return (value, nil)
     }
-    var remainingMinutes: String { "\(max(1, Int(ceil((duration - position) / 60)))) min left" }
+
+    /// Hotstar-style paths: /in/shows/loki/123/the-nexus-event/456/watch → "Loki", "The Nexus Event".
+    private var titleFromAddress: (title: String, detail: String?)? {
+        let parts = url.pathComponents.filter { $0 != "/" && !$0.allSatisfy(\.isNumber) && $0.count > 2 }
+        guard let kind = parts.firstIndex(where: { ["shows", "movies", "tv", "show", "movie", "sports"].contains($0) }) else { return nil }
+        let slugs = parts[(kind + 1)...].filter { !["watch", "episode", "season"].contains($0) }
+        guard let first = slugs.first else { return nil }
+        func words(_ slug: String) -> String { slug.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ") }
+        return (words(first), slugs.dropFirst().first.map(words))
+    }
 }
 
 extension PlaybackHistory {

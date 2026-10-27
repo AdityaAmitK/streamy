@@ -80,6 +80,8 @@ struct ContentView: View {
     @AppStorage("visibleServices") private var visibleServices = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
     @State private var focusMode = false
     @State private var sidebarOpen = false
+    @AppStorage("sidebarPinned") private var sidebarPinned = true
+    @State private var windowWidth: CGFloat = 1280
     @AppStorage("automaticViewingMode") private var automaticViewing = true
     @State private var automaticModeDismissed = false
 
@@ -88,23 +90,39 @@ struct ContentView: View {
         return StreamingService.ordered(serviceOrder).filter { store.services.contains($0) && values.contains($0.rawValue) }
     }
 
+    /// The sidebar docks beside content on wide windows, except while watching.
+    private var canPinSidebar: Bool { windowWidth >= 760 && !isViewing && !store.miniPlayer }
+    private var showsPinnedSidebar: Bool { sidebarPinned && canPinSidebar }
+
     var body: some View {
-        HSplitView {
-            detail.frame(minWidth: 320)
-            if let service = store.companionService, !store.companionDetached {
-                WatchalongPane(controller: store.controller(for: service), onClose: { store.endWatchalong() }) {
-                    WatchalongMenu(store: store)
+        HStack(spacing: 0) {
+            if showsPinnedSidebar {
+                sidebar
+                    .safeAreaPadding(.top, 30)
+                    .frame(width: 228)
+                    .background(.thinMaterial)
+                    .transition(.move(edge: .leading))
+                Divider()
+            }
+            HSplitView {
+                detail.frame(minWidth: 320)
+                if let service = store.companionService, !store.companionDetached {
+                    WatchalongPane(controller: store.controller(for: service), onClose: { store.endWatchalong() }) {
+                        WatchalongMenu(store: store)
+                    }
+                    .frame(minWidth: 320, idealWidth: 440)
                 }
-                .frame(minWidth: 320, idealWidth: 440)
             }
         }
+        .animation(.snappy(duration: 0.22), value: showsPinnedSidebar)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
         .frame(minWidth: store.companionService != nil && !store.companionDetached ? 680 : 320)
         .overlay(alignment: .leading) {
             if sidebarOpen {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
                         HStack { Spacer(); Button { sidebarOpen = false } label: { Image(systemName: "xmark").frame(width: 24, height: 24) }.buttonStyle(.plain).help("Close navigation").accessibilityLabel("Close navigation") }.padding(.horizontal, 16).frame(height: 44)
-                        sidebar
+                        sidebar.padding(.top, 8)
                     }
                     .frame(width: 240).frame(maxHeight: .infinity)
                     .background(.regularMaterial)
@@ -116,14 +134,17 @@ struct ContentView: View {
                 }
             }
         }
-        .overlay(alignment: .leading) {
-            if !sidebarOpen {
-                Button { sidebarOpen = true } label: {
-                    Image(systemName: "sidebar.left")
-                        .frame(width: 26, height: 64)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(alignment: .topLeading) {
+            if !sidebarOpen && !showsPinnedSidebar && !store.miniPlayer {
+                Button(action: toggleSidebar) {
+                    Image(systemName: "sidebar.left").font(.body.weight(.medium))
+                        .frame(width: 32, height: 26)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(.primary.opacity(0.08)))
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableButtonStyle())
+                .padding(.leading, 78).padding(.top, 7)
                 .help("Show navigation (⌘S)")
                 .accessibilityLabel("Show navigation")
             }
@@ -159,24 +180,24 @@ struct ContentView: View {
     private var sidebar: some View {
         List(selection: sidebarSelection) {
             Section("Library") {
+                Label("Home", systemImage: "house.fill").tag(AppSection.home)
                 Label("Search", systemImage: "magnifyingglass").tag(AppSection.search)
-                Label("Home", systemImage: "rectangle.grid.2x2.fill").tag(AppSection.home)
                 Label("Watchlist", systemImage: "bookmark.fill")
                     .badge(favorites.unwatchedCount)
                     .tag(AppSection.watchlist)
             }
             Section("Sources") {
                 ForEach(servicesInSidebar) { service in
-                    let controller = store.controller(for: service)
+                    let controller = store.existingController(for: service)
                     HStack(spacing: 9) {
                         ServiceBadge(service: service, size: 25)
                         Text(service.displayName)
                         Spacer(minLength: 2)
-                        if controller.isLoading {
+                        if controller?.isLoading == true {
                             ProgressView().controlSize(.small).scaleEffect(0.7).accessibilityLabel("Loading \(service.displayName)")
                         }
                         if let index = StreamingService.ordered(serviceOrder).firstIndex(of: service), index < 9 {
-                            Text("⌘\(index + 1)").font(.caption2.monospaced()).foregroundStyle(.tertiary)
+                            Text("⌘\(index + 1)").font(.caption.monospaced()).foregroundStyle(.secondary)
                                 .accessibilityHidden(true)
                         }
                     }
@@ -197,7 +218,7 @@ struct ContentView: View {
 
         }
         .listStyle(.sidebar)
-        .padding(.top, 18)
+        .scrollContentBackground(.hidden)
     }
 
     @ViewBuilder private var detail: some View {
@@ -206,7 +227,7 @@ struct ContentView: View {
         } else if store.showsWatchlist {
             WatchlistView(favorites: favorites, history: store.history) { item in store.open(item.url, in: item.service) }
         } else if store.showsHome {
-            LibraryHome(store: store, favorites: favorites, catalog: catalog)
+            LibraryHome(store: store, favorites: favorites, catalog: catalog, showsSourceShortcuts: !showsPinnedSidebar)
         } else {
             let controller = store.selectedController
             WebViewContainer(webView: store.webView(for: store.selectedService), contextMenu: playbackMenu)
@@ -300,7 +321,9 @@ struct ContentView: View {
         return menu
     }
 
-    private func toggleSidebar() { sidebarOpen.toggle() }
+    private func toggleSidebar() {
+        if canPinSidebar { sidebarOpen = false; sidebarPinned.toggle() } else { sidebarOpen.toggle() }
+    }
 
     private var isViewing: Bool {
         guard !store.showsHome && !store.showsWatchlist && !store.showsSearch else { return false }
