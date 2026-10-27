@@ -171,7 +171,7 @@ struct PlaybackDiagnostics: View {
                 Label("The player is currently reporting a frame smaller than 720p. Check the service’s quality settings or compare in Safari.", systemImage: "info.circle").font(.callout)
             }
             QualitySettings(service: controller.service)
-            Text(controller.service.compatibilityGuidance).font(.callout)
+            Text(controller.service.compatibilityGuidance).font(.callout).fixedSize(horizontal: false, vertical: true)
             Text("Resolution is the video’s intrinsic frame size, not a measure of bitrate or visual sharpness. Ads and previews can also report video data. Embedded or protected players may expose no data.")
                 .font(.subheadline).foregroundStyle(.secondary)
             HStack {
@@ -196,8 +196,10 @@ struct QualitySettings: View {
                 ForEach(QualityPreference.allCases) { Text($0.title).tag($0) }
             }
             Text(preference.guidance).font(.callout).foregroundStyle(.secondary)
-            Text("Saved as your target. Streamy cannot change this player’s quality automatically.").font(.caption).foregroundStyle(.secondary)
-            if let url = service.qualitySettingsURL { Button("Open playback settings") { ExternalLinks.openInSafari(url) } }
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Saved as your target. Streamy cannot change this player’s quality automatically.").font(.subheadline).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let url = service.qualitySettingsURL { Button("Open Playback Settings") { ExternalLinks.openInSafari(url) } }
         }
         .onAppear { preference = service.qualityPreference }
         .onChange(of: preference) { _, value in UserDefaults.standard.set(value.rawValue, forKey: service.qualityKey) }
