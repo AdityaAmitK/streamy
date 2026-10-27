@@ -188,7 +188,7 @@ struct LibrarySearch: View {
                     Button(catalog.isLoading ? "Loading…" : "Load More Results") { Task { await catalog.search(term, more: true) } }
                         .disabled(catalog.isLoading)
                     Text("Results are filtered by original language. Load more to find additional matches.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
         }
@@ -222,7 +222,7 @@ struct LibrarySearch: View {
                     Text(match.title).font(.callout.weight(.medium)).lineLimit(1)
                     HStack(spacing: 5) {
                         ServiceBadge(service: match.service, size: 13)
-                        Text(match.status).font(.caption).foregroundStyle(.secondary)
+                        Text(match.status).font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
                 Spacer(minLength: 8)

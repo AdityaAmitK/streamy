@@ -59,6 +59,7 @@ struct CachedImage<Placeholder: View>: View {
     let url: URL?
     @ViewBuilder var placeholder: Placeholder
     @State private var loaded: (url: URL, image: NSImage)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var image: NSImage? {
         guard let url else { return nil }
@@ -77,7 +78,7 @@ struct CachedImage<Placeholder: View>: View {
         .task(id: url) {
             guard let url, ArtworkCache.shared.cached(url) == nil else { return }
             if let image = await ArtworkCache.shared.image(for: url), !Task.isCancelled {
-                withAnimation(.easeOut(duration: 0.18)) { loaded = (url, image) }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { loaded = (url, image) }
             }
         }
     }
@@ -157,6 +158,7 @@ struct Shelf<Content: View>: View {
     @State private var position = ScrollPosition(x: 0)
     @State private var edges = Edges()
     @State private var hovering = false
+    @FocusState private var arrowFocus: CGFloat?
     /// Read only when paging, so scrolling does not re-render the shelf every frame.
     @State private var metrics = Metrics()
 
@@ -196,7 +198,8 @@ struct Shelf<Content: View>: View {
         }
         .buttonStyle(PressableButtonStyle())
         .padding(.horizontal, 6)
-        .opacity(hovering ? 1 : 0)
+        .opacity(hovering || arrowFocus != nil ? 1 : 0)
+        .focused($arrowFocus, equals: direction)
         .help(label)
         .accessibilityLabel(label)
     }

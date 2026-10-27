@@ -28,7 +28,7 @@ struct WatchlistView: View {
         .background(.windowBackground)
         .safeAreaInset(edge: .bottom) {
             if let error = favorites.lastError {
-                Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+                Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.secondary)
                     .padding(10).frame(maxWidth: .infinity).background(.bar)
             }
         }
