@@ -60,7 +60,7 @@ struct CatalogDetail: View {
                 whereToWatch
                 if let metadata { credits(metadata) }
                 if let metadata { titleFacts(metadata) }
-                if let error = catalog.error { Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary) }
+                if let error = catalog.error { Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.secondary) }
             }
             .padding(28)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -449,7 +449,7 @@ struct CatalogAttribution: View {
                 Link("TMDB", destination: URL(string: "https://www.themoviedb.org")!)
                 Link("Availability by JustWatch", destination: URL(string: "https://www.justwatch.com")!)
             }
-            Text("This product uses the TMDB API but is not endorsed or certified by TMDB.").font(.caption).foregroundStyle(.secondary)
+            Text("This product uses the TMDB API but is not endorsed or certified by TMDB.").font(.subheadline).foregroundStyle(.secondary)
         }
     }
 }

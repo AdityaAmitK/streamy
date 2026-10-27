@@ -145,7 +145,13 @@ private struct NowPlayingPanel: View {
 /// An indeterminate hairline shown while a source page loads.
 private struct LoadingBar: View {
     @State private var phase = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
+        if reduceMotion {
+            Rectangle().fill(Color.accentColor.opacity(0.6)).frame(height: 2).accessibilityLabel("Loading")
+        } else { sweep }
+    }
+    private var sweep: some View {
         GeometryReader { geometry in
             Capsule().fill(Color.accentColor)
                 .frame(width: geometry.size.width * 0.3, height: 2)

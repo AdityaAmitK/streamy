@@ -40,7 +40,7 @@ struct LibraryHome: View {
                 if !catalog.upcoming.isEmpty { upcoming }
                 if !catalog.followed.isEmpty { following }
                 if let error = store.history.error {
-                    Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+                    Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
@@ -183,16 +183,16 @@ struct LibraryHome: View {
                 retryNote("Couldn’t update: \(error)")
             } else if let note = discoveryNote(scope) {
                 if scope?.retryable == true { retryNote(note) }
-                else { Text(note).font(.caption).foregroundStyle(.secondary) }
+                else { Text(note).font(.subheadline).foregroundStyle(.secondary) }
             }
         }
     }
 
     private func retryNote(_ text: String) -> some View {
         HStack(spacing: 8) {
-            Text(text).font(.caption).foregroundStyle(.secondary)
+            Text(text).font(.subheadline).foregroundStyle(.secondary)
             Button("Try Again") { Task { await catalog.discover(country: country, sources: services, filter: filterService, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue), force: true) } }
-                .buttonStyle(.borderless).font(.caption)
+                .buttonStyle(.borderless).font(.subheadline)
                 .disabled(catalog.discoveryLoading)
         }
     }
@@ -244,7 +244,7 @@ struct LibraryHome: View {
                             ContentArtwork(url: episode.series.artwork, service: nil).frame(width: 36, height: 54).clipShape(.rect(cornerRadius: 4))
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(episode.series.displayTitle).font(.callout.weight(.semibold)).lineLimit(1)
-                                Text("S\(episode.season), E\(episode.episode) · \(episode.name)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Text("S\(episode.season), E\(episode.episode) · \(episode.name)").font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer(minLength: 8)
                             Text(episode.airDate.airDateLabel).font(.callout.weight(.medium)).monospacedDigit()
@@ -257,7 +257,7 @@ struct LibraryHome: View {
                     .accessibilityElement(children: .combine)
                 }
             }
-            Text("Regional streaming availability may differ from the air date.").font(.caption).foregroundStyle(.secondary)
+            Text("Regional streaming availability may differ from the air date.").font(.subheadline).foregroundStyle(.secondary)
         }
     }
 
@@ -270,7 +270,7 @@ struct LibraryHome: View {
                         .contextMenu { Button("Unfollow") { catalog.toggleFollow(title) } }
                 }
             }
-            if let error = catalog.upcomingError { Text(error).font(.caption).foregroundStyle(.secondary) }
+            if let error = catalog.upcomingError { Text(error).font(.subheadline).foregroundStyle(.secondary) }
         }
     }
 }
@@ -280,6 +280,7 @@ private struct ResumeFeature: View {
     let item: PlaybackItem
     let store: WebViewStore
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var detail: String {
         [item.displaySubtitle, item.service.displayName, item.remainingMinutes].compactMap { $0 }.joined(separator: " · ")
@@ -295,7 +296,7 @@ private struct ResumeFeature: View {
                 Spacer(minLength: 0)
                 Color.clear
                     .aspectRatio(16 / 9, contentMode: .fit)
-                    .overlay { ContentArtwork(url: item.artwork, service: item.service).scaleEffect(hovering ? 1.03 : 1) }
+                    .overlay { ContentArtwork(url: item.artwork, service: item.service).scaleEffect(hovering && !reduceMotion ? 1.03 : 1) }
                     .clipped()
                     .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.35)], startPoint: .leading, endPoint: .trailing))
             }
@@ -340,9 +341,10 @@ private struct ResumeFeature: View {
         .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
         .contentShape(.rect(cornerRadius: 16))
         .onTapGesture { store.resume(item) }
-        .onHover { value in withAnimation(.easeOut(duration: 0.25)) { hovering = value } }
+        .onHover { value in withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { hovering = value } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Continue watching \(item.displayTitle)")
+        .accessibilityHint("\(item.service.displayName), \(item.remainingMinutes). Press Return to resume.")
     }
 }
 
