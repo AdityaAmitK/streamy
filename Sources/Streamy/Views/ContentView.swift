@@ -99,57 +99,56 @@ private struct MusicModeView: View {
     }
 }
 
-/// Hover-revealed shortcuts to Streamy's viewing modes, so they are found where the video is.
-private struct PlaybackModesPill: View {
+/// A slim toolbar in the window's title-bar band above source pages: page navigation on the left and
+/// Streamy's viewing modes on the right, without covering any of the provider's page.
+private struct SourceToolbar: View {
     let store: WebViewStore
     let isViewing: Bool
+    let leadingInset: CGFloat
     let toggleViewing: () -> Void
-    @State private var visible = false
-    @State private var hideTask: Task<Void, Never>?
-    private var video: VideoState { store.selectedController.video }
+    private var controller: ServiceWebController { store.selectedController }
+    private var video: VideoState { controller.video }
 
     var body: some View {
-        Color.clear
-            .allowsHitTesting(false)
-            .overlay(alignment: .topTrailing) {
-                if visible {
-                    HStack(spacing: 2) {
-                        item("pip.enter", "Mini-player") { store.toggleMiniPlayer() }
-                        if video.canPictureInPicture { item("rectangle.on.rectangle", "Picture in Picture") { store.playbackCommand("pip") } }
-                        item("music.note", "Music Mode") { store.musicMode = true }
-                        item(isViewing ? "sidebar.left" : "rectangle.expand.vertical", isViewing ? "Show Navigation" : "Viewing Mode", action: toggleViewing)
-                        item("arrow.up.left.and.arrow.down.right", "Full Screen") { store.toggleFullScreen() }
-                    }
-                    .padding(4)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.1)))
-                    .environment(\.colorScheme, .dark)
-                    .shadow(color: .black.opacity(0.3), radius: 10, y: 3)
-                    .padding(.top, 12).padding(.trailing, 14)
-                    .transition(.opacity.combined(with: .offset(y: -6)))
-                    .onHover { inside in if inside { hideTask?.cancel() } else { scheduleHide() } }
-                }
+        HStack(spacing: 2) {
+            item("chevron.left", "Back") { store.goBack() }.disabled(!controller.canGoBack)
+            item("chevron.right", "Forward") { store.goForward() }.disabled(!controller.canGoForward)
+            item(controller.isLoading ? "xmark" : "arrow.clockwise", controller.isLoading ? "Stop" : "Reload") { store.reload() }
+            Spacer(minLength: 12)
+            if video.hasVideo {
+                item("pip.enter", "Mini-player") { store.toggleMiniPlayer() }
+                if video.canPictureInPicture { item("rectangle.on.rectangle", "Picture in Picture") { store.playbackCommand("pip") } }
+                item("music.note", "Music Mode") { store.musicMode = true }
+                item(isViewing ? "rectangle.compress.vertical" : "rectangle.expand.vertical", isViewing ? "Exit Viewing Mode (⇧⌘F)" : "Viewing Mode (⇧⌘F)", action: toggleViewing)
+                item("arrow.up.left.and.arrow.down.right", "Full Screen Video (⌥⌘F)") { store.toggleFullScreen() }
             }
-            .background { PointerTracker { reveal() } }
-            .animation(.easeOut(duration: 0.18), value: visible)
+        }
+        .padding(.leading, leadingInset).padding(.trailing, 10)
+        .frame(height: 28)
     }
 
     private func item(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        ToolbarIconButton(symbol: symbol, label: label, action: action)
+    }
+}
+
+private struct ToolbarIconButton: View {
+    let symbol: String
+    let label: String
+    let action: () -> Void
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
+    var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.callout.weight(.semibold)).foregroundStyle(.white)
-                .frame(width: 32, height: 28).contentShape(Rectangle())
+            Image(systemName: symbol).font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isEnabled ? (hovering ? .primary : .secondary) : .tertiary)
+                .frame(width: 30, height: 24)
+                .background(.primary.opacity(hovering && isEnabled ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressableButtonStyle())
+        .onHover { hovering = $0 }
         .help(label).accessibilityLabel(label)
-    }
-
-    private func reveal() { visible = true; scheduleHide() }
-    private func scheduleHide() {
-        hideTask?.cancel()
-        hideTask = Task {
-            try? await Task.sleep(for: .seconds(2.5))
-            if !Task.isCancelled { visible = false }
-        }
     }
 }
 
@@ -305,7 +304,7 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if !sidebarOpen && !showsPinnedSidebar && !store.miniPlayer {
+            if !sidebarOpen && !showsPinnedSidebar && !store.miniPlayer && !(store.musicMode && !store.showsHome && !store.showsSearch && !store.showsWatchlist) {
                 Button(action: toggleSidebar) {
                     Image(systemName: "sidebar.left").font(.body.weight(.medium))
                         .frame(width: 32, height: 26)
@@ -407,8 +406,14 @@ struct ContentView: View {
                 .overlay {
                     if store.musicMode { MusicModeView(store: store) }
                     else if store.miniPlayer { MiniPlayerControls(store: store) }
-                    else if controller.video.hasVideo && !controller.video.inFullscreen {
-                        PlaybackModesPill(store: store, isViewing: isViewing) { if isViewing { exitViewing() } else { focusMode = true } }
+
+                }
+                .overlay(alignment: .top) {
+                    if !store.musicMode && !store.miniPlayer && !controller.video.inFullscreen {
+                        SourceToolbar(store: store, isViewing: isViewing, leadingInset: showsPinnedSidebar ? 8 : 120) {
+                            if isViewing { exitViewing() } else { focusMode = true }
+                        }
+                        .alignmentGuide(.top) { $0[.bottom] }
                     }
                 }
                 .overlay(alignment: .top) {

@@ -336,7 +336,8 @@ private struct ResumeFeature: View {
             .padding(28)
             .frame(maxWidth: 520, alignment: .leading)
         }
-        .frame(height: 280)
+        // Shorter windows keep the discovery rows within reach.
+        .containerRelativeFrame(.vertical) { height, _ in min(280, max(190, height * 0.3)) }
         .clipShape(.rect(cornerRadius: 16, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.08)) }
         .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
