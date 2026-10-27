@@ -3,9 +3,12 @@ import SwiftUI
 struct SourcesView: View {
     let store: WebViewStore
     @AppStorage("visibleServices") private var visible = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
+    @AppStorage("serviceOrder") private var serviceOrder = ""
     @State private var editing: SourceDefinition?
     @State private var adding = false
     @Environment(\.dismiss) private var dismiss
+    /// Same order as the sidebar and ⌘-number shortcuts.
+    private var orderedServices: [StreamingService] { StreamingService.ordered(serviceOrder).filter { store.services.contains($0) } }
     private var visibleIDs: Set<String> { Set(visible.split(separator: ",").map(String.init)) }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -15,12 +18,12 @@ struct SourcesView: View {
             }.padding(24)
             List {
                 Section {
-                    ForEach(store.services) { service in
+                    ForEach(orderedServices) { service in
                         HStack(spacing: 12) {
                             ServiceBadge(service: service, size: 32)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(service.displayName).font(.headline)
-                                Text(service.homeURL.host ?? "").font(.caption).foregroundStyle(.secondary)
+                                Text(service.homeURL.host ?? "").font(.subheadline).foregroundStyle(.secondary)
                             }
                             Spacer()
                             if let definition = service.definition { Button("Edit…") { editing = definition } }
@@ -31,11 +34,18 @@ struct SourcesView: View {
                             })).labelsHidden().toggleStyle(.switch).controlSize(.small)
                         }.padding(.vertical, 6)
                     }
+                    .onMove { source, destination in
+                        var order = orderedServices
+                        order.move(fromOffsets: source, toOffset: destination)
+                        serviceOrder = order.map(\.rawValue).joined(separator: ",")
+                    }
+                } footer: {
+                    Text("Drag to reorder. The first nine sources get ⌘1–⌘9.").font(.callout).foregroundStyle(.secondary)
                 }
             }.listStyle(.inset)
             HStack {
                 Button { adding = true } label: { Label("Add Website…", systemImage: "plus") }
-                Text("Each source keeps its own session and player.").font(.caption).foregroundStyle(.secondary)
+                Text("Each source keeps its own session and player.").font(.callout).foregroundStyle(.secondary)
             }.padding(24)
         }.frame(width: 560, height: 600)
             .sheet(isPresented: $adding) { SourceEditor(store: store, source: nil) }

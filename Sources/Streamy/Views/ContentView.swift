@@ -68,6 +68,91 @@ private struct MusicModeView: View {
     }
 }
 
+/// Compact transport for the mini-player, where the video covers the provider's own controls.
+/// Appears while the pointer moves over the player and fades after a short pause.
+private struct MiniPlayerControls: View {
+    let store: WebViewStore
+    @State private var visible = true
+    @State private var hideTask: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var video: VideoState { store.selectedController.video }
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .allowsHitTesting(false)
+            .overlay(alignment: .bottom) {
+                if visible {
+                    HStack(spacing: 18) {
+                        button("gobackward.10", "Back 10 seconds") { store.playbackCommand("seek", value: -10) }
+                        Button { store.playbackCommand("toggle") } label: {
+                            Image(systemName: video.playing ? "pause.fill" : "play.fill").font(.title2)
+                                .contentTransition(.symbolEffect(.replace)).frame(width: 34, height: 34)
+                        }
+                        .help(video.playing ? "Pause" : "Play").accessibilityLabel(video.playing ? "Pause" : "Play")
+                        button("goforward.10", "Forward 10 seconds") { store.playbackCommand("seek", value: 10) }
+                        Divider().frame(height: 20)
+                        button(video.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", video.muted ? "Unmute" : "Mute") { store.playbackCommand("mute") }
+                        button("arrow.up.left.and.arrow.down.right", "Exit Mini-player") { store.toggleMiniPlayer() }
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18).padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .environment(\.colorScheme, .dark)
+                    .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
+                    .padding(.bottom, 14)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+                    .onHover { inside in if inside { hideTask?.cancel() } else { scheduleHide() } }
+                }
+            }
+            .background {
+                // Tracks the pointer without taking clicks from the video.
+                PointerTracker { reveal() }
+            }
+            .animation(.easeOut(duration: 0.2), value: visible)
+            .onAppear(perform: reveal)
+    }
+
+    private func button(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol).font(.body.weight(.semibold)).frame(width: 28, height: 28).contentShape(Rectangle()) }
+            .help(label).accessibilityLabel(label)
+    }
+
+    private func reveal() {
+        visible = true
+        scheduleHide()
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { visible = false }
+        }
+    }
+}
+
+/// Reports pointer movement over its area while letting every click pass through.
+private struct PointerTracker: NSViewRepresentable {
+    let onMove: () -> Void
+    func makeNSView(context: Context) -> TrackingView { TrackingView(onMove: onMove) }
+    func updateNSView(_ view: TrackingView, context: Context) { view.onMove = onMove }
+    final class TrackingView: NSView {
+        var onMove: () -> Void
+        init(onMove: @escaping () -> Void) { self.onMove = onMove; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { nil }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        }
+        override func mouseMoved(with event: NSEvent) { onMove() }
+        override func mouseEntered(with event: NSEvent) { onMove() }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
 struct ContentView: View {
     let store: WebViewStore
     let favorites: FavoritesStore
@@ -225,7 +310,8 @@ struct ContentView: View {
         if store.showsSearch {
             LibrarySearch(store: store, favorites: favorites, catalog: catalog, onToggleSidebar: toggleSidebar)
         } else if store.showsWatchlist {
-            WatchlistView(favorites: favorites, history: store.history) { item in store.open(item.url, in: item.service) }
+            WatchlistView(favorites: favorites, history: store.history, onOpen: { item in store.open(item.url, in: item.service) },
+                          onBrowse: { store.showHome() }, onSearch: { store.showSearch() })
         } else if store.showsHome {
             LibraryHome(store: store, favorites: favorites, catalog: catalog, showsSourceShortcuts: !showsPinnedSidebar)
         } else {
@@ -235,6 +321,7 @@ struct ContentView: View {
                 .navigationTitle(controller.title)
                 .overlay {
                     if store.musicMode { MusicModeView(store: store) }
+                    else if store.miniPlayer { MiniPlayerControls(store: store) }
                 }
                 .overlay(alignment: .top) {
                     if let message = controller.commandMessage {

@@ -33,7 +33,12 @@ final class WebViewStore {
     @ObservationIgnored private var mainFullscreenTransitioning = false
     @ObservationIgnored private var companionFullscreenTransitioning = false
     @ObservationIgnored private var fullscreenTransitionTimeout: Task<Void, Never>?
-    var miniPlayer = false
+    var miniPlayer = false {
+        didSet {
+            guard miniPlayer != oldValue else { return }
+            for (service, controller) in controllers { controller.isolatesVideo = miniPlayer && service == selectedService }
+        }
+    }
     var musicMode = false
     var showsDiagnostics = false
     @ObservationIgnored private var nowPlayingService: StreamingService?
@@ -252,7 +257,7 @@ final class WebViewStore {
     }
 
     private func selectInternally(_ service: StreamingService) {
-        if service != selectedService { musicMode = false }
+        if service != selectedService { musicMode = false; miniPlayer = false }
         if service == companionService { endWatchalong() }
         enableSource(service)
         for other in StreamingService.allCases where other != service && other != companionService {
