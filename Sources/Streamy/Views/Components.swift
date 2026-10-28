@@ -8,9 +8,25 @@ enum Layout {
     static let sectionSpacing: CGFloat = 34
     /// Clears the hidden title bar's window controls.
     static let pageTop: CGFloat = 44
-    static let maxContentWidth: CGFloat = 1240
+    /// Wide enough that a full-screen window shows another shelf column or two instead of empty gutters.
+    static let maxContentWidth: CGFloat = 1560
     static let wideCard = CGSize(width: 248, height: 140)
     static let poster = CGSize(width: 132, height: 198)
+}
+
+/// The canvas behind Home, Search, and Watchlist. Darker than the window in dark mode so artwork
+/// carries the page; unchanged in light mode.
+struct LibraryCanvas: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var body: some View {
+        Rectangle().fill(.windowBackground)
+            .overlay { if colorScheme == .dark { Color.black.opacity(0.32) } }
+            .ignoresSafeArea()
+    }
+}
+
+extension View {
+    func libraryCanvas() -> some View { background { LibraryCanvas() } }
 }
 
 /// Decoded artwork shared by every view, so revisiting a page draws images immediately.
@@ -170,6 +186,9 @@ struct Shelf<Content: View>: View {
             LazyHStack(alignment: .top, spacing: spacing) { content }
                 .padding(.vertical, 6).padding(.horizontal, 5)
         }
+        // The inner inset leaves room for hover lift; pull the scroll view out by the same amount so
+        // the first card lines up with the section title above it.
+        .padding(.horizontal, -5)
         .scrollPosition($position)
         .scrollIndicators(.never)
         .onScrollGeometryChange(for: Edges.self) { geometry in
