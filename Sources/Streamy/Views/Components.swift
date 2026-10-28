@@ -198,6 +198,16 @@ struct Shelf<Content: View>: View {
             metrics.maximum = maximum
             return Edges(back: geometry.contentOffset.x > 1, forward: geometry.contentOffset.x < maximum - 1)
         } action: { _, value in edges = value }
+        // Items dissolve at an edge that has more behind it, instead of being cut off mid-poster.
+        .mask {
+            HStack(spacing: 0) {
+                LinearGradient(colors: [.black.opacity(edges.back ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing).frame(width: 28)
+                Color.black
+                LinearGradient(colors: [.black, .black.opacity(edges.forward ? 0 : 1)], startPoint: .leading, endPoint: .trailing).frame(width: 40)
+            }
+            .padding(.vertical, -40)
+        }
+        .animation(.easeOut(duration: 0.2), value: edges)
         .overlay(alignment: .leading) { if edges.back { pageButton("chevron.left", label: "Previous items", direction: -1) } }
         .overlay(alignment: .trailing) { if edges.forward { pageButton("chevron.right", label: "Next items", direction: 1) } }
         .onHover { value in withAnimation(.easeOut(duration: 0.15)) { hovering = value } }
@@ -271,7 +281,52 @@ struct PressableButtonStyle: ButtonStyle {
     }
 }
 
-/// Lifts a card slightly on pointer hover and shows the pointing-hand cursor.
+/// Artwork tilts toward the pointer like a physical card, lifts on a soft shadow, and catches a
+/// specular sheen that follows the pointer. With Reduce Motion the card only brightens.
+struct TiltHover: ViewModifier {
+    var cornerRadius: CGFloat = 8
+    var maxAngle: Double = 7
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Pointer position normalized to -1…1 across the card; nil when the pointer is outside.
+    @State private var pointer: CGPoint?
+    @State private var size = CGSize(width: 1, height: 1)
+
+    private var tilting: Bool { pointer != nil && !reduceMotion }
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                // Light source that moves opposite the tilt, so the raised corner catches it.
+                if let pointer, !reduceMotion {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(RadialGradient(colors: [.white.opacity(0.28), .white.opacity(0)],
+                                             center: UnitPoint(x: 0.5 + pointer.x * 0.45, y: 0.5 + pointer.y * 0.45),
+                                             startRadius: 0, endRadius: max(size.width, size.height) * 0.9))
+                        .blendMode(.plusLighter)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
+            .brightness(pointer != nil && reduceMotion ? 0.05 : 0)
+            .rotation3DEffect(.degrees(tilting ? -(pointer?.y ?? 0) * maxAngle : 0), axis: (x: 1, y: 0, z: 0), perspective: 0.6)
+            .rotation3DEffect(.degrees(tilting ? (pointer?.x ?? 0) * maxAngle : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
+            .scaleEffect(tilting ? 1.045 : 1)
+            .shadow(color: .black.opacity(tilting ? 0.45 : 0), radius: tilting ? 16 : 0, y: tilting ? 10 : 0)
+            .animation(reduceMotion ? nil : .interactiveSpring(response: 0.32, dampingFraction: 0.75), value: pointer)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                switch phase {
+                case .active(let location):
+                    pointer = CGPoint(x: (location.x / max(size.width, 1) - 0.5) * 2, y: (location.y / max(size.height, 1) - 0.5) * 2)
+                case .ended:
+                    pointer = nil
+                }
+            }
+            .zIndex(pointer != nil ? 1 : 0)
+    }
+}
+
+/// Lifts a flat control (chips, pills) slightly on pointer hover.
 struct HoverHighlight: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
@@ -285,8 +340,25 @@ struct HoverHighlight: ViewModifier {
     }
 }
 
+/// Fades the leading edge of a page in on first appearance, one beat after the section before it.
+struct Reveal: ViewModifier {
+    let index: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown || reduceMotion ? 1 : 0)
+            .offset(y: shown || reduceMotion ? 0 : 14)
+            .onAppear {
+                withAnimation(.smooth(duration: 0.45).delay(Double(min(index, 6)) * 0.06)) { shown = true }
+            }
+    }
+}
+
 extension View {
     func hoverHighlight() -> some View { modifier(HoverHighlight()) }
+    func tiltHover(cornerRadius: CGFloat = 8, maxAngle: Double = 7) -> some View { modifier(TiltHover(cornerRadius: cornerRadius, maxAngle: maxAngle)) }
+    func reveal(_ index: Int) -> some View { modifier(Reveal(index: index)) }
 }
 
 /// A 16:9 card for resumable or saved titles. Pass `width: nil` to fill a grid column.
@@ -314,7 +386,7 @@ struct WideCard: View {
                 }
                 .clipShape(.rect(cornerRadius: 8, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.primary.opacity(0.06)) }
-                .hoverHighlight()
+                .tiltHover(maxAngle: 6)
             if let progress { ProgressLine(value: progress) }
             Text(title).font(.callout.weight(.medium)).lineLimit(2, reservesSpace: false)
                 .multilineTextAlignment(.leading)
@@ -343,7 +415,7 @@ struct CatalogPoster: View {
                 .frame(width: width, height: width * 1.5)
                 .clipShape(.rect(cornerRadius: 8, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.primary.opacity(0.06)) }
-                .hoverHighlight()
+                .tiltHover()
             Text(title.displayTitle).font(.callout.weight(.medium)).lineLimit(2, reservesSpace: true)
                 .help(title.displayTitle)
             Text([title.year, showsKind ? title.kindLabel : nil].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · "))

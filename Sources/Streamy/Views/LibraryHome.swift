@@ -33,16 +33,16 @@ struct LibraryHome: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
-                header
+                header.reveal(0)
                 if !tipsDismissed { tips.transition(.opacity.combined(with: .move(edge: .top))) }
-                if let featured { ResumeFeature(item: featured, store: store, onRemove: removeFromHistory) }
-                if showsSourceShortcuts { sources }
-                if continuing.count > 1 { alsoWatching }
-                if !upNext.isEmpty { watchlist }
-                if catalog.configured { discovery }
-                else if continuing.isEmpty && favorites.items.isEmpty { gettingStarted }
-                if !catalog.upcoming.isEmpty { upcoming }
-                if !catalog.followed.isEmpty { following }
+                if let featured { ResumeFeature(item: featured, store: store, onRemove: removeFromHistory).reveal(1) }
+                if showsSourceShortcuts { sources.reveal(2) }
+                if continuing.count > 1 { alsoWatching.reveal(3) }
+                if !upNext.isEmpty { watchlist.reveal(4) }
+                if catalog.configured { discovery.reveal(5) }
+                else if continuing.isEmpty && favorites.items.isEmpty { gettingStarted.reveal(5) }
+                if !catalog.upcoming.isEmpty { upcoming.reveal(6) }
+                if !catalog.followed.isEmpty { following.reveal(6) }
                 if let error = store.history.error {
                     Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -321,7 +321,13 @@ struct LibraryHome: View {
                             HStack(alignment: .bottom, spacing: -14) {
                                 Text("\(index + 1)")
                                     .font(.system(size: 120, weight: .heavy, design: .rounded))
-                                    .foregroundStyle(LinearGradient(colors: [.primary.opacity(0.32), .primary.opacity(0.08)], startPoint: .top, endPoint: .bottom))
+                                    .foregroundStyle(LinearGradient(colors: [.primary.opacity(0.34), .primary.opacity(0.06)], startPoint: .top, endPoint: .bottom))
+                                    // A hairline rim lifts the numeral off the canvas, like embossed signage.
+                                    .overlay {
+                                        LinearGradient(colors: [.white.opacity(0.3), .clear], startPoint: .top, endPoint: .center)
+                                            .mask { Text("\(index + 1)").font(.system(size: 120, weight: .heavy, design: .rounded)) }
+                                            .offset(y: -1.5)
+                                    }
                                     .frame(minWidth: 56)
                                     .offset(y: 30)
                                     .accessibilityHidden(true)
@@ -456,6 +462,18 @@ private struct ResumeFeature: View {
         .clipShape(.rect(cornerRadius: 16, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.08)) }
         .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
+        // Ambient backlight: the artwork's own colors spill onto the canvas behind the banner.
+        .background {
+            // Sized to the banner first, otherwise the fill-scaled image would blur across the whole page.
+            Color.clear
+                .overlay { ContentArtwork(url: item.artwork, service: item.service) }
+                .clipped()
+                .blur(radius: 44)
+                .opacity(hovering ? 0.55 : 0.4)
+                .scaleEffect(x: 0.96, y: 1.1)
+                .offset(y: 22)
+                .allowsHitTesting(false)
+        }
         .contentShape(.rect(cornerRadius: 16))
         .onTapGesture { store.resume(item) }
         .onHover { value in withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { hovering = value } }

@@ -536,14 +536,25 @@ struct ServiceBadge: View {
                     .frame(width: size, height: size)
                     .background(service.accentColor, in: RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
                     .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+                    .overlay(gloss)
                     .overlay(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 0.7))
                     .shadow(color: .black.opacity(size >= 64 ? 0.16 : 0.09), radius: size >= 64 ? 7 : 2, y: size >= 64 ? 3 : 1)
             } else {
                 ZStack {
                     RoundedRectangle(cornerRadius: size * 0.22, style: .continuous).fill(service.accentColor)
                     Image(systemName: service.symbolName).font(.system(size: size * 0.48, weight: .semibold)).foregroundStyle(.white)
-                }.overlay(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous).strokeBorder(.white.opacity(0.2), lineWidth: 0.7))
+                }
+                .overlay(gloss)
+                .overlay(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous).strokeBorder(.white.opacity(0.2), lineWidth: 0.7))
             }
         }.frame(width: size, height: size).accessibilityHidden(true)
+    }
+
+    /// A top-lit highlight, so badges read as small lacquered tiles rather than flat squares.
+    private var gloss: some View {
+        RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+            .fill(LinearGradient(stops: [.init(color: .white.opacity(0.22), location: 0), .init(color: .white.opacity(0.04), location: 0.5), .init(color: .black.opacity(0.08), location: 1)],
+                                 startPoint: .top, endPoint: .bottom))
+            .allowsHitTesting(false)
     }
 }
