@@ -100,48 +100,6 @@ private struct MusicModeView: View {
     }
 }
 
-/// Playback shortcuts in the sidebar: the current title, transport, and Streamy's viewing modes,
-/// placed beside the video rather than over it.
-private struct NowPlayingPanel: View {
-    let store: WebViewStore
-    let controller: ServiceWebController
-    private var video: VideoState { controller.video }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                ServiceBadge(service: controller.service, size: 18)
-                Text(video.pageTitle.isEmpty ? controller.title : video.pageTitle)
-                    .font(.callout.weight(.medium)).lineLimit(2)
-            }
-            HStack(spacing: 14) {
-                Button { store.playbackCommand("seek", value: -10) } label: { Image(systemName: "gobackward.10") }
-                    .help("Back 10 seconds").accessibilityLabel("Back 10 seconds")
-                Button { store.playbackCommand("toggle") } label: {
-                    Image(systemName: video.playing ? "pause.fill" : "play.fill").font(.title3).contentTransition(.symbolEffect(.replace))
-                }
-                .help(video.playing ? "Pause" : "Play").accessibilityLabel(video.playing ? "Pause" : "Play")
-                Button { store.playbackCommand("seek", value: 10) } label: { Image(systemName: "goforward.10") }
-                    .help("Forward 10 seconds").accessibilityLabel("Forward 10 seconds")
-            }
-            .buttonStyle(.borderless)
-            .frame(maxWidth: .infinity)
-            VStack(alignment: .leading, spacing: 2) {
-                mode("pip.enter", "Mini-player") { store.toggleMiniPlayer() }
-                if video.canPictureInPicture { mode("rectangle.on.rectangle", "Picture in Picture") { store.playbackCommand("pip") } }
-                mode("music.note", "Music Mode") { store.musicMode = true }
-                mode("arrow.up.left.and.arrow.down.right", "Full Screen") { store.toggleFullScreen() }
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
-    private func mode(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Label(title, systemImage: symbol).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }
-            .buttonStyle(.borderless).foregroundStyle(.primary)
-    }
-}
-
 /// Sidebar section titles with stronger contrast than the system default.
 private struct SidebarHeader: View {
     let title: String
@@ -326,21 +284,6 @@ struct ContentView: View {
                 }
             }
         }
-        .overlay(alignment: .topLeading) {
-            if !sidebarOpen && !showsPinnedSidebar && !store.miniPlayer && !(store.musicMode && !store.showsHome && !store.showsSearch && !store.showsWatchlist) {
-                Button(action: toggleSidebar) {
-                    Image(systemName: "sidebar.left").font(.body.weight(.medium))
-                        .frame(width: 32, height: 26)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(.primary.opacity(0.08)))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PressableButtonStyle())
-                .padding(.leading, 78).padding(.top, 7)
-                .help("Show navigation (⌘S)")
-                .accessibilityLabel("Show navigation")
-            }
-        }
         .toolbar(.hidden, for: .windowToolbar)
         .background(ViewingWindowMode(mini: store.miniPlayer))
         .sheet(isPresented: Binding(get: { store.showsSources }, set: { store.showsSources = $0 })) { SourcesView(store: store) }
@@ -353,10 +296,10 @@ struct ContentView: View {
         .onChange(of: store.selectedController.video.ended) { _, ended in if ended { automaticModeDismissed = false } }
         .onChange(of: store.miniPlayer) { _, mini in if mini { sidebarOpen = false } }
         .onChange(of: isViewing) { _, viewing in
-            // Viewing mode hides the sidebar; say once how to bring back navigation and Now Playing.
+            // Viewing mode hides the sidebar; say once how to bring back navigation.
             guard viewing, !viewingHintShown, !store.miniPlayer, sidebarPinned else { return }
             viewingHintShown = true
-            store.selectedController.showMessage("Viewing mode hides the sidebar. Press ⌘S or the sidebar button at the top left to bring back navigation and Now Playing. ⌘/ lists every shortcut.")
+            store.selectedController.showMessage("Viewing mode hides the sidebar. Press ⌘S to bring back navigation. ⌘/ lists every shortcut.")
         }
         .onDisappear { store.flushHistory() }
         .background(.windowBackground)
@@ -411,9 +354,6 @@ struct ContentView: View {
                     serviceOrder = (visible + hidden).map(\.rawValue).joined(separator: ",")
                 }
             } header: { SidebarHeader("Sources") }
-            if let playing = nowPlaying {
-                Section { NowPlayingPanel(store: store, controller: playing) } header: { SidebarHeader("Now Playing") }
-            }
             Section {
                 Button { store.showsSources = true } label: { Label("Manage Sources…", systemImage: "slider.horizontal.3") }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
@@ -560,12 +500,6 @@ struct ContentView: View {
         add("Playback Quality…") { store.showsDiagnostics = true }
         add("Open in Safari") { store.openCurrentInSafari() }
         return menu
-    }
-
-    /// The selected source's video, when there is one, for the sidebar's playback shortcuts.
-    private var nowPlaying: ServiceWebController? {
-        guard let controller = store.existingController(for: store.selectedService), controller.video.hasVideo else { return nil }
-        return controller
     }
 
     private func toggleSidebar() {
