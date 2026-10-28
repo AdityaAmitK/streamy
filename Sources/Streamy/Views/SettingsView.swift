@@ -54,7 +54,7 @@ struct SettingsView: View {
             Section("Viewing") {
                 Toggle(isOn: $automaticViewing) {
                     Text("Enter viewing mode automatically")
-                    Text("Hides the sidebar while a title plays. Press ⌘S or the sidebar button at the top left for navigation and Now Playing controls; ⇧⌘F turns viewing mode on or off.")
+                    Text("Hides the sidebar while a title plays. Press ⌘S for navigation; ⇧⌘F turns viewing mode on or off.")
                 }
             }
             Section("Memory") {
