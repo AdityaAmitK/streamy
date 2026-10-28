@@ -25,7 +25,7 @@ struct WatchlistView: View {
             content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(.windowBackground)
+        .libraryCanvas()
         .safeAreaInset(edge: .bottom) {
             if let error = favorites.lastError {
                 Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.secondary)
@@ -61,7 +61,10 @@ struct WatchlistView: View {
                 }
             }
         }
+        // Same centered column as Home and Search, so the title stays put when switching pages.
+        .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
         .padding(.horizontal, Layout.pageInset).padding(.top, Layout.pageTop).padding(.bottom, 14)
+        .frame(maxWidth: .infinity)
     }
 
     private var searchField: some View {
@@ -147,7 +150,7 @@ struct WatchlistView: View {
                 }
                 .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
                 .padding(.horizontal, Layout.pageInset).padding(.vertical, 22)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
         }
     }

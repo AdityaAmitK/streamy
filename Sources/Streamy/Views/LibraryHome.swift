@@ -51,7 +51,7 @@ struct LibraryHome: View {
             .padding(.horizontal, Layout.pageInset).padding(.top, Layout.pageTop).padding(.bottom, 36)
             .frame(maxWidth: .infinity)
         }
-        .background(.windowBackground)
+        .libraryCanvas()
         .overlay(alignment: .bottom) {
             if let item = undoItem {
                 HStack(spacing: 12) {

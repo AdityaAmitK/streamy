@@ -47,17 +47,17 @@ struct LibrarySearch: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Search").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                NativeSearchField(text: $query, prompt: "Films, series, YouTube, and your library", large: true, focusRequest: focusRequest)
-                    .frame(height: 36)
+                // Field and filters share one row, so results begin right under the field.
                 HStack(spacing: 12) {
+                    NativeSearchField(text: $query, prompt: "Films, series, YouTube, and your library", large: true, focusRequest: focusRequest)
+                        .frame(height: 36)
                     if !term.isEmpty && catalog.configured {
                         Picker("Catalog results", selection: $scope) {
                             ForEach(SearchScope.allCases) { Text($0.label).tag($0) }
                         }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize()
+                        .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.large)
                     }
-                    Spacer(minLength: 0)
-                    CatalogLanguageFilter(selection: $languageSelection)
+                    CatalogLanguageFilter(selection: $languageSelection).controlSize(.large)
                 }
             }
             .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
@@ -73,7 +73,7 @@ struct LibrarySearch: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .background(.windowBackground)
+        .libraryCanvas()
         .onAppear { focusRequest += 1 }
         .task(id: "\(term):\(catalog.configured)") {
             do { try await Task.sleep(for: .milliseconds(350)); try Task.checkCancellation(); await catalog.search(term) }
@@ -221,15 +221,16 @@ struct LibrarySearch: View {
             HStack(spacing: 12) {
                 ContentArtwork(url: match.artwork, service: match.service)
                     .frame(width: 72, height: 40).clipShape(.rect(cornerRadius: 5, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(match.title).font(.callout.weight(.medium)).lineLimit(1)
                     HStack(spacing: 5) {
                         ServiceBadge(service: match.service, size: 13)
                         Text(match.status).font(.subheadline).foregroundStyle(.secondary)
+                        // Progress sits with the title it describes instead of stranded at the far edge.
+                        if let progress = match.progress { ProgressLine(value: progress).frame(width: 72).padding(.leading, 4) }
                     }
                 }
                 Spacer(minLength: 8)
-                if let progress = match.progress { ProgressLine(value: progress).frame(width: 80) }
                 if case .history = match { Color.clear.frame(width: 28, height: 20) }
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
