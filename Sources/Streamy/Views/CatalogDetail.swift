@@ -152,16 +152,8 @@ struct CatalogDetail: View {
         let sources = watchSources
         HStack(spacing: 10) {
             if let first = sources.first {
+                // The one primary action; every service, including this one, is listed under Where to Watch.
                 watchButton(first.service, prominent: true)
-                if sources.count > 1 {
-                    Menu {
-                        ForEach(sources.dropFirst(), id: \.service) { entry in
-                            Button("\(exactLink(for: entry.service) == nil ? "Find on" : "Watch on") \(entry.service.displayName) · \(entry.label)") { watch(entry.service) }
-                        }
-                    } label: { Text("\(sources.count - 1) More") }
-                    .fixedSize().controlSize(.large)
-                    .help("Other services that carry this title")
-                }
             } else if loading {
                 ProgressView().controlSize(.small)
                 Text("Checking where to watch…").font(.callout).foregroundStyle(.secondary)
@@ -373,13 +365,21 @@ struct CatalogDetail: View {
 
     private func serviceRow(_ service: StreamingService, access: [String]) -> some View {
         let exact = exactLink(for: service) != nil
+        let primary = watchSources.first?.service == service
         return HStack(spacing: 12) {
             ServiceBadge(service: service, size: 32)
             providerText(service.displayName, access.joined(separator: " · "))
             Spacer()
-            Button(exact ? "Watch" : "Find") { watch(service) }
-                .controlSize(.large)
-                .help(exact ? "Opens this title in \(service.displayName)" : "Opens \(service.displayName) and searches for this title")
+            if primary {
+                // Already the main button above; repeating it here read as two different actions.
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
+                    .help("The \(exact ? "Watch" : "Find") button above opens this service")
+                    .accessibilityLabel("Opened by the main button")
+            } else {
+                Button(exact ? "Watch" : "Find") { watch(service) }
+                    .controlSize(.large)
+                    .help(exact ? "Opens this title in \(service.displayName)" : "Opens \(service.displayName) and searches for this title")
+            }
         }
         .padding(10)
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
