@@ -502,14 +502,12 @@ final class ServiceWebController {
         window.contentView?.addSubview(webView)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(webView)
-        ImmersiveVideoPresentation.setEnabled(true, for: window)
-        // Hiding the menu bar and Dock also posts this. Follow resolution changes; exit if the display is gone.
+        // Follow resolution changes on the original display; exit if that display is gone.
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                                 object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, let window = self.displayWindow else { return }
-                if let screen = window.screen, NSScreen.screens.contains(screen) { window.setFrame(screen.frame, display: true) }
-                else { self.exitDisplayFullscreen() }
+                if !window.refitToOriginalDisplay() { self.exitDisplayFullscreen() }
             }
         }
         applyVideoSettings()
@@ -531,7 +529,6 @@ final class ServiceWebController {
         video.inFullscreen = fullscreenState != .notInFullscreen
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         screenObserver = nil
-        ImmersiveVideoPresentation.setEnabled(false, for: window)
         applyVideoSettings()
         // Return the web view only if no other host took it while it was away.
         if let webView = storedWebView, webView.window === window {
