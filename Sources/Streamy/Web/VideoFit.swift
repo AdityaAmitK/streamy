@@ -129,9 +129,30 @@ final class VideoMessageProxy: NSObject, WKScriptMessageHandler {
     }
 }
 
+/// Answers the page-world full-screen shim: "handled" when Streamy presented the video, otherwise "native".
+final class FullscreenRouteProxy: NSObject, WKScriptMessageHandlerWithReply {
+    private weak var target: ServiceWebController?
+
+    init(target: ServiceWebController) {
+        self.target = target
+        super.init()
+    }
+
+    @MainActor
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
+        (target?.routePageFullscreen() == true ? "handled" : "native", nil)
+    }
+}
+
 /// Persisted video preferences. Zoom to Fill is per service; the others apply to every service.
 enum VideoPreferences {
     static let autoFitKey = "videoAutoFitWindow"
+    static let entireDisplayKey = "videoUsesEntireDisplay"
+
+    static var usesEntireDisplay: Bool {
+        get { UserDefaults.standard.object(forKey: entireDisplayKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: entireDisplayKey) }
+    }
 
     static func fillKey(for service: StreamingService) -> String {
         "videoFill.\(service.rawValue)"
@@ -140,6 +161,82 @@ enum VideoPreferences {
     static var autoFitWindow: Bool {
         get { UserDefaults.standard.object(forKey: autoFitKey) as? Bool ?? false }
         set { UserDefaults.standard.set(newValue, forKey: autoFitKey) }
+    }
+}
+
+/// Presentation options are app-wide, so only the focused edge-to-edge player may hide the menu bar.
+@MainActor
+enum ImmersiveVideoPresentation {
+    private static let windows = NSHashTable<NSWindow>.weakObjects()
+    private static var observers: [NSObjectProtocol] = []
+    private static var savedOptions: NSApplication.PresentationOptions?
+    private static let managedOptions: NSApplication.PresentationOptions = [
+        .hideMenuBar, .autoHideMenuBar, .hideDock, .autoHideDock, .autoHideToolbar
+    ]
+
+    static func setEnabled(_ enabled: Bool, for window: NSWindow) {
+        if enabled { windows.add(window) }
+        else { windows.remove(window) }
+        if observers.isEmpty {
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                         NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                    Task { @MainActor in update() }
+                })
+            }
+        }
+        update()
+    }
+
+    private static func update() {
+        let immersive = NSApp.isActive && windows.allObjects.contains { $0.isKeyWindow }
+        var options = NSApp.presentationOptions
+        if immersive {
+            if savedOptions == nil { savedOptions = options.intersection(managedOptions) }
+            options.subtract(managedOptions)
+            // Unlike autoHideMenuBar, edge-hover cannot reveal the menu bar over the video.
+            options.formUnion([.hideMenuBar, .hideDock])
+        } else if let saved = savedOptions {
+            options.subtract(managedOptions)
+            options.formUnion(saved)
+            if !options.contains(.fullScreen) { options.remove(.autoHideToolbar) }
+            savedOptions = nil
+        } else { return }
+        if NSApp.presentationOptions != options { NSApp.presentationOptions = options }
+    }
+}
+
+/// Borderless, like IINA's legacy full screen: no AppKit full-screen Space, so the frame is not
+/// limited to the display's safe area and can include the pixels beside the camera housing.
+final class EdgeToEdgeVideoWindow: NSWindow {
+    var onExit: (() -> Void)?
+    var onKey: (() -> Void)?
+
+    init(screen: NSScreen) {
+        super.init(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        setFrame(screen.frame, display: false)
+        backgroundColor = .black
+        isReleasedWhenClosed = false
+        animationBehavior = .none
+        tabbingMode = .disallowed
+        // Appear over the source window even when it is in its own full-screen Space.
+        collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+    }
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    override func becomeKey() { super.becomeKey(); onKey?() }
+
+    override func sendEvent(_ event: NSEvent) {
+        // Escape (as in WebKit's full screen) and Full Screen Video's ⌥⌘F exit before the page can consume them.
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.type == .keyDown, (event.keyCode == 53 && modifiers.isEmpty) ||
+            (event.charactersIgnoringModifiers?.lowercased() == "f" && modifiers == [.command, .option]) {
+            onExit?()
+            return
+        }
+        super.sendEvent(event)
     }
 }
 

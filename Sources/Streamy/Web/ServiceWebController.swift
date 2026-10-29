@@ -115,13 +115,18 @@ final class ServiceWebController {
     /// Pushes the current fill and activity settings to the page script. Safe to call before the page loads.
     func applyVideoSettings() {
         configureVideo(in: nil)
-        for frame in frames.values where !frame.isMainFrame { configureVideo(in: frame) }
+        for (id, frame) in frames where !frame.isMainFrame { configureVideo(in: frame, id: id) }
     }
 
-    private func configureVideo(in frame: WKFrameInfo?) {
+    private func configureVideo(in frame: WKFrameInfo?, id: String? = nil) {
         guard let storedWebView else { return }
+        // Only the frame with the active video isolates; its parent pages pin that frame element.
+        let activeChild = activeFrame?.isMainFrame == false ? activeFrameID : nil
+        let isActive = frame == nil || frame?.isMainFrame == true ? activeChild == nil : id != nil && id == activeChild
         let settings: [String: Any] = [
-            "active": !isSuspended, "fill": fillsVideo, "inlineFill": service == .fancode, "isolate": isolatesVideo,
+            "active": !isSuspended, "fill": fillsVideo, "inlineFill": service == .fancode,
+            "isolate": (isolatesVideo || fillsDisplay) && isActive, "isolateFill": fillsDisplay && fillsVideo,
+            "isolatePlayer": fillsDisplay,
         ]
         storedWebView.callAsyncJavaScript("window.__streamyVideo?.configure(config);",
                                          arguments: ["config": settings], in: frame, in: .defaultClient, completionHandler: nil)
@@ -133,7 +138,7 @@ final class ServiceWebController {
         case .ready:
             configureVideo(in: frame)
         case .state(var state):
-            state.inFullscreen = state.inFullscreen || fullscreenState != .notInFullscreen
+            state.inFullscreen = state.inFullscreen || fullscreenState != .notInFullscreen || fillsDisplay
             if frames.count >= 32, frames[state.frameID] == nil,
                let stale = frames.keys.first(where: { $0 != activeFrameID }) { frames.removeValue(forKey: stale) }
             frames[state.frameID] = frame
@@ -148,8 +153,10 @@ final class ServiceWebController {
                     if video.playing && !state.playing { return }
                     if video.playing == state.playing && video.area > state.area { return }
                 }
+                let frameChanged = activeFrameID != state.frameID
                 activeFrame = frame
                 activeFrameID = state.frameID
+                if frameChanged && (isolatesVideo || fillsDisplay) { applyVideoSettings() }
             } else if video.hasVideo && activeFrameID != state.frameID { return }
             let previous = video
             video = state
@@ -308,6 +315,7 @@ final class ServiceWebController {
         restoreURL = currentURL
         storedWebView?.stopLoading()
         storedWebView?.configuration.userContentController.removeScriptMessageHandler(forName: VideoScript.messageName, contentWorld: .defaultClient)
+        storedWebView?.configuration.userContentController.removeScriptMessageHandler(forName: VideoScript.fullscreenRouteName, contentWorld: .page)
         observations.removeAll()
         frames.removeAll(); activeFrame = nil; activeFrameID = nil
         storedWebView = nil
@@ -414,6 +422,8 @@ final class ServiceWebController {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.userContentController.addUserScript(VideoScript.userScript())
         configuration.userContentController.add(VideoMessageProxy(target: self), contentWorld: .defaultClient, name: VideoScript.messageName)
+        configuration.userContentController.addUserScript(VideoScript.fullscreenRouteScript())
+        configuration.userContentController.addScriptMessageHandler(FullscreenRouteProxy(target: self), contentWorld: .page, name: VideoScript.fullscreenRouteName)
         let webView = WKWebView(frame: .zero, configuration: configuration)
 
         if service == .sonyliv,
@@ -462,6 +472,82 @@ final class ServiceWebController {
             guard let self, let webView = self.storedWebView else { return }
             self.syncState(from: webView)
         }
+    }
+
+    @ObservationIgnored private var displayWindow: EdgeToEdgeVideoWindow?
+    @ObservationIgnored private weak var displayReturnHost: NSView?
+    @ObservationIgnored private var screenObserver: NSObjectProtocol?
+    /// True while Streamy's own edge-to-edge video window shows this service.
+    private(set) var fillsDisplay = false
+
+    /// Native and WebKit full screen place content below the camera housing (`NSScreen.safeAreaInsets`).
+    /// On such a display, Streamy instead moves this web view into a borderless window spanning
+    /// `NSScreen.frame` and isolates the video. Returns false when native WebKit full screen should be used.
+    func toggleDisplayFullscreen() -> Bool {
+        if fillsDisplay { exitDisplayFullscreen(); return true }
+        guard VideoPreferences.usesEntireDisplay, let webView = storedWebView,
+              webView.fullscreenState == .notInFullscreen, !video.pictureInPicture,
+              let host = webView.superview, let screen = webView.window?.screen,
+              screen.safeAreaInsets.top > 0 else { return false }
+        let window = EdgeToEdgeVideoWindow(screen: screen)
+        window.title = service.displayName
+        window.onExit = { [weak self] in self?.exitDisplayFullscreen() }
+        window.onKey = { [weak self] in self?.onPresentationChange?() }
+        displayWindow = window
+        displayReturnHost = host
+        fillsDisplay = true
+        video.inFullscreen = true
+        webView.frame = window.contentView?.bounds ?? .zero
+        webView.autoresizingMask = [.width, .height]
+        window.contentView?.addSubview(webView)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(webView)
+        ImmersiveVideoPresentation.setEnabled(true, for: window)
+        // Hiding the menu bar and Dock also posts this. Follow resolution changes; exit if the display is gone.
+        screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                                                object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let window = self.displayWindow else { return }
+                if let screen = window.screen, NSScreen.screens.contains(screen) { window.setFrame(screen.frame, display: true) }
+                else { self.exitDisplayFullscreen() }
+            }
+        }
+        applyVideoSettings()
+        onPresentationChange?()
+        return true
+    }
+
+    /// A page's own full-screen request (provider button, double-click, F key). True when Streamy handled it;
+    /// false lets the page continue with WebKit full screen.
+    func routePageFullscreen() -> Bool {
+        if fillsDisplay { exitDisplayFullscreen(); return true }
+        return video.hasVideo && toggleDisplayFullscreen()
+    }
+
+    func exitDisplayFullscreen() {
+        guard let window = displayWindow else { return }
+        displayWindow = nil
+        fillsDisplay = false
+        video.inFullscreen = fullscreenState != .notInFullscreen
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        screenObserver = nil
+        ImmersiveVideoPresentation.setEnabled(false, for: window)
+        applyVideoSettings()
+        // Return the web view only if no other host took it while it was away.
+        if let webView = storedWebView, webView.window === window {
+            if let host = displayReturnHost, let hostWindow = host.window {
+                webView.frame = host.bounds
+                webView.autoresizingMask = [.width, .height]
+                host.addSubview(webView)
+                hostWindow.makeKeyAndOrderFront(nil)
+                hostWindow.makeFirstResponder(webView)
+            } else {
+                webView.removeFromSuperview()
+            }
+        }
+        displayReturnHost = nil
+        window.orderOut(nil)
+        onPresentationChange?()
     }
 
     private func syncState(from webView: WKWebView) {

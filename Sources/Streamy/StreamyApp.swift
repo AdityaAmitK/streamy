@@ -47,6 +47,7 @@ struct StreamyCommands: Commands {
     let favorites: FavoritesStore
     @AppStorage("serviceOrder") private var serviceOrder = ""
     @AppStorage(VideoPreferences.autoFitKey) private var autoFitWindow = false
+    @AppStorage(VideoPreferences.entireDisplayKey) private var usesEntireDisplay = true
 
     var body: some Commands {
         CommandGroup(replacing: .saveItem) {
@@ -128,6 +129,11 @@ struct StreamyCommands: Commands {
                 .keyboardShortcut("f", modifiers: [.command, .option])
                 .disabled(store.fullscreenTransitioning || !store.navigationController.video.hasVideo)
             Button("Full Screen Window") { store.toggleWindowFullScreen() }.disabled(store.fullscreenTransitioning)
+            Toggle("Full Screen Video Around Notch", isOn: Binding(
+                get: { usesEntireDisplay },
+                set: { usesEntireDisplay = $0; store.setUsesEntireDisplay($0) }
+            ))
+            .disabled(store.fullscreenTransitioning)
             Button("Play / Pause") { store.playbackCommand("toggle") }.keyboardShortcut("p", modifiers: [.command, .option])
             Button("Back 10 Seconds") { store.playbackCommand("seek", value: -10) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option])
             Button("Forward 10 Seconds") { store.playbackCommand("seek", value: 10) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])

@@ -94,8 +94,15 @@ final class WebViewStore {
     func toggleFullScreen() {
         guard !fullscreenTransitioning else { return }
         let target = navigationController
+        if target.fillsDisplay { target.exitDisplayFullscreen(); return }
         guard target.video.hasVideo else { return }
+        if target.fullscreenState == .notInFullscreen, target.toggleDisplayFullscreen() { return }
         target.command("fullscreen")
+    }
+
+    func setUsesEntireDisplay(_ enabled: Bool) {
+        VideoPreferences.usesEntireDisplay = enabled
+        if !enabled { for controller in controllers.values { controller.exitDisplayFullscreen() } }
     }
 
     func toggleWindowFullScreen() {
@@ -129,7 +136,7 @@ final class WebViewStore {
         deactivateMediaControls()
         maintenance?.cancel(); maintenance = nil
         endWatchalong()
-        for controller in controllers.values { controller.pauseMedia(); controller.setSuspended(true) }
+        for controller in controllers.values { controller.exitDisplayFullscreen(); controller.pauseMedia(); controller.setSuspended(true) }
         flushHistory()
     }
 
@@ -212,6 +219,7 @@ final class WebViewStore {
         companionService = nil
         companionDetached = false
         setFullscreenTransitioning(false, companion: true)
+        controller(for: service).exitDisplayFullscreen()
         controller(for: service).pauseMedia()
         controller(for: service).setSuspended(true)
         window?.onClose = nil
@@ -221,7 +229,7 @@ final class WebViewStore {
 
     var canMoveWatchalong: Bool {
         guard let companionService else { return false }
-        return !fullscreenTransitioning && controller(for: companionService).fullscreenState == .notInFullscreen && companionWindow?.window?.styleMask.contains(.fullScreen) != true
+        return !fullscreenTransitioning && controller(for: companionService).fullscreenState == .notInFullscreen && !controller(for: companionService).fillsDisplay && companionWindow?.window?.styleMask.contains(.fullScreen) != true
     }
 
     func detachWatchalong(to screen: NSScreen? = nil) {
@@ -410,6 +418,7 @@ final class WebViewStore {
     /// ⌘W: reset the current service to its home page and return to Home; on library pages, close the window.
     func closeCurrent() {
         if navigationController.fullscreenState != .notInFullscreen { navigationController.command("exitFullscreen"); return }
+        if navigationController.fillsDisplay { navigationController.exitDisplayFullscreen(); return }
         if companionHasFocus { endWatchalong(); return }
         if showsHome || showsWatchlist || showsSearch {
             NSApp.keyWindow?.performClose(nil)

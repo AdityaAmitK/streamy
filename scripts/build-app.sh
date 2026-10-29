@@ -56,6 +56,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <string>public.app-category.entertainment</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSPrefersDisplaySafeAreaCompatibilityMode</key>
+    <false/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>

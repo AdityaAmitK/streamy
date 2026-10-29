@@ -12,6 +12,39 @@ enum VideoScript {
         WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient)
     }
 
+    static let fullscreenRouteName = "streamyFullscreen"
+
+    /// Runs in the page's world so provider full-screen buttons reach Streamy. Requests without a user gesture,
+    /// or ones Streamy does not handle, continue to WebKit unchanged.
+    @MainActor
+    static func fullscreenRouteScript() -> WKUserScript {
+        WKUserScript(source: fullscreenRouteSource, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    }
+
+    static let fullscreenRouteSource = #"""
+    (() => {
+      const handler = window.webkit?.messageHandlers?.streamyFullscreen;
+      if (!handler || window.__streamyFullscreenRoute) return;
+      window.__streamyFullscreenRoute = true;
+      const wrap = (prototype, name) => {
+        const original = prototype?.[name];
+        if (typeof original !== 'function') return;
+        prototype[name] = function (...args) {
+          if (document.fullscreenElement || document.webkitFullscreenElement || !navigator.userActivation?.isActive)
+            return original.apply(this, args);
+          return handler.postMessage('toggle').then(
+            reply => reply === 'handled' ? undefined : original.apply(this, args),
+            () => original.apply(this, args));
+        };
+      };
+      wrap(Element.prototype, 'requestFullscreen');
+      wrap(Element.prototype, 'webkitRequestFullscreen');
+      wrap(Element.prototype, 'webkitRequestFullScreen');
+      wrap(HTMLVideoElement.prototype, 'webkitEnterFullscreen');
+      wrap(HTMLVideoElement.prototype, 'webkitEnterFullScreen');
+    })();
+    """#
+
     static let source = #"""
     (() => {
       if (window.__streamyVideo) return;
@@ -24,18 +57,25 @@ enum VideoScript {
       const sheetText = `
         html[data-streamy-fill] [data-streamy-primary] { object-fit: cover !important; }
         html[data-streamy-isolate], html[data-streamy-isolate] body { overflow: hidden !important; background: #000 !important; }
-        html[data-streamy-isolate] body * { visibility: hidden !important; }
-        html[data-streamy-isolate] [data-streamy-primary] { visibility: visible !important; }
-        html[data-streamy-isolate] [data-streamy-primary] {
+        html[data-streamy-isolate] body *:not([data-streamy-player], [data-streamy-player] *, [data-streamy-primary]) { visibility: hidden !important; }
+        html[data-streamy-isolate=""] [data-streamy-primary], html[data-streamy-isolate] [data-streamy-player] { visibility: visible !important; }
+        html[data-streamy-isolate] [data-streamy-player] {
+          position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
+          max-width: none !important; max-height: none !important; margin: 0 !important; border: 0 !important;
+          padding: 0 !important; z-index: 2147483647 !important; background: #000 !important;
+        }
+        html[data-streamy-isolate=""] [data-streamy-player] [data-streamy-primary] { z-index: auto !important; }
+        html[data-streamy-isolate=""] [data-streamy-primary] {
           position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
           max-width: none !important; max-height: none !important; margin: 0 !important; transform: none !important;
           translate: none !important; scale: none !important; rotate: none !important; zoom: 1 !important;
           z-index: 2147483647 !important; background: #000 !important; object-fit: contain !important;
         }
+        html[data-streamy-isolate=""][data-streamy-isolate-fill] [data-streamy-primary] { object-fit: cover !important; }
       `;
       installStyles(sheetText);
 
-      const config = { fill: true, active: true, inlineFill: false, isolate: false };
+      const config = { fill: true, active: true, inlineFill: false, isolate: false, isolateFill: false, isolatePlayer: false };
       let primary = null;
       let fillStyles = null;
       const fillObserver = new MutationObserver(() => updateInlineFill());
@@ -124,10 +164,49 @@ enum VideoScript {
         fillObserver.observe(primary, { attributes: true, attributeFilter: ['style'] });
       }
 
-      // Ancestors with transforms, filters, containment, or their own stacking order trap a fixed-position
+      // Ancestors with transforms, filters, containment, clipping, or their own stacking order trap a fixed-position
       // video inside the page layout. While isolated, those properties are neutralized and later restored.
-      const ISOLATE_OVERRIDES = { transform: 'none', translate: 'none', scale: 'none', rotate: 'none', zoom: '1', filter: 'none', 'backdrop-filter': 'none', contain: 'none', 'container-type': 'normal', 'content-visibility': 'visible', 'will-change': 'auto', perspective: 'none', 'z-index': '2147483647', 'clip-path': 'none', mask: 'none' };
+      const ISOLATE_OVERRIDES = { transform: 'none', translate: 'none', scale: 'none', rotate: 'none', zoom: '1', filter: 'none', 'backdrop-filter': 'none', contain: 'none', 'container-type': 'normal', 'content-visibility': 'visible', 'will-change': 'auto', perspective: 'none', 'z-index': '2147483647', 'clip-path': 'none', mask: 'none', overflow: 'visible', 'border-radius': '0' };
+      // Between the pinned player and the video, providers keep their own aspect-ratio boxes (YouTube's player
+      // stays 16:9 inside a taller screen, lifting its controls). Stretch those boxes to the player too.
+      const PLAYER_PATH_OVERRIDES = { width: '100%', height: '100%', 'max-width': 'none', 'max-height': 'none', 'min-height': '0', padding: '0', margin: '0' };
       let isolatedAncestors = [];
+      let player = null;
+      // An embedded frame that isolates its video asks this document to pin the frame element itself.
+      let isolatingFrame = null;
+      let notifiedParent = false;
+      const parentOf = node => node.parentElement || node.getRootNode?.().host || null;
+
+      // The provider's player box: the highest ancestor that still closely wraps the video, so its controls stay usable.
+      function findPlayer() {
+        const video = primary.getBoundingClientRect();
+        const area = video.width * video.height;
+        let found = null;
+        for (let element = parentOf(primary); element && element !== root && element !== document.body; element = parentOf(element)) {
+          const box = element.getBoundingClientRect();
+          if (box.left > video.left + 2 || box.top > video.top + 2 || box.right < video.right - 2 || box.bottom < video.bottom - 2) continue;
+          if (box.width * box.height > area * 1.5) break;
+          found = element;
+        }
+        return found;
+      }
+
+      function notifyParent(isolated) {
+        if (window === window.top || notifiedParent === isolated) return;
+        notifiedParent = isolated;
+        try { window.parent.postMessage({ streamyIsolateFrame: isolated }, '*'); } catch (_) {}
+      }
+      window.addEventListener('message', event => {
+        if (typeof event.data?.streamyIsolateFrame !== 'boolean') return;
+        const frame = Array.from(document.querySelectorAll('iframe, frame')).find(element => element.contentWindow === event.source);
+        if (!frame) return;
+        if (event.data.streamyIsolateFrame) isolatingFrame = frame;
+        else if (isolatingFrame === frame) isolatingFrame = null;
+        else return;
+        updateIsolation();
+      });
+      window.addEventListener('pagehide', () => notifyParent(false));
+
       function restoreIsolation() {
         for (const { element, saved } of isolatedAncestors) {
           for (const [name, value] of Object.entries(saved)) {
@@ -136,15 +215,29 @@ enum VideoScript {
           }
         }
         isolatedAncestors = [];
+        if (player) player.removeAttribute('data-streamy-player');
+        player = null;
+        root.removeAttribute('data-streamy-isolate');
       }
       function updateIsolation() {
         restoreIsolation();
-        // Only the frame that owns the video hides its page; a parent page keeps its embedded player visible.
-        root.toggleAttribute('data-streamy-isolate', config.isolate && !!primary);
-        if (!config.isolate || !primary) return;
-        for (let element = primary.parentElement; element && element !== root; element = element.parentElement) {
+        // Swift isolates only the frame that owns the active video; its parents pin the frame element instead.
+        const anchor = isolatingFrame?.isConnected ? isolatingFrame : (config.isolate ? primary : null);
+        notifyParent(!!anchor);
+        if (!anchor) return;
+        // Measure before isolating: the page's own layout identifies the player box.
+        player = anchor === isolatingFrame ? anchor : (config.isolatePlayer ? findPlayer() : null);
+        if (player) player.setAttribute('data-streamy-player', '');
+        // "frame" pins only the embedded frame; this document's own video stays hidden.
+        root.setAttribute('data-streamy-isolate', anchor === isolatingFrame ? 'frame' : '');
+        // Rounded overflow clips (YouTube's player) still crop a fixed video in WebKit; cross shadow roots too.
+        for (let element = anchor === primary ? parentOf(primary) : anchor; element && element !== root; element = parentOf(element)) {
           const saved = {};
-          for (const [name, value] of Object.entries(ISOLATE_OVERRIDES)) {
+          // Inside the pinned player, keep the provider's stacking so its controls stay above the video.
+          const insidePlayer = player && element !== player && player.contains(element);
+          const overrides = insidePlayer ? { ...ISOLATE_OVERRIDES, ...PLAYER_PATH_OVERRIDES } : ISOLATE_OVERRIDES;
+          for (const [name, value] of Object.entries(overrides)) {
+            if (insidePlayer && name === 'z-index') continue;
             saved[name] = { value: element.style.getPropertyValue(name), priority: element.style.getPropertyPriority(name) };
             element.style.setProperty(name, value, 'important');
           }
@@ -226,7 +319,7 @@ enum VideoScript {
           if (primary) primary.setAttribute('data-streamy-primary', '');
         }
         updateInlineFill();
-        if (config.isolate && (!primary !== !root.hasAttribute('data-streamy-isolate') || (primary && !isolatedAncestors.length))) updateIsolation();
+        if (config.isolate && !isolatingFrame && (!primary !== !root.hasAttribute('data-streamy-isolate') || (primary && !isolatedAncestors.length))) updateIsolation();
         const nextKey = primary ? location.href + '|' + primary.currentSrc : '';
         if (mediaKey !== nextKey) { mediaKey = nextKey; mediaIsLive = false; stalls = 0; waiting = false; }
         scheduleReport();
@@ -241,7 +334,10 @@ enum VideoScript {
         if (typeof next.fill === 'boolean') config.fill = next.fill;
         if (typeof next.inlineFill === 'boolean') config.inlineFill = next.inlineFill;
         if (typeof next.isolate === 'boolean') config.isolate = next.isolate;
+        if (typeof next.isolateFill === 'boolean') config.isolateFill = next.isolateFill;
+        if (typeof next.isolatePlayer === 'boolean') config.isolatePlayer = next.isolatePlayer;
         root.toggleAttribute('data-streamy-fill', config.fill);
+        root.toggleAttribute('data-streamy-isolate-fill', config.isolateFill);
         updateIsolation();
         scan();
       }
