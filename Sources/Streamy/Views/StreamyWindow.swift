@@ -94,14 +94,7 @@ struct StreamyWindow: View {
         ContentView(store: store, favorites: workspace.favorites, catalog: catalog, restoresSession: restoresSession)
             .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
             .onOpenURL { url in
-                guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-                      let host = url.host?.lowercased(),
-                      let service = store.services.first(where: { service in
-                          service.allowedHostSuffixes.contains { domain in
-                              guard domain != "accounts.google.com", !["amazon.com", "amazon.in", "amazon.co.uk"].contains(domain) else { return false }
-                              return host == domain || host.hasSuffix("." + domain)
-                          }
-                      }) else { return }
+                guard let service = LinkHandoff.service(for: url, in: store.services) else { return }
                 store.open(url, in: service)
             }
             .background(WindowLifecycle(onAttach: { workspace.attach($0, to: store, id: id) }, onActivate: { workspace.activate(store) }, onClose: { workspace.close(store) }, onFullscreenTransition: { store.setFullscreenTransitioning($0) }))
@@ -110,7 +103,11 @@ struct StreamyWindow: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in store.flushHistory() }
             .onReceive(NotificationCenter.default.publisher(for: CatalogStore.credentialsChanged)) { _ in catalog.refreshCredentials() }
-            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in store.sourcesChanged() }
+            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+                store.sourcesChanged()
+                LinkHandoff.publish(store.services)
+            }
+            .onAppear { LinkHandoff.publish(store.services) }
     }
 }
 
