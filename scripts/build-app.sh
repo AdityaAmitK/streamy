@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the release binary and assembles an ad-hoc signed build/Streamy.app.
+# Builds the release binary and assembles build/Streamy.app.
+# Set STREAMY_SIGNING_IDENTITY to an explicit certificate SHA1; defaults to ad-hoc.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -63,7 +64,7 @@ PLIST
 
 printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 
-codesign --force --deep -s - "$APP_DIR"
+codesign --force --deep -s "${STREAMY_SIGNING_IDENTITY:--}" "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
 
 echo "Built $APP_DIR"
