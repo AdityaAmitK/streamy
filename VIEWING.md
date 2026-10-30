@@ -79,7 +79,7 @@ Official contract: https://docs.movieofthenight.com/resource/shows and https://g
 
 ## Playback layout corrections
 
-Zoom to Fill is now on by default for every source; an explicit per-source override remains available. Window auto-fitting defaults to off, matching its menu setting, so a short or vertical video does not unexpectedly resize the entire app. Viewing mode keeps the same NavigationSplitView/detail host and persistent web view, changing only sidebar visibility. Forced fixed-position theater CSS was removed because it can conflict with provider clipping and player layout.
+Zoom to Fill is now on by default for every source; an explicit per-source override remains available. Streamy never resizes the window to match a video; Fit Window to Video and Auto-Fit were removed so playback, ads, and previews cannot move or resize the app. Viewing mode keeps the same NavigationSplitView/detail host and persistent web view, changing only sidebar visibility. Forced fixed-position theater CSS was removed because it can conflict with provider clipping and player layout.
 
 Browsing uses a single compact navigation row. Transport controls live in an adaptive bottom overlay, with secondary actions in the overflow menu. The web content respects the window safe area. TMDB and availability attribution appear only in Settings → Credits.
 
@@ -184,7 +184,7 @@ Recommended manual acceptance: play in window A on one display, use ⌘N for B, 
 
 Actual player fullscreen is enabled again. Streamy's Full Screen Video action (⌥⌘F) requests fullscreen on the focused source's video/frame; provider fullscreen buttons work through WebKit. Full Screen Window and the standard macOS window shortcut (⌃⌘F) remain distinct operations. The earlier change disabling element fullscreen has been reverted because it enlarged the app without expanding the video.
 
-WKWebView.fullscreenState is observed explicitly. As documented in the SDK, WebKit moves the web view into its fullscreen window and leaves a placeholder. The native host does not reparent, size, or redraw the player during entering/fullscreen/exiting states; it resumes normal attachment/layout after WebKit restores the view. Auto-fit and mini-player also respect the native player fullscreen state. Presentation-window focus routes commands/media keys back to the correct owning app session, including a fullscreen watchalong. ⌘W exits player fullscreen first. Moving a watchalong between windows requires exiting fullscreen first.
+WKWebView.fullscreenState is observed explicitly. As documented in the SDK, WebKit moves the web view into its fullscreen window and leaves a placeholder. The native host does not reparent, size, or redraw the player during entering/fullscreen/exiting states; it resumes normal attachment/layout after WebKit restores the view. Mini-player also respects the native player fullscreen state. Presentation-window focus routes commands/media keys back to the correct owning app session, including a fullscreen watchalong. ⌘W exits player fullscreen first. Moving a watchalong between windows requires exiting fullscreen first.
 
 Launch navigation runs once per window session, so view reappearance during fullscreen cannot restore another window's recently saved Home/source selection. Independent window identities, explicit new-window display placement, disabled automatic tabbing/tiling, and transition guards remain in place. macOS controls Space switching.
 

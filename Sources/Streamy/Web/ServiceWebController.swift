@@ -52,18 +52,15 @@ final class ServiceWebController {
     @ObservationIgnored private let delegate: ServiceWebDelegate
     @ObservationIgnored private let onPageChange: @MainActor (StreamingService, String, URL) -> Void
     @ObservationIgnored private let onVideoUpdate: @MainActor (StreamingService, VideoState) -> Void
-    @ObservationIgnored private let onVideoStart: @MainActor (StreamingService, VideoState) -> Void
 
     init(
         service: StreamingService,
         route: @escaping @MainActor (RouteDecision, URL) -> Void,
         onPageChange: @escaping @MainActor (StreamingService, String, URL) -> Void,
-        onVideoUpdate: @escaping @MainActor (StreamingService, VideoState) -> Void,
-        onVideoStart: @escaping @MainActor (StreamingService, VideoState) -> Void
+        onVideoUpdate: @escaping @MainActor (StreamingService, VideoState) -> Void
     ) {
         self.service = service
         self.onPageChange = onPageChange
-        self.onVideoStart = onVideoStart
         self.onVideoUpdate = onVideoUpdate
         self.title = service.displayName
         self.fillsVideo = UserDefaults.standard.object(forKey: VideoPreferences.fillKey(for: service)) as? Bool ?? true
@@ -158,7 +155,6 @@ final class ServiceWebController {
                 activeFrameID = state.frameID
                 if frameChanged && (isolatesVideo || fillsDisplay) { applyVideoSettings() }
             } else if video.hasVideo && activeFrameID != state.frameID { return }
-            let previous = video
             video = state
             updatePlaybackHealth(state)
             if !isAwaitingResume, state.errorCode == nil, state.hasVideo, service.isViewingPage(state.pageURL ?? currentURL, video: state),
@@ -172,8 +168,6 @@ final class ServiceWebController {
                 pendingLivePause = false
                 command("pause")
             }
-            // Resuming after a pause keeps the same video, so only a new video or a new frame size counts.
-            let isNewVideo = !previous.hasVideo || previous.videoWidth != state.videoWidth || previous.videoHeight != state.videoHeight
             if let pending = pendingResume, Date() > pending.deadline {
                 pendingResume = nil
                 commandMessage = "The service did not expose the saved episode in time. Resume using its player controls."
@@ -188,9 +182,6 @@ final class ServiceWebController {
                     command("position", value: pending.position)
                 }
                 command(pending.play ? "play" : "pause")
-            }
-            if state.hasVideo, state.playing, isNewVideo {
-                onVideoStart(service, state)
             }
         }
     }

@@ -43,13 +43,6 @@ struct VideoState: Equatable, Sendable {
         }
         return Duration.seconds(position).formatted(.time(pattern: .hourMinuteSecond))
     }
-
-
-    /// Width divided by height of the video's intrinsic frame, or nil before metadata has loaded.
-    var aspectRatio: CGFloat? {
-        guard videoWidth > 0, videoHeight > 0 else { return nil }
-        return CGFloat(videoWidth) / CGFloat(videoHeight)
-    }
 }
 
 /// A decoded message from the page script.
@@ -146,7 +139,6 @@ final class FullscreenRouteProxy: NSObject, WKScriptMessageHandlerWithReply {
 
 /// Persisted video preferences. Zoom to Fill is per service; the others apply to every service.
 enum VideoPreferences {
-    static let autoFitKey = "videoAutoFitWindow"
     static let entireDisplayKey = "videoUsesEntireDisplay"
 
     static var usesEntireDisplay: Bool {
@@ -156,11 +148,6 @@ enum VideoPreferences {
 
     static func fillKey(for service: StreamingService) -> String {
         "videoFill.\(service.rawValue)"
-    }
-
-    static var autoFitWindow: Bool {
-        get { UserDefaults.standard.object(forKey: autoFitKey) as? Bool ?? false }
-        set { UserDefaults.standard.set(newValue, forKey: autoFitKey) }
     }
 }
 
@@ -217,55 +204,5 @@ final class EdgeToEdgeVideoWindow: NSWindow {
             return
         }
         super.sendEvent(event)
-    }
-}
-
-/// Resizes the window so the web view matches a video's aspect ratio.
-enum WindowFitter {
-    /// Keeps the web view's current width and adjusts its height. If that height does not fit on screen,
-    /// the width is reduced instead. The window's top edge stays put. Returns false when nothing changed.
-    @MainActor
-    @discardableResult
-    static func fit(webView: WKWebView, aspectRatio: CGFloat) -> Bool {
-        guard aspectRatio > 0, webView.fullscreenState == .notInFullscreen,
-              let window = webView.window,
-              !window.styleMask.contains(.fullScreen),
-              let contentView = window.contentView,
-              let screen = window.screen ?? NSScreen.main else { return false }
-
-        let webSize = webView.frame.size
-        guard webSize.width > 0, webSize.height > 0 else { return false }
-        let contentSize = contentView.bounds.size
-        // Everything in the content view that is not the web view, such as the sidebar.
-        let insetWidth = contentSize.width - webSize.width
-        let insetHeight = contentSize.height - webSize.height
-        // Everything outside the content view, such as the title bar and window border.
-        let frame = window.frame
-        let frameWidth = frame.width - contentSize.width
-        let frameHeight = frame.height - contentSize.height
-
-        let visible = screen.visibleFrame
-        let maxWebHeight = visible.height - frameHeight - insetHeight
-        var webWidth = webSize.width
-        var webHeight = webWidth / aspectRatio
-        if webHeight > maxWebHeight {
-            webHeight = max(maxWebHeight, 1)
-            webWidth = webHeight * aspectRatio
-        }
-
-        let newWidth = webWidth + insetWidth + frameWidth
-        let newHeight = webHeight + insetHeight + frameHeight
-        var newFrame = NSRect(x: frame.minX, y: frame.maxY - newHeight, width: newWidth, height: newHeight)
-        if newFrame.maxX > visible.maxX { newFrame.origin.x = visible.maxX - newFrame.width }
-        newFrame.origin.x = max(newFrame.origin.x, visible.minX)
-        newFrame.origin.y = max(newFrame.origin.y, visible.minY)
-
-        guard abs(newFrame.width - frame.width) > 1 || abs(newFrame.height - frame.height) > 1 else { return false }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.35
-            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            window.animator().setFrame(newFrame, display: true)
-        }
-        return true
     }
 }

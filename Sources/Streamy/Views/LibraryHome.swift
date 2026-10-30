@@ -15,6 +15,7 @@ struct LibraryHome: View {
     @AppStorage("homeTipsDismissed") private var tipsDismissed = false
     @State private var undoItem: PlaybackItem?
     @State private var expandedShelf: GenreShelf?
+    @State private var notice: CatalogNotice?
 
     private var services: [StreamingService] {
         StreamingService.ordered(serviceOrder).filter { store.services.contains($0) && visible.split(separator: ",").contains(Substring($0.rawValue)) }
@@ -73,6 +74,7 @@ struct LibraryHome: View {
                 }
             }
         }
+        .catalogNotice($notice)
         .task(id: discoveryTask) { await catalog.discover(country: country, sources: services, filter: filterService, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue)) }
         .task(id: "\(catalog.configured):\(catalog.followed.map(\.key).joined(separator: ","))") { await catalog.refreshUpcoming() }
         .task {
@@ -296,6 +298,7 @@ struct LibraryHome: View {
                 Shelf {
                     ForEach(titles, id: \.key) { title in
                         CardButton(action: { selectedTitle = title }, onDwell: { catalog.prefetch(title, country: country) })  { CatalogPoster(title: title, showsKind: showsKind) }
+                            .catalogTitleMenu(title, catalog: catalog, store: store, favorites: favorites, country: country, notice: $notice) { selectedTitle = title }
                     }
                 }
             }
@@ -335,6 +338,7 @@ struct LibraryHome: View {
                             }
                             .accessibilityLabel("Number \(index + 1), \(title.displayTitle), \(title.year)")
                         }
+                        .catalogTitleMenu(title, catalog: catalog, store: store, favorites: favorites, country: country, notice: $notice) { selectedTitle = title }
                     }
                 }
             }
@@ -389,7 +393,11 @@ struct LibraryHome: View {
             Shelf {
                 ForEach(catalog.followed) { title in
                     CardButton(action: { selectedTitle = title }, onDwell: { catalog.prefetch(title, country: country) })  { CatalogPoster(title: title) }
-                        .contextMenu { Button("Unfollow") { catalog.toggleFollow(title) } }
+                        .catalogTitleMenu(title, catalog: catalog, store: store, favorites: favorites, country: country, notice: $notice) {
+                            selectedTitle = title
+                        } extra: {
+                            Button("Unfollow") { catalog.toggleFollow(title) }
+                        }
                 }
             }
             if let error = catalog.upcomingError { Text(error).font(.subheadline).foregroundStyle(.secondary) }
@@ -556,6 +564,7 @@ private struct ShelfGrid: View {
     let favorites: FavoritesStore
     @AppStorage("catalogCountry") private var country = "IN"
     @State private var selected: CatalogTitle?
+    @State private var notice: CatalogNotice?
     @Environment(\.dismiss) private var dismiss
     @State private var size: CGSize = {
         let window = (NSApp.keyWindow ?? NSApp.mainWindow)?.frame.size ?? CGSize(width: 1280, height: 860)
@@ -579,11 +588,13 @@ private struct ShelfGrid: View {
                         CardButton(action: { selected = title }, onDwell: { catalog.prefetch(title, country: country) }) {
                             CatalogPoster(title: title, showsKind: true)
                         }
+                        .catalogTitleMenu(title, catalog: catalog, store: store, favorites: favorites, country: country, notice: $notice) { selected = title }
                     }
                 }
                 .padding(24)
             }
         }
+        .catalogNotice($notice)
         .frame(width: size.width, height: size.height)
         .sheet(item: $selected) { CatalogDetail(title: $0, catalog: catalog, store: store, favorites: favorites) }
     }

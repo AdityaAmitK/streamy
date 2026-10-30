@@ -46,7 +46,6 @@ struct StreamyCommands: Commands {
     let store: WebViewStore
     let favorites: FavoritesStore
     @AppStorage("serviceOrder") private var serviceOrder = ""
-    @AppStorage(VideoPreferences.autoFitKey) private var autoFitWindow = false
     @AppStorage(VideoPreferences.entireDisplayKey) private var usesEntireDisplay = true
 
     var body: some Commands {
@@ -152,16 +151,6 @@ struct StreamyCommands: Commands {
             ))
             .keyboardShortcut("z", modifiers: [.command, .control])
             .disabled(store.activeVideo?.hasVideo != true)
-
-            Button("Fit Window to Video") { store.fitWindowToVideo() }
-                .keyboardShortcut("f", modifiers: [.command, .control, .shift])
-                .disabled(store.activeVideo?.aspectRatio == nil || store.activeVideo?.inFullscreen == true)
-
-            Divider()
-
-            Toggle("Auto-Fit Window to Video", isOn: $autoFitWindow)
-
-
         }
     }
 }
