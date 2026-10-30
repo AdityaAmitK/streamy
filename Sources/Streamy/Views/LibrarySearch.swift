@@ -15,6 +15,7 @@ struct LibrarySearch: View {
     @State private var youtube = YouTubeSearch()
     @State private var youtubeQuery = ""
     @State private var selectedTitle: CatalogTitle?
+    @State private var notice: CatalogNotice?
     @State private var focusRequest = 1
     @AppStorage("searchScope") private var scope = SearchScope.all
     @AppStorage("serviceOrder") private var serviceOrder = ""
@@ -74,6 +75,7 @@ struct LibrarySearch: View {
             }
         }
         .libraryCanvas()
+        .catalogNotice($notice)
         .onAppear { focusRequest += 1 }
         .task(id: "\(term):\(catalog.configured)") {
             do { try await Task.sleep(for: .milliseconds(350)); try Task.checkCancellation(); await catalog.search(term) }
@@ -114,6 +116,7 @@ struct LibrarySearch: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.poster.width, maximum: Layout.poster.width + 16), spacing: 16, alignment: .top)], alignment: .leading, spacing: 20) {
                     ForEach(Array(interleaved(catalog.discoveryFilms, catalog.discoverySeries).filter { CatalogLanguage.selected(languageSelection).map(\.rawValue).contains($0.original_language ?? "") }.prefix(18)), id: \.key) { title in
                         CardButton(action: { selectedTitle = title }, onDwell: { catalog.prefetch(title, country: country) })  { CatalogPoster(title: title, showsKind: true) }
+                            .catalogTitleMenu(title, catalog: catalog, store: store, favorites: favorites, country: country, notice: $notice) { selectedTitle = title }
                     }
                 }
             }
@@ -164,6 +167,7 @@ struct LibrarySearch: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.poster.width, maximum: Layout.poster.width + 16), spacing: 16, alignment: .top)], alignment: .leading, spacing: 20) {
                     ForEach(catalogResults, id: \.key) { title in
                         CardButton(action: { selectedTitle = title }, onDwell: { catalog.prefetch(title, country: country) })  { CatalogPoster(title: title, showsKind: scope == .all) }
+                            .catalogTitleMenu(title, catalog: catalog, store: store, favorites: favorites, country: country, notice: $notice) { selectedTitle = title }
                     }
                 }
                 if catalog.hasMoreSearch && catalog.resultQuery == term {

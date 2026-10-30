@@ -477,7 +477,6 @@ struct ContentView: View {
         add("Full Screen Video", enabled: video.hasVideo && !store.fullscreenTransitioning) { store.toggleFullScreen() }
         add("Full Screen Window", enabled: !store.fullscreenTransitioning) { store.toggleWindowFullScreen() }
         add(store.selectedController.fillsVideo ? "Turn Off Zoom to Fill" : "Zoom to Fill", enabled: video.hasVideo) { store.setFillsVideo(!store.selectedController.fillsVideo) }
-        add("Fit Window to Video", enabled: video.aspectRatio != nil && !video.inFullscreen) { store.fitWindowToVideo() }
         let watchalong = NSMenu(title: "Watchalong")
         watchalong.autoenablesItems = false
         for service in store.services where service != store.selectedService {

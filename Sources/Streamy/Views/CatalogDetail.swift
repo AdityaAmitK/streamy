@@ -35,17 +35,7 @@ struct CatalogDetail: View {
 
     /// Enabled sources the catalog reports for this title, best access type first.
     private var watchSources: [(service: StreamingService, label: String)] {
-        guard let availability else { return [] }
-        var seen = Set<StreamingService>()
-        var result: [(StreamingService, String)] = []
-        for (label, providers) in [("Subscription", availability.flatrate), ("Free", availability.free), ("With ads", availability.ads), ("Rent", availability.rent), ("Buy", availability.buy)] {
-            for provider in providers ?? [] {
-                if let service = store.services.first(where: { $0.matchesWatchProvider(provider.provider_name) }), seen.insert(service).inserted {
-                    result.append((service, label))
-                }
-            }
-        }
-        return result
+        availability?.sources(among: store.services) ?? []
     }
 
     private func exactLink(for service: StreamingService) -> StreamingDestination? {

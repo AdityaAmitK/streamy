@@ -104,6 +104,20 @@ struct RegionalAvailability: Decodable, Sendable {
     let ads: [CatalogProvider]?
     let rent: [CatalogProvider]?
     let buy: [CatalogProvider]?
+
+    /// Enabled sources that list this title, best access type first.
+    func sources(among services: [StreamingService]) -> [(service: StreamingService, label: String)] {
+        var seen = Set<StreamingService>()
+        var result: [(service: StreamingService, label: String)] = []
+        for (label, providers) in [("Subscription", flatrate), ("Free", free), ("With ads", ads), ("Rent", rent), ("Buy", buy)] {
+            for provider in providers ?? [] {
+                if let service = services.first(where: { $0.matchesWatchProvider(provider.provider_name) }), seen.insert(service).inserted {
+                    result.append((service, label))
+                }
+            }
+        }
+        return result
+    }
 }
 
 struct UpcomingEpisode: Identifiable, Sendable {

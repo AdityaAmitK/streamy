@@ -168,7 +168,7 @@ final class WebViewStore {
             self?.sessions.recordPage(service: service, title: title, url: url)
         }, onVideoUpdate: { [weak self] service, state in
             self?.handleVideoUpdate(service, state)
-        }, onVideoStart: { [weak self] service, _ in self?.handleVideoStart(service) })
+        })
         if let saved = sessions.source(service) { controller.restoreSession(saved) }
         controller.onPresentationChange = { [weak self, weak controller] in
             if controller?.presentationWindow?.isKeyWindow == true { self?.onActivate?() }
@@ -483,17 +483,6 @@ final class WebViewStore {
         selectedController.setFillsVideo(enabled)
     }
 
-    /// Resizes the window to the selected service's video. Does nothing when no video or in full screen.
-    func fitWindowToVideo() {
-        guard !fullscreenTransitioning, selectedController.fullscreenState == .notInFullscreen else { return }
-        guard companionService == nil || companionDetached else {
-            selectedController.showMessage("Detach or close the watchalong before fitting the window to one video.")
-            return
-        }
-        guard let video = activeVideo, !video.inFullscreen, let aspectRatio = video.aspectRatio else { return }
-        WindowFitter.fit(webView: selectedController.webView, aspectRatio: aspectRatio)
-    }
-
     private func handleVideoUpdate(_ service: StreamingService, _ state: VideoState) {
         let controller = controller(for: service)
         if !controller.isAwaitingResume {
@@ -564,11 +553,6 @@ final class WebViewStore {
             }
             remoteTargets.append((command, target))
         }
-    }
-
-    private func handleVideoStart(_ service: StreamingService) {
-        guard !fullscreenTransitioning, VideoPreferences.autoFitWindow, service == selectedService, companionService == nil || companionDetached else { return }
-        fitWindowToVideo()
     }
 
     // MARK: Routing
