@@ -25,7 +25,7 @@ struct CatalogTitleMenu: View {
 
     var body: some View {
         if saved.isEmpty {
-            Button("Add to Watchlist", systemImage: "bookmark") { Task { await saveToBestSource() } }
+            Button("Add to Watchlist", systemImage: "bookmark") { save(in: nil) }
             Menu("Add to Watchlist From") {
                 ForEach(orderedServices) { service in Button(service.displayName) { save(in: service) } }
             }
@@ -39,21 +39,60 @@ struct CatalogTitleMenu: View {
         Button("Show Details", systemImage: "info.circle", action: onOpen)
     }
 
-    private func saveToBestSource() async {
-        let availability = try? await catalog.availability(for: title, country: country)
-        guard let service = availability?.sources(among: store.services).first?.service else {
-            onNotice(CatalogNotice(text: "No enabled source lists this title. Choose one from Add to Watchlist From.", isConfirmation: false))
-            return
+    private func save(in service: StreamingService?) {
+        Task {
+            let notice = await CatalogWatchlist.save(title, in: service, catalog: catalog, store: store, favorites: favorites,
+                                                     country: country, onProgress: onNotice)
+            onNotice(notice)
         }
-        save(in: service)
+    }
+}
+
+/// Saves catalog titles with the provider's own title page rather than a search.
+@MainActor
+enum CatalogWatchlist {
+    /// Gets the exact link from Movie of the Night (cached for a week, otherwise one counted request) and saves it.
+    /// With no `preferred` source, the best listed enabled source is used. Falls back to the source's search page
+    /// only when no exact link is available, and says why.
+    static func save(_ title: CatalogTitle, in preferred: StreamingService?, catalog: CatalogStore, store: WebViewStore,
+                     favorites: FavoritesStore, country: String, onProgress: (CatalogNotice) -> Void) async -> CatalogNotice {
+        let links = catalog.destinations
+        var options: [StreamingDestination] = []
+        var lookupError: String?
+        if links.configured {
+            if links.cachedResult(title, country: country)?.stale != false {
+                onProgress(CatalogNotice(text: "Finding the provider link…", isConfirmation: false))
+            }
+            do { options = try await links.lookup(title, country: country).options }
+            catch { lookupError = error.localizedDescription }
+        }
+        let exact = options.compactMap { option -> (service: StreamingService, url: URL, rank: Int)? in
+            guard let url = option.url, let service = store.source(for: option), preferred == nil || service == preferred else { return nil }
+            return (service, url, accessRank(option.type))
+        }
+        .enumerated().min { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }?.element
+        if let exact {
+            let added = withAnimation(.snappy) { favorites.add(title: title.displayTitle, service: exact.service, url: exact.url, artwork: title.artwork) }
+            return CatalogNotice(text: added ? "Saved to Watchlist · \(exact.service.displayName)" : "Already in your Watchlist")
+        }
+
+        var fallback = preferred
+        if fallback == nil { fallback = (try? await catalog.availability(for: title, country: country))?.sources(among: store.services).first?.service }
+        guard let service = fallback else {
+            return CatalogNotice(text: lookupError ?? "No enabled source lists this title. Choose one from Add to Watchlist From.", isConfirmation: false)
+        }
+        let added = withAnimation(.snappy) {
+            favorites.add(title: title.displayTitle, service: service, url: service.searchURL(for: title.displayTitle), artwork: title.artwork)
+        }
+        guard added else { return CatalogNotice(text: "Already in your Watchlist") }
+        let reason = lookupError ?? (links.configured ? "No direct \(service.displayName) link is listed for this title."
+                                                      : "Add a Movie of the Night key in Settings for direct links.")
+        return CatalogNotice(text: "Saved with a \(service.displayName) search link. \(reason)", isConfirmation: false)
     }
 
-    /// Saves an exact provider link when one is already cached; never spends a paid link lookup.
-    private func save(in service: StreamingService) {
-        let url = catalog.destinations.cachedResult(title, country: country)?.options
-            .first { store.source(for: $0) == service && $0.url != nil }?.url ?? service.searchURL(for: title.displayTitle)
-        let added = withAnimation(.snappy) { favorites.add(title: title.displayTitle, service: service, url: url, artwork: title.artwork) }
-        onNotice(CatalogNotice(text: added ? "Saved to Watchlist · \(service.displayName)" : "Already in your Watchlist"))
+    /// Included-with-membership links first, then free, add-on, rent, and buy.
+    private static func accessRank(_ type: String) -> Int {
+        ["subscription", "free", "addon", "rent", "buy"].firstIndex(of: type) ?? 5
     }
 }
 

@@ -39,7 +39,7 @@ struct DestinationResult: Sendable {
     let note: String?
 }
 
-/// Paid availability lookups are called only from an opened title's detail view.
+/// Paid availability lookups run only on an explicit action: checking a title's links or saving it to the watchlist.
 /// Owns the request lifetime so closing/reopening a sheet cannot duplicate a charged request.
 @MainActor @Observable
 final class StreamingDestinationsStore {
