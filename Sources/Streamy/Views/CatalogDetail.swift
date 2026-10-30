@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Browsing loads catalog metadata only. Paid link checks require an explicit button action.
+/// Browsing loads catalog metadata only. Paid link checks require an explicit action: checking links or saving.
 struct CatalogDetail: View {
     let title: CatalogTitle
     let catalog: CatalogStore
@@ -21,7 +21,7 @@ struct CatalogDetail: View {
     @State private var error: String?
     @State private var showsGuide = false
     @State private var expandedSynopsis = false
-    @State private var savedMessage: String?
+    @State private var notice: CatalogNotice?
     @Environment(\.dismiss) private var dismiss
 
     /// Fits inside the window it is presented from, up to a comfortable reading size.
@@ -78,22 +78,7 @@ struct CatalogDetail: View {
             .padding(14)
             .help("Close").accessibilityLabel("Close")
         }
-        .overlay(alignment: .bottom) {
-            if let savedMessage {
-                Label(savedMessage, systemImage: "checkmark.circle.fill")
-                    .font(.callout.weight(.medium))
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
-                    .padding(.bottom, 18)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .task(id: savedMessage) {
-                        try? await Task.sleep(for: .seconds(2.5))
-                        withAnimation { self.savedMessage = nil }
-                    }
-            }
-        }
-        .animation(.snappy, value: savedMessage)
+        .catalogNotice($notice)
         .frame(width: sheetSize.width, height: sheetSize.height)
         .task(id: title.key) { await loadMetadata() }
         .task(id: "\(title.key):\(country):\(catalog.destinations.revision)") { await loadAvailability() }
@@ -200,9 +185,13 @@ struct CatalogDetail: View {
     }
 
     private func save(in service: StreamingService) {
-        let url = exactLink(for: service)?.url ?? service.searchURL(for: title.displayTitle)
-        savedMessage = favorites.add(title: title.displayTitle, service: service, url: url, artwork: title.artwork)
-            ? "Saved to Watchlist" : "Already in your Watchlist"
+        let requestedCountry = country
+        Task {
+            notice = await CatalogWatchlist.save(title, in: service, catalog: catalog, store: store, favorites: favorites,
+                                                 country: requestedCountry, onProgress: { notice = $0 })
+            // Show the links the save just fetched.
+            if country == requestedCountry { destinationResult = catalog.destinations.cachedResult(title, country: requestedCountry) ?? destinationResult }
+        }
     }
 
     private func synopsis(_ overview: String) -> some View {
@@ -391,7 +380,7 @@ struct CatalogDetail: View {
             Spacer()
             if let source, let url = option.url {
                 Button {
-                    savedMessage = favorites.add(title: title.displayTitle, service: source, url: url, artwork: title.artwork) ? "Saved the exact provider link to your watchlist." : "Already in your watchlist."
+                    notice = CatalogNotice(text: favorites.add(title: title.displayTitle, service: source, url: url, artwork: title.artwork) ? "Saved the exact provider link to your watchlist." : "Already in your watchlist.")
                 } label: { Image(systemName: favorites.contains(url: url) ? "bookmark.fill" : "bookmark") }
                     .buttonStyle(.borderless)
                     .help("Save this link to your watchlist").accessibilityLabel("Save \(option.service.name) link")
