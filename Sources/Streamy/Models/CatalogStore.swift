@@ -138,23 +138,46 @@ final class CatalogStore {
     private(set) var discoverySeries: [CatalogTitle] = []
     @ObservationIgnored private var genreNames: [String: [Int: String]] = [:]
 
-    /// Group the already filtered discovery pool; genre rows never spend destination API quota.
-    var discoveryGenres: [GenreShelf] {
-        var groups: [String: [CatalogTitle]] = [:]
-        for title in discoveryFilms + discoverySeries {
-            for id in Set(title.genre_ids ?? []) {
-                if let name = genreNames[title.kind]?[id] { groups[name, default: []].append(title) }
-            }
+    /// Genre rows from the already filtered discovery pool, so they never spend extra requests.
+    /// Each title appears in one place: Top 10 titles stay out of the genre rows, and every other
+    /// title joins a single row.
+    private(set) var discoveryGenres: [GenreShelf] = []
+
+    /// Movie genres that share a row with the matching series genre.
+    private static let sharedGenreNames = [28: "Action & Adventure", 12: "Action & Adventure", 878: "Sci-Fi & Fantasy",
+                                           14: "Sci-Fi & Fantasy", 10752: "War & Politics"]
+
+    private func genreShelves() -> [GenreShelf] {
+        let featured = Set((discoveryFilms.prefix(10) + discoverySeries.prefix(10)).map(\.key))
+        let titles = (discoveryFilms + discoverySeries).filter { !featured.contains($0.key) }.sorted {
+            if $0.popularity == $1.popularity { return $0.key < $1.key }
+            return ($0.popularity ?? 0) > ($1.popularity ?? 0)
         }
-        return groups.filter { $0.value.count >= 2 }.map { name, titles in
-            GenreShelf(name: name, titles: titles.sorted {
-                if $0.popularity == $1.popularity { return $0.key < $1.key }
-                return ($0.popularity ?? 0) > ($1.popularity ?? 0)
-            })
-        }.sorted {
-            if $0.titles.count == $1.titles.count { return $0.name < $1.name }
-            return $0.titles.count > $1.titles.count
-        }.prefix(8).map { $0 }
+        let genres: [[String]] = titles.map { title in
+            var names: [String] = []
+            for id in title.genre_ids ?? [] {
+                let name = title.kind == "movie" ? Self.sharedGenreNames[id] ?? genreNames["movie"]?[id] : genreNames["tv"]?[id]
+                if let name, !names.contains(name) { names.append(name) }
+            }
+            return names
+        }
+        var available = Set(genres.joined())
+        while true {
+            var rows: [String: [CatalogTitle]] = [:]
+            for (title, names) in zip(titles, genres) {
+                // Most popular first, each into whichever of its genres has the fewest titles so far,
+                // so rows fill evenly; ties keep the catalog's first-listed genre.
+                guard let name = names.filter(available.contains).min(by: { rows[$0, default: []].count < rows[$1, default: []].count }) else { continue }
+                rows[name, default: []].append(title)
+            }
+            let kept = rows.filter { $0.value.count >= 5 }.sorted {
+                $0.value.count == $1.value.count ? $0.key < $1.key : $0.value.count > $1.value.count
+            }.prefix(8)
+            let keptNames = Set(kept.map(\.key))
+            if keptNames == available { return kept.map { GenreShelf(name: $0.key, titles: $0.value) } }
+            // Titles from a dropped row move to another of their genres on the next pass.
+            available = keptNames
+        }
     }
 
     private(set) var discoveryScope: DiscoveryScope?
@@ -249,7 +272,7 @@ final class CatalogStore {
         let key = "\(country)|\(sources.map(\.rawValue).joined(separator: ","))|\(filter?.rawValue ?? "")|\(languages.sorted().joined(separator: ","))"
         let hasResults = !discoveryFilms.isEmpty || !discoverySeries.isEmpty
         if !force, genreNames.count == 2, key == discoveryKey, hasResults, Date().timeIntervalSince(discoveryFetchedAt) < 3600 { return }
-        if key != discoveryKey { discoveryFilms = []; discoverySeries = []; discoveryScope = nil }
+        if key != discoveryKey { discoveryFilms = []; discoverySeries = []; discoveryGenres = []; discoveryScope = nil }
         let id = UUID(); discoveryID = id
         discoveryLoading = true; discoveryError = nil
         defer { if discoveryID == id { discoveryLoading = false } }
@@ -290,6 +313,7 @@ final class CatalogStore {
             guard discoveryID == id, configured else { return }
             discoveryFilms = filmResults
             discoverySeries = seriesResults
+            discoveryGenres = genreShelves()
             discoveryScope = scope
             if !loadedGenres { discoveryError = "Some genre shelves couldn’t load. Try again to refresh them." }
             // An error fallback is not cached, so returning to Home tries to personalize again.
@@ -327,12 +351,22 @@ final class CatalogStore {
         if kind == .tv { query.append(URLQueryItem(name: "without_genres", value: "10763,10767")) }
         struct Response: Decodable { let results: [CatalogTitle] }
         // The endpoint accepts one original language per query. Merge the selected languages.
+        // Three pages each give the genre rows enough titles that none has to repeat another row;
+        // only the first page must load, and pages past the end come back empty.
         let baseQuery = query
         let batches = try await withThrowingTaskGroup(of: [CatalogTitle].self) { group in
             for language in languages {
-                group.addTask {
-                    let response: Response = try await self.request("discover/\(kind.rawValue)", query: baseQuery + [URLQueryItem(name: "with_original_language", value: language)])
-                    return response.results
+                for page in 1...3 {
+                    group.addTask {
+                        do {
+                            let response: Response = try await self.request("discover/\(kind.rawValue)", query: baseQuery + [
+                                URLQueryItem(name: "with_original_language", value: language), URLQueryItem(name: "page", value: String(page))])
+                            return response.results
+                        } catch {
+                            if page == 1 || error is CancellationError { throw error }
+                            return []
+                        }
+                    }
                 }
             }
             var titles: [CatalogTitle] = []
@@ -367,7 +401,7 @@ final class CatalogStore {
     }
 
     private func clearDiscovery() {
-        discoveryID = UUID(); discoveryFilms = []; discoverySeries = []; discoveryScope = nil
+        discoveryID = UUID(); discoveryFilms = []; discoverySeries = []; discoveryGenres = []; discoveryScope = nil
         discoveryKey = ""; discoveryError = nil; discoveryLoading = false
     }
 
