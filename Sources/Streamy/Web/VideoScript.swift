@@ -271,8 +271,10 @@ enum VideoScript {
         const playerTitle = Array.from(document.querySelector('[data-uia="video-title"]')?.children || [])
           .map(node => node.textContent.trim()).filter(Boolean).join(' · ');
         const pageTitle = metadata?.title || playerTitle || document.querySelector('meta[property="og:title"]')?.content || document.title;
+        const area = video ? visibleArea(video) : 0;
+        const viewport = Math.max(1, window.innerWidth * window.innerHeight);
         return {
-          kind: 'state', frameID, area: video ? visibleArea(video) : 0,
+          kind: 'state', frameID, area, coverage: Math.round(Math.min(1, area / viewport) * 100) / 100,
           hasVideo: !!video,
           videoWidth: video ? video.videoWidth : 0,
           videoHeight: video ? video.videoHeight : 0,
@@ -325,8 +327,9 @@ enum VideoScript {
         scheduleReport();
       }
 
+      // Suspended (background) sources skip layout work; configure() rescans when they become active.
       function scheduleScan() {
-        if (!scanTimer) scanTimer = setTimeout(scan, SCAN_DELAY_MS);
+        if (!scanTimer && config.active) scanTimer = setTimeout(scan, SCAN_DELAY_MS);
       }
 
       function configure(next) {

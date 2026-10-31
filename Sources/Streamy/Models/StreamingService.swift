@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Synchronization
 
 /// A stable source identity. String coding preserves existing watchlists and history.
 struct StreamingService: RawRepresentable, CaseIterable, Identifiable, Hashable, Codable, Sendable {
@@ -72,10 +73,14 @@ struct StreamingService: RawRepresentable, CaseIterable, Identifiable, Hashable,
         default: .secondary
         }
     }
-    var iconImage: NSImage? {
-        guard let url = Bundle.main.url(forResource: rawValue, withExtension: "png", subdirectory: "ServiceIcons") else { return nil }
-        return NSImage(contentsOf: url)
+    /// Decoded once per source; badges draw on every sidebar, Home, and search render.
+    @MainActor var iconImage: NSImage? {
+        if let cached = Self.icons[rawValue] { return cached }
+        let image = Bundle.main.url(forResource: rawValue, withExtension: "png", subdirectory: "ServiceIcons").flatMap(NSImage.init(contentsOf:))
+        Self.icons[rawValue] = .some(image)
+        return image
     }
+    @MainActor private static var icons: [String: NSImage?] = [:]
     func owns(host: String) -> Bool {
         let host = host.lowercased()
         return allowedHostSuffixes.contains { host == $0 || host.hasSuffix("." + $0) }
@@ -109,9 +114,16 @@ struct SourceDefinition: Codable, Identifiable, Sendable {
     var catalogNames: [String]
     var archived = false
     static let storageKey = "customSources"
+    /// Sources are read on nearly every render and video update; decode only when the stored data changes.
+    private static let cache = Mutex<(data: Data?, sources: [SourceDefinition])>((nil, []))
     static func load() -> [Self] {
-        guard let data = UserDefaults.standard.data(forKey: storageKey) else { return [] }
-        return (try? JSONDecoder().decode([Self].self, from: data)) ?? []
+        let data = UserDefaults.standard.data(forKey: storageKey)
+        return cache.withLock { cached in
+            if cached.data == data { return cached.sources }
+            let sources = data.flatMap { try? JSONDecoder().decode([Self].self, from: $0) } ?? []
+            cached = (data, sources)
+            return sources
+        }
     }
     static func save(_ sources: [Self]) throws {
         UserDefaults.standard.set(try JSONEncoder().encode(sources), forKey: storageKey)

@@ -5,6 +5,8 @@ import WebKit
 struct VideoState: Equatable, Sendable {
     var frameID = ""
     var area = 0.0
+    /// The share of its frame's viewport the video covers (0...1).
+    var coverage = 0.0
     var hasVideo = false
     var videoWidth = 0
     var videoHeight = 0
@@ -59,6 +61,7 @@ enum VideoMessage: Sendable {
             self = .state(VideoState(
                 frameID: dictionary["frameID"] as? String ?? "",
                 area: Self.seconds(dictionary["area"]),
+                coverage: min(1, Self.seconds(dictionary["coverage"])),
                 hasVideo: dictionary["hasVideo"] as? Bool ?? false,
                 videoWidth: dictionary["videoWidth"] as? Int ?? 0,
                 videoHeight: dictionary["videoHeight"] as? Int ?? 0,
@@ -154,7 +157,10 @@ enum VideoPreferences {
 /// Borderless, like IINA's legacy full screen: no AppKit full-screen Space, so the frame is not
 /// limited to the display's safe area and can include the pixels beside the camera housing.
 final class EdgeToEdgeVideoWindow: NSWindow {
+    /// Above menu titles and status items, so the strip beside the camera housing shows video.
+    private static let coverLevel = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
     private let displayNumber: NSNumber?
+    private var focusObservers: [(NotificationCenter, NSObjectProtocol)] = []
     var onExit: (() -> Void)?
     var onKey: (() -> Void)?
 
@@ -167,16 +173,52 @@ final class EdgeToEdgeVideoWindow: NSWindow {
         animationBehavior = .none
         tabbingMode = .disallowed
         // Cover system chrome only inside this display, without app-wide presentation flags.
-        // Stay above both menu titles and status items when another display has focus.
-        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        level = Self.coverLevel
         // Appear over the source window even when it is in its own full-screen Space.
         collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+        let app = NotificationCenter.default, workspace = NSWorkspace.shared.notificationCenter
+        for (center, name) in [(app, NSApplication.didBecomeActiveNotification), (app, NSApplication.didResignActiveNotification),
+                               (workspace, NSWorkspace.didActivateApplicationNotification)] {
+            let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateLevel() }
+            }
+            focusObservers.append((center, token))
+        }
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
     override func becomeKey() { super.becomeKey(); onKey?() }
+
+    /// Ends this presentation. (Not `orderOut`, which AppKit also uses when hiding the app.)
+    func dismiss() {
+        for (center, token) in focusObservers { center.removeObserver(token) }
+        focusObservers.removeAll()
+        orderOut(nil)
+    }
+
+    /// Keep covering the menu bar while another display has focus, but step back to a normal window
+    /// when the app the user switched to has a window on this display, so ⌘Tab never lands behind the video.
+    private func updateLevel() {
+        let cover = NSApp.isActive || !frontmostAppHasWindowOnThisDisplay()
+        let target = cover ? Self.coverLevel : .normal
+        if level != target { level = target }
+    }
+
+    private func frontmostAppHasWindowOnThisDisplay() -> Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              let displayNumber else { return false }
+        let display = CGDisplayBounds(CGDirectDisplayID(displayNumber.uint32Value))
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return windows.contains { info in
+            guard (info[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == app.processIdentifier,
+                  info[kCGWindowLayer as String] as? Int == 0,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds) else { return false }
+            return rect.width > 1 && rect.height > 1 && rect.intersects(display)
+        }
+    }
 
     /// Display configuration changes must not move playback onto another display.
     func refitToOriginalDisplay() -> Bool {

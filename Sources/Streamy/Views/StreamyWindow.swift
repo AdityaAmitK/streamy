@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Observation
 import SwiftUI
 
@@ -57,6 +58,7 @@ final class StreamyWorkspace {
     }
     func makeCatalog() -> CatalogStore { CatalogStore(destinations: destinations, followed: followed) }
     func activate(_ store: WebViewStore) {
+        store.resumeVisibleSource()
         guard activeStore !== store else { return }
         activeStore?.deactivateMediaControls()
         activeStore = store
@@ -103,8 +105,9 @@ struct StreamyWindow: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in store.flushHistory() }
             .onReceive(NotificationCenter.default.publisher(for: CatalogStore.credentialsChanged)) { _ in catalog.refreshCredentials() }
-            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
-                store.sourcesChanged()
+            // Any preference write posts this (often off the main thread); only source changes matter here.
+            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: DispatchQueue.main)) { _ in
+                guard store.sourcesChanged() else { return }
                 LinkHandoff.publish(store.services)
             }
             .onAppear { LinkHandoff.publish(store.services) }

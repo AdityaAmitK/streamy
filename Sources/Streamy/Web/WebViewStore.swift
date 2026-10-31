@@ -177,7 +177,23 @@ final class WebViewStore {
         return controller
     }
 
-    func sourcesChanged() { sourcesRevision += 1 }
+    @ObservationIgnored private var sourcesSignature = WebViewStore.currentSourcesSignature()
+    /// Re-reads sources after a defaults change. Returns false (and re-renders nothing) when sources did not change.
+    @discardableResult func sourcesChanged() -> Bool {
+        let signature = Self.currentSourcesSignature()
+        guard signature != sourcesSignature else { return false }
+        sourcesSignature = signature
+        sourcesRevision += 1
+        return true
+    }
+
+    private static func currentSourcesSignature() -> [String] {
+        let defaults = UserDefaults.standard
+        let services = StreamingService.allCases
+        return [defaults.data(forKey: SourceDefinition.storageKey)?.base64EncodedString() ?? "",
+                defaults.string(forKey: "visibleServices") ?? "", defaults.string(forKey: "serviceOrder") ?? ""] +
+            services.map { defaults.string(forKey: $0.destinationKey) ?? "" }
+    }
 
     func saveSource(_ source: SourceDefinition) throws {
         if companionService?.rawValue == source.id { endWatchalong() }
@@ -450,7 +466,11 @@ final class WebViewStore {
     }
 
     private func openInSafari(_ url: URL) {
-        for service in StreamingService.allCases where service != companionService { controller(for: service).setSuspended(true) }
+        // The source on screen only pauses: a suspended visible page cannot start its next video when the user returns.
+        for service in StreamingService.allCases where service != companionService {
+            if service == selectedService && !showsLibrary { controller(for: service).pauseMedia() }
+            else { controller(for: service).setSuspended(true) }
+        }
         history.flush()
         ExternalLinks.openInSafari(url)
     }
@@ -476,7 +496,20 @@ final class WebViewStore {
 
     /// The selected service's video, or nil on Home and Watchlist.
     var activeVideo: VideoState? {
-        showsHome || showsWatchlist || showsSearch ? nil : selectedController.video
+        showsLibrary ? nil : selectedController.video
+    }
+
+    /// Like `activeVideo`, but only changes when a capability does; menus read this instead of per-second state.
+    var activeAbilities: PlaybackAbilities? {
+        showsLibrary ? nil : selectedController.abilities
+    }
+
+    var showsLibrary: Bool { showsHome || showsWatchlist || showsSearch }
+
+    /// The source on screen must never stay suspended (for example after a trip to Safari), or its next video cannot play.
+    func resumeVisibleSource() {
+        guard !showsLibrary else { return }
+        selectedController.setSuspended(false)
     }
 
     func setFillsVideo(_ enabled: Bool) {

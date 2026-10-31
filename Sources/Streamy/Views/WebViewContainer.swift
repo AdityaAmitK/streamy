@@ -4,6 +4,8 @@ import WebKit
 
 /// Hosts a persistent player without letting ordinary app windows take each other's web views.
 struct WebViewContainer: NSViewRepresentable {
+    /// Posted (object: the web view) when a player leaves Streamy's full-screen window and its original host is gone.
+    static let webViewReturned = Notification.Name("StreamyWebViewReturned")
     let webView: WKWebView
     var allowsWindowTransfer = false
     var contextMenu: (() -> NSMenu)? = nil
@@ -24,6 +26,7 @@ struct WebViewContainer: NSViewRepresentable {
         container.retired = true
         container.fullscreenObservation?.invalidate()
         if let monitor = container.eventMonitor { NSEvent.removeMonitor(monitor); container.eventMonitor = nil }
+        if let token = container.returnObserver { NotificationCenter.default.removeObserver(token); container.returnObserver = nil }
     }
 
     final class HostView: NSView {
@@ -41,6 +44,7 @@ struct WebViewContainer: NSViewRepresentable {
         var retired = false
         var contextMenu: (() -> NSMenu)?
         var eventMonitor: Any?
+        var returnObserver: NSObjectProtocol?
 
         init(webView: WKWebView, allowsWindowTransfer: Bool, contextMenu: (() -> NSMenu)?) {
             self.webView = webView
@@ -48,6 +52,15 @@ struct WebViewContainer: NSViewRepresentable {
             self.contextMenu = contextMenu
             super.init(frame: .zero)
             observeFullscreen()
+            // Posted synchronously on the main thread by `ServiceWebController.exitDisplayFullscreen`.
+            returnObserver = NotificationCenter.default.addObserver(forName: WebViewContainer.webViewReturned, object: nil, queue: nil) { [weak self] note in
+                let returned = (note.object as AnyObject?).map(ObjectIdentifier.init)
+                MainActor.assumeIsolated {
+                    guard let self, !self.retired, returned == ObjectIdentifier(self.webView) else { return }
+                    self.hasAttached = false
+                    self.attachIfReady()
+                }
+            }
             eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { [weak self] event in
                 guard let self, let contextMenu = self.contextMenu,
                       event.type == .rightMouseDown || event.modifierFlags.contains(.control),
