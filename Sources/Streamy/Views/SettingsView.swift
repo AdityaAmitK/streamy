@@ -5,6 +5,7 @@ struct SettingsView: View {
     let catalog: CatalogStore
     let store: WebViewStore
     @AppStorage("automaticViewingMode") private var automaticViewing = true
+    @AppStorage("homeShowsSubscriptions") private var showsSubscriptions = true
     @AppStorage("unloadIdleServices") private var unloadIdle = false
     @AppStorage("catalogCountry") private var country = "IN"
     @State private var managesSources = false
@@ -50,6 +51,12 @@ struct SettingsView: View {
             }
             if let error = store.sessions.error {
                 Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
+            }
+            Section("Home") {
+                Toggle(isOn: $showsSubscriptions) {
+                    Text("Show new videos from YouTube subscriptions")
+                    Text("Uses your YouTube sign-in in Streamy. The list refreshes in the background at most every ten minutes.")
+                }
             }
             Section("Viewing") {
                 Toggle(isOn: $automaticViewing) {
@@ -228,7 +235,10 @@ struct SettingsView: View {
                 }
             }
             store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: targets) {
-                Task { @MainActor in clearMessage = "Website data cleared for \(service.displayName)." }
+                Task { @MainActor in
+                    if service == .youtube { self.store.subscriptions.reset() }
+                    clearMessage = "Website data cleared for \(service.displayName)."
+                }
             }
         }
     }

@@ -13,18 +13,14 @@ struct LibraryHome: View {
     @AppStorage("catalogLanguages") private var languageSelection = "en,hi,mr"
     @State private var selectedTitle: CatalogTitle?
     @AppStorage("homeTipsDismissed") private var tipsDismissed = false
-    @State private var undoItem: PlaybackItem?
+    @AppStorage("homeShowsSubscriptions") private var showsSubscriptions = true
     @State private var expandedShelf: GenreShelf?
     @State private var notice: CatalogNotice?
 
     private var services: [StreamingService] {
         StreamingService.ordered(serviceOrder).filter { store.services.contains($0) && visible.split(separator: ",").contains(Substring($0.rawValue)) }
     }
-    private var continuing: [PlaybackItem] { store.history.continuing }
-    /// Prefer a recent title the banner can show well: real artwork and a specific name.
-    private var featured: PlaybackItem? {
-        continuing.prefix(4).first { $0.artwork != nil && !$0.hasGenericTitle } ?? continuing.first
-    }
+    private var showsYouTubeFeed: Bool { showsSubscriptions && services.contains(.youtube) }
     private var upNext: [FavoriteItem] { favorites.items.filter { !$0.isWatched }.prefix(12).map { $0 } }
     private var filterService: StreamingService? { services.first { $0.rawValue == discoveryFilter } }
     private var discoveryTask: String {
@@ -36,12 +32,11 @@ struct LibraryHome: View {
             VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                 header.reveal(0)
                 if !tipsDismissed { tips.transition(.opacity.combined(with: .move(edge: .top))) }
-                if let featured { ResumeFeature(item: featured, store: store, onRemove: removeFromHistory).reveal(1) }
+                if showsYouTubeFeed { SubscriptionsShelf(store: store, favorites: favorites).reveal(1) }
                 if showsSourceShortcuts { sources.reveal(2) }
-                if continuing.count > 1 { alsoWatching.reveal(3) }
                 if !upNext.isEmpty { watchlist.reveal(4) }
                 if catalog.configured { discovery.reveal(5) }
-                else if continuing.isEmpty && favorites.items.isEmpty { gettingStarted.reveal(5) }
+                else if store.history.items.isEmpty && favorites.items.isEmpty { gettingStarted.reveal(5) }
                 if !catalog.upcoming.isEmpty { upcoming.reveal(6) }
                 if !catalog.followed.isEmpty { following.reveal(6) }
                 if let error = store.history.error {
@@ -53,30 +48,17 @@ struct LibraryHome: View {
             .frame(maxWidth: .infinity)
         }
         .libraryCanvas()
-        .overlay(alignment: .bottom) {
-            if let item = undoItem {
-                HStack(spacing: 12) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
-                    Text("Removed “\(item.displayTitle)”").font(.callout).lineLimit(1)
-                    Button("Undo") { withAnimation(.snappy) { store.history.restore(item); undoItem = nil } }
-                        .buttonStyle(.borderedProminent).controlSize(.small)
-                        .keyboardShortcut("z", modifiers: .command)
-                }
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.regularMaterial, in: Capsule())
-                .shadow(color: .black.opacity(0.2), radius: 10, y: 3)
-                .padding(.bottom, 20)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .task(id: item.id) {
-                    AccessibilityNotification.Announcement("Removed \(item.displayTitle). Press Command Z to undo.").post()
-                    try? await Task.sleep(for: .seconds(6))
-                    withAnimation(.snappy) { if undoItem?.id == item.id { undoItem = nil } }
-                }
-            }
-        }
         .catalogNotice($notice)
         .task(id: discoveryTask) { await catalog.discover(country: country, sources: services, filter: filterService, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue)) }
         .task(id: "\(catalog.configured):\(catalog.followed.map(\.key).joined(separator: ","))") { await catalog.refreshUpcoming() }
+        .task(id: showsYouTubeFeed) {
+            // Cached videos show at once; the list refreshes in the background, then every ten minutes while Home is open.
+            guard showsYouTubeFeed else { return }
+            while !Task.isCancelled {
+                await store.subscriptions.refresh()
+                try? await Task.sleep(for: .seconds(600))
+            }
+        }
         .task {
             // After Home settles, warm the most-used sources so the first switch feels instant.
             try? await Task.sleep(for: .seconds(1.5))
@@ -92,6 +74,27 @@ struct LibraryHome: View {
         HStack(alignment: .center, spacing: 16) {
             Text("Home").font(.largeTitle.weight(.bold)).accessibilityAddTraits(.isHeader)
             Spacer()
+            Button { store.showHistory() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock.arrow.circlepath")
+                    Text("History")
+                    let count = store.history.continuing.count
+                    if count > 0 {
+                        Text("\(count)").font(.caption.weight(.semibold)).monospacedDigit()
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Color.accentColor.opacity(0.18), in: Capsule())
+                            .accessibilityLabel("\(count) in progress")
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(.quaternary.opacity(0.5), in: Capsule())
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.06)))
+                .hoverHighlight()
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Resume titles and see everything you played (⌘Y)")
             Button { store.showSearch() } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
@@ -108,13 +111,6 @@ struct LibraryHome: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Search")
-        }
-    }
-
-    private func removeFromHistory(_ item: PlaybackItem) {
-        withAnimation(.snappy) {
-            store.history.remove(item)
-            undoItem = item
         }
     }
 
@@ -172,21 +168,6 @@ struct LibraryHome: View {
                     .background(.quaternary.opacity(0.45), in: Circle()).contentShape(Circle())
             }
             .buttonStyle(.plain).help("Manage Sources").accessibilityLabel("Manage sources")
-        }
-    }
-
-    private var alsoWatching: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHeader("Also in Progress")
-            Shelf {
-                ForEach(continuing.filter { $0.id != featured?.id }.prefix(10)) { item in
-                    CardButton { store.resume(item) } label: {
-                        WideCard(title: item.displayTitle, subtitle: [item.displaySubtitle ?? item.service.displayName, item.remainingMinutes].joined(separator: " · "),
-                                 artwork: item.artwork, service: item.service, progress: item.progress)
-                    }
-                    .contextMenu { Button("Remove from Continue Watching", role: .destructive) { removeFromHistory(item) } }
-                }
-            }
         }
     }
 
@@ -350,7 +331,7 @@ struct LibraryHome: View {
             Image(systemName: "play.rectangle.on.rectangle").font(.title2).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Choose a source to start watching").font(.headline)
-                Text("Titles you play appear here to resume. Turn on discovery to browse films and series on your services.")
+                Text("Titles you play appear in History to resume. Turn on discovery to browse films and series on your services.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
@@ -402,92 +383,6 @@ struct LibraryHome: View {
             }
             if let error = catalog.upcomingError { Text(error).font(.subheadline).foregroundStyle(.secondary) }
         }
-    }
-}
-
-/// The most recent unfinished title as a cinematic banner. Clicking anywhere resumes it.
-private struct ResumeFeature: View {
-    let item: PlaybackItem
-    let store: WebViewStore
-    let onRemove: (PlaybackItem) -> Void
-    @State private var hovering = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var detail: String {
-        [item.displaySubtitle, item.service.displayName, item.remainingMinutes].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    var body: some View {
-        ZStack(alignment: .leading) {
-            // A blurred wash of the artwork fills the banner; the artwork itself keeps its 16:9 shape on the right.
-            Color.black
-                .overlay { ContentArtwork(url: item.artwork, service: item.service).blur(radius: 40).opacity(0.55) }
-                .clipped()
-            HStack(spacing: 0) {
-                Spacer(minLength: 0)
-                Color.clear
-                    .aspectRatio(16 / 9, contentMode: .fit)
-                    .overlay { ContentArtwork(url: item.artwork, service: item.service).scaleEffect(hovering && !reduceMotion ? 1.03 : 1) }
-                    .clipped()
-                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.35)], startPoint: .leading, endPoint: .trailing))
-            }
-            LinearGradient(stops: [.init(color: .black.opacity(0.85), location: 0), .init(color: .black.opacity(0.4), location: 0.5), .init(color: .clear, location: 0.8)],
-                           startPoint: .leading, endPoint: .trailing)
-            VStack(alignment: .leading, spacing: 10) {
-                Text("CONTINUE WATCHING").font(.caption.weight(.bold)).tracking(1.2).foregroundStyle(.white.opacity(0.8))
-                Text(item.displayTitle).font(.system(size: 30, weight: .bold)).foregroundStyle(.white)
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 7) {
-                    ServiceBadge(service: item.service, size: 18)
-                    Text(detail).font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.9)).lineLimit(1)
-                }
-                ProgressLine(value: item.progress, track: .white.opacity(0.25)).frame(maxWidth: 320)
-                HStack(spacing: 10) {
-                    Button { store.resume(item) } label: {
-                        Label("Resume", systemImage: "play.fill").font(.body.weight(.semibold))
-                            .padding(.horizontal, 18).padding(.vertical, 8)
-                            .foregroundStyle(.black)
-                            .background(.white, in: Capsule())
-                    }
-                    .buttonStyle(PressableButtonStyle(scale: 0.96))
-                    .keyboardShortcut(.defaultAction)
-                    Menu {
-                        Button("Remove from Continue Watching", systemImage: "xmark", role: .destructive) { onRemove(item) }
-                    } label: {
-                        Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(.white)
-                            .frame(width: 34, height: 34).background(.white.opacity(0.18), in: Circle())
-                    }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel("Title options")
-                }
-                .padding(.top, 4)
-            }
-            .padding(28)
-            .frame(maxWidth: 520, alignment: .leading)
-        }
-        // Shorter windows keep the discovery rows within reach.
-        .containerRelativeFrame(.vertical) { height, _ in min(280, max(190, height * 0.3)) }
-        .clipShape(.rect(cornerRadius: 16, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.08)) }
-        .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
-        // Ambient backlight: the artwork's own colors spill onto the canvas behind the banner.
-        .background {
-            // Sized to the banner first, otherwise the fill-scaled image would blur across the whole page.
-            Color.clear
-                .overlay { ContentArtwork(url: item.artwork, service: item.service) }
-                .clipped()
-                .blur(radius: 44)
-                .opacity(hovering ? 0.55 : 0.4)
-                .scaleEffect(x: 0.96, y: 1.1)
-                .offset(y: 22)
-                .allowsHitTesting(false)
-        }
-        .contentShape(.rect(cornerRadius: 16))
-        .onTapGesture { store.resume(item) }
-        .onHover { value in withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { hovering = value } }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Continue watching \(item.displayTitle)")
-        .accessibilityHint("\(item.service.displayName), \(item.remainingMinutes). Press Return to resume.")
     }
 }
 

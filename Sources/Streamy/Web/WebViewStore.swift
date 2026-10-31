@@ -11,8 +11,10 @@ final class WebViewStore {
     private(set) var selectedService: StreamingService = .netflix
     private(set) var showsWatchlist = false
     private(set) var showsHome = true
+    private(set) var showsHistory = false
     let recents: RecentsStore
     let history: PlaybackHistory
+    let subscriptions: YouTubeSubscriptions
     let sessions: SessionStore
     var onActivate: (() -> Void)?
     @ObservationIgnored private var handlesMediaKeys = false
@@ -48,8 +50,9 @@ final class WebViewStore {
 
     @ObservationIgnored private var controllers: [StreamingService: ServiceWebController] = [:]
 
-    init(recents: RecentsStore = RecentsStore(), history: PlaybackHistory = PlaybackHistory(), sessions: SessionStore = SessionStore()) {
-        self.recents = recents; self.history = history; self.sessions = sessions
+    init(recents: RecentsStore = RecentsStore(), history: PlaybackHistory = PlaybackHistory(), sessions: SessionStore = SessionStore(),
+         subscriptions: YouTubeSubscriptions = YouTubeSubscriptions()) {
+        self.recents = recents; self.history = history; self.sessions = sessions; self.subscriptions = subscriptions
         maintenance = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
@@ -273,7 +276,7 @@ final class WebViewStore {
         if !restoresSession || startService == "home" { showHome() }
         else if startService == "lastSession" { restoreLastSession() }
         else { restoreSelection(from: startService) }
-        if !showsHome && !showsSearch && !showsWatchlist, !visibleServices.contains(selectedService), let first = visibleServices.first { select(first) }
+        if !showsLibrary, !visibleServices.contains(selectedService), let first = visibleServices.first { select(first) }
     }
 
     // MARK: Selection
@@ -307,6 +310,7 @@ final class WebViewStore {
         showsWatchlist = false
         showsHome = false
         showsSearch = false
+        showsHistory = false
         if nowPlayingService == nil || nowPlayingService == service || !controller(for: nowPlayingService ?? service).video.pictureInPicture {
             updateNowPlaying(service: service, state: controller(for: service).video)
         }
@@ -319,6 +323,17 @@ final class WebViewStore {
         showsSearch = false
         showsWatchlist = true
         showsHome = false
+        showsHistory = false
+    }
+
+    func showHistory() {
+        sessions.select(section: "history")
+        pauseForLibrary()
+        miniPlayer = false
+        showsSearch = false
+        showsWatchlist = false
+        showsHome = false
+        showsHistory = true
     }
 
     func showHome() {
@@ -327,6 +342,7 @@ final class WebViewStore {
         miniPlayer = false
         showsSearch = false
         showsWatchlist = false
+        showsHistory = false
         showsHome = true
     }
 
@@ -336,6 +352,7 @@ final class WebViewStore {
         case .home: showHome()
         case .service(let service): select(service)
         case .watchlist: showWatchlist()
+        case .history: showHistory()
         }
     }
 
@@ -346,6 +363,7 @@ final class WebViewStore {
             guard let service = sessions.selectedSource, services.contains(service) else { showHome(); return false }
             selectInternally(service)
         case "watchlist": showWatchlist()
+        case "history": showHistory()
         case "search": showSearch()
         default: showHome()
         }
@@ -389,7 +407,7 @@ final class WebViewStore {
         controller(for: item.service).resume(item)
     }
 
-    func showSearch() { sessions.select(section: "search"); pauseForLibrary(); showsSearch = true; showsHome = false; showsWatchlist = false; miniPlayer = false }
+    func showSearch() { sessions.select(section: "search"); pauseForLibrary(); showsSearch = true; showsHome = false; showsWatchlist = false; showsHistory = false; miniPlayer = false }
 
     func playbackCommand(_ action: String, value: Double = 0) {
         if action == "fullscreen" { toggleFullScreen(); return }
@@ -436,7 +454,7 @@ final class WebViewStore {
         if navigationController.fullscreenState != .notInFullscreen { navigationController.command("exitFullscreen"); return }
         if navigationController.fillsDisplay { navigationController.exitDisplayFullscreen(); return }
         if companionHasFocus { endWatchalong(); return }
-        if showsHome || showsWatchlist || showsSearch {
+        if showsLibrary {
             NSApp.keyWindow?.performClose(nil)
         } else {
             selectedController.pauseMedia()
@@ -447,17 +465,17 @@ final class WebViewStore {
     }
 
     func goBack() {
-        guard companionHasFocus || (!showsWatchlist && !showsHome && !showsSearch) else { return }
+        guard companionHasFocus || (!showsLibrary) else { return }
         navigationController.goBack()
     }
 
     func goForward() {
-        guard companionHasFocus || (!showsWatchlist && !showsHome && !showsSearch) else { return }
+        guard companionHasFocus || (!showsLibrary) else { return }
         navigationController.goForward()
     }
 
     func reload() {
-        guard companionHasFocus || (!showsWatchlist && !showsHome && !showsSearch) else { return }
+        guard companionHasFocus || (!showsLibrary) else { return }
         navigationController.reload()
     }
 
@@ -485,7 +503,7 @@ final class WebViewStore {
     /// Saves the selected service's current page to the watchlist. Returns `false` if it was already saved.
     @discardableResult
     func addCurrentPageToWatchlist(_ favorites: FavoritesStore) -> Bool {
-        guard companionHasFocus || (!showsWatchlist && !showsHome && !showsSearch) else { return false }
+        guard companionHasFocus || (!showsLibrary) else { return false }
         let controller = navigationController
         let added = favorites.add(title: controller.title, service: controller.service, url: controller.currentURL, artwork: controller.video.artwork)
         controller.showMessage(added ? "Saved to Watchlist" : "Already in your Watchlist")
@@ -504,7 +522,7 @@ final class WebViewStore {
         showsLibrary ? nil : selectedController.abilities
     }
 
-    var showsLibrary: Bool { showsHome || showsWatchlist || showsSearch }
+    var showsLibrary: Bool { showsHome || showsWatchlist || showsSearch || showsHistory }
 
     /// The source on screen must never stay suspended (for example after a trip to Safari), or its next video cannot play.
     func resumeVisibleSource() {

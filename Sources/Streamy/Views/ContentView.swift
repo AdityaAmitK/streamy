@@ -305,7 +305,7 @@ struct ContentView: View {
         }
         .onChange(of: store.selectedService) { _, newValue in lastSelectedService = newValue.rawValue }
         .onChange(of: visibleServices) { _, _ in
-            if !store.showsHome && !store.showsSearch && !store.showsWatchlist && !servicesInSidebar.contains(store.selectedService) { store.showHome() }
+            if !store.showsLibrary && !servicesInSidebar.contains(store.selectedService) { store.showHome() }
         }
         .background {
             Button("Toggle navigation", action: toggleSidebar)
@@ -325,6 +325,7 @@ struct ContentView: View {
                 Label("Watchlist", systemImage: "bookmark.fill")
                     .badge(favorites.unwatchedCount)
                     .tag(AppSection.watchlist)
+                Label("History", systemImage: "clock.arrow.circlepath").tag(AppSection.history)
             } header: { SidebarHeader("Library") }
             Section {
                 ForEach(servicesInSidebar) { service in
@@ -367,6 +368,8 @@ struct ContentView: View {
         } else if store.showsWatchlist {
             WatchlistView(favorites: favorites, history: store.history, onOpen: { item in store.open(item.url, in: item.service) },
                           onBrowse: { store.showHome() }, onSearch: { store.showSearch() })
+        } else if store.showsHistory {
+            HistoryView(store: store, favorites: favorites)
         } else if store.showsHome {
             LibraryHome(store: store, favorites: favorites, catalog: catalog, showsSourceShortcuts: !showsPinnedSidebar)
         } else {
@@ -514,7 +517,7 @@ struct ContentView: View {
     }
 
     private var sidebarSelection: Binding<AppSection?> {
-        Binding(get: { store.showsSearch ? .search : (store.showsWatchlist ? .watchlist : (store.showsHome ? .home : .service(store.selectedService))) }, set: { section in
+        Binding(get: { store.showsSearch ? .search : store.showsWatchlist ? .watchlist : store.showsHistory ? .history : store.showsHome ? .home : .service(store.selectedService) }, set: { section in
             guard let section else { return }
             sidebarOpen = false
             store.show(section)

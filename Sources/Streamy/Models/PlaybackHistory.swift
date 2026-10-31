@@ -13,6 +13,11 @@ struct PlaybackItem: Identifiable, Codable, Sendable {
     var completed: Bool
     var progress: Double { duration > 0 ? min(position / duration, 1) : 0 }
     var remaining: String { Duration.seconds(max(0, duration - position)).formatted(.time(pattern: .hourMinuteSecond)) }
+    /// Started and worth resuming. Titles stopped in their last couple of minutes (usually the credits) count as finished.
+    var isInProgress: Bool {
+        guard !completed, position > 5 else { return false }
+        return !(progress >= 0.85 && duration - position < 120)
+    }
 }
 
 @MainActor @Observable
@@ -30,7 +35,7 @@ final class PlaybackHistory {
         catch { canPersist = false; self.error = "Viewing history could not be read: \(error.localizedDescription)" }
     }
 
-    var continuing: [PlaybackItem] { items.filter { !$0.completed && $0.position > 5 } }
+    var continuing: [PlaybackItem] { items.filter(\.isInProgress) }
 
     func record(service: StreamingService, url: URL, title: String, state: VideoState) {
         guard !state.isLive, state.errorCode == nil, service.isViewingPage(url, video: state), state.duration > 30,
@@ -58,6 +63,7 @@ final class PlaybackHistory {
         save()
     }
     func clear() { items.removeAll(); save() }
+    func remove(service: StreamingService) { items.removeAll { $0.service == service }; save() }
     func flush() { if !items.isEmpty { save() } }
 
     static func normalizedURL(_ url: URL, service: StreamingService) -> URL {

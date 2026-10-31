@@ -5,7 +5,7 @@ struct ShortcutsView: View {
     @Environment(\.dismiss) private var dismiss
 
     static let groups: [(title: String, items: [(keys: String, action: String)])] = [
-        ("Get Around", [("⌘K", "Search films, series, YouTube, and your library"), ("⌘0", "Home"), ("⇧⌘W", "Watchlist"),
+        ("Get Around", [("⌘K", "Search films, series, YouTube, and your library"), ("⌘0", "Home"), ("⇧⌘W", "Watchlist"), ("⌘Y", "History"),
                         ("⌘1 – ⌘9", "Open a source, in sidebar order"), ("⌘S", "Show or hide the sidebar"), ("⌘N", "New window")]),
         ("On a Page", [("⌘[  ⌘]", "Back and forward"), ("⌘R", "Reload"), ("⌘D", "Save the page to your Watchlist"), ("⇧⌘C", "Copy link"),
                        ("Right-click", "Playback, modes, and more for the video")]),

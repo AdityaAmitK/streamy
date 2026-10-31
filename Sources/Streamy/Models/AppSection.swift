@@ -4,4 +4,5 @@ enum AppSection: Hashable, Sendable {
     case home
     case service(StreamingService)
     case watchlist
+    case history
 }

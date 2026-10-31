@@ -51,7 +51,7 @@ struct WatchalongMenu: View {
                     Button(service.displayName) { store.startWatchalong(service) }
                 }
             }
-            .disabled(store.showsHome || store.showsSearch || store.showsWatchlist)
+            .disabled(store.showsLibrary)
             if store.companionService != nil {
                 Divider()
                 if store.companionDetached {
