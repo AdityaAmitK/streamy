@@ -13,6 +13,11 @@ struct PlaybackItem: Identifiable, Codable, Sendable {
     var completed: Bool
     var progress: Double { duration > 0 ? min(position / duration, 1) : 0 }
     var remaining: String { Duration.seconds(max(0, duration - position)).formatted(.time(pattern: .hourMinuteSecond)) }
+    /// Started and worth resuming. Titles stopped in their last couple of minutes (usually the credits) count as finished.
+    var isInProgress: Bool {
+        guard !completed, position > 5 else { return false }
+        return !(progress >= 0.85 && duration - position < 120)
+    }
 }
 
 @MainActor @Observable
@@ -22,15 +27,18 @@ final class PlaybackHistory {
     @ObservationIgnored private let file: URL
     @ObservationIgnored private var canPersist = true
     @ObservationIgnored private var lastSave = Date.distantPast
+    /// Netflix titles already looked up this session, so playback updates don't repeat the request.
+    @ObservationIgnored private var lookedUp = Set<String>()
 
     init() {
         file = FavoritesStore.defaultFileURL().deletingLastPathComponent().appendingPathComponent("playback.json")
         guard FileManager.default.fileExists(atPath: file.path) else { return }
         do { items = try JSONDecoder().decode([PlaybackItem].self, from: Data(contentsOf: file)) }
         catch { canPersist = false; self.error = "Viewing history could not be read: \(error.localizedDescription)" }
+        items.forEach(fillInNetflixDetails)
     }
 
-    var continuing: [PlaybackItem] { items.filter { !$0.completed && $0.position > 5 } }
+    var continuing: [PlaybackItem] { items.filter(\.isInProgress) }
 
     func record(service: StreamingService, url: URL, title: String, state: VideoState) {
         guard !state.isLive, state.errorCode == nil, service.isViewingPage(url, video: state), state.duration > 30,
@@ -47,6 +55,7 @@ final class PlaybackHistory {
         items.removeAll { $0.id == id }
         items.insert(item, at: 0)
         items = Array(items.prefix(100))
+        fillInNetflixDetails(item)
         if !state.playing || Date().timeIntervalSince(lastSave) >= 10 { save() }
     }
 
@@ -58,7 +67,51 @@ final class PlaybackHistory {
         save()
     }
     func clear() { items.removeAll(); save() }
+    func remove(service: StreamingService) { items.removeAll { $0.service == service }; save() }
     func flush() { if !items.isEmpty { save() } }
+
+    /// Netflix's player exposes neither artwork nor a usable page title, so history would show "Netflix" on a red
+    /// tile. The public title page (no sign-in) names the film or show and carries its landscape artwork; an
+    /// episode's ID redirects to its show.
+    private func fillInNetflixDetails(_ item: PlaybackItem) {
+        guard item.service == .netflix, item.artwork == nil || item.hasGenericTitle,
+              item.url.pathComponents.count == 3, item.url.pathComponents[1] == "watch",
+              let titleURL = URL(string: "https://www.netflix.com/title/\(item.url.lastPathComponent)"),
+              lookedUp.insert(item.id).inserted else { return }
+        Task { [weak self] in
+            var request = URLRequest(url: titleURL, timeoutInterval: 15)
+            request.setValue(ServiceWebController.userAgent, forHTTPHeaderField: "User-Agent")
+            guard let (data, _) = try? await Self.lookupSession.data(for: request),
+                  let details = await Task.detached(priority: .utility, operation: { Self.netflixDetails(data) }).value,
+                  let self, let index = self.items.firstIndex(where: { $0.id == item.id }) else { return }
+            if self.items[index].artwork == nil { self.items[index].artwork = details.artwork }
+            if self.items[index].hasGenericTitle, let title = details.title { self.items[index].title = title }
+            self.save()
+        }
+    }
+
+    private static let lookupSession = URLSession(configuration: .ephemeral)
+
+    nonisolated private static func netflixDetails(_ data: Data) -> (title: String?, artwork: URL?)? {
+        guard let html = String(data: data, encoding: .utf8) else { return nil }
+        func meta(_ property: String) -> String? {
+            guard let match = html.firstMatch(of: try! Regex("property=\"\(property)\" content=\"([^\"]*)\"")),
+                  let value = match.output[1].substring else { return nil }
+            return String(value)
+                .replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&#x27;", with: "'").replacingOccurrences(of: "&#39;", with: "'")
+        }
+        var title = meta("og:title")
+        if let value = title {
+            var name = value
+            if name.hasPrefix("Watch ") { name.removeFirst(6) }
+            if let bar = name.range(of: " | Netflix", options: .backwards) { name = String(name[..<bar.lowerBound]) }
+            name = name.trimmingCharacters(in: .whitespaces)
+            title = name.isEmpty || name == "Netflix" ? nil : name
+        }
+        let artwork = meta("og:image").flatMap(URL.init(string:))
+        return title == nil && artwork == nil ? nil : (title, artwork)
+    }
 
     static func normalizedURL(_ url: URL, service: StreamingService) -> URL {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }

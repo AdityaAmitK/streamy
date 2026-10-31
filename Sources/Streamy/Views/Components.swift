@@ -371,6 +371,9 @@ struct WideCard: View {
     var watched = false
     var showsWatchedBadge = true
     var width: CGFloat? = Layout.wideCard.width
+    /// Corner label on the artwork, such as a video's length or "LIVE".
+    var badge: String?
+    var badgeIsLive = false
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Color.clear
@@ -382,6 +385,14 @@ struct WideCard: View {
                         Image(systemName: "checkmark.circle.fill").font(.title3)
                             .symbolRenderingMode(.palette).foregroundStyle(.white, Color.accentColor)
                             .padding(8)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if let badge {
+                        Text(badge).font(.caption.weight(.semibold)).monospacedDigit().foregroundStyle(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(badgeIsLive ? AnyShapeStyle(Color.red) : AnyShapeStyle(.black.opacity(0.75)), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .padding(6)
                     }
                 }
                 .clipShape(.rect(cornerRadius: 8, style: .continuous))

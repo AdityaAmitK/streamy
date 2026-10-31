@@ -9,6 +9,7 @@ final class StreamyWorkspace {
     let favorites = FavoritesStore()
     let recents = RecentsStore()
     let history = PlaybackHistory()
+    let subscriptions = YouTubeSubscriptions()
     let sessions = SessionStore()
     let destinations = StreamingDestinationsStore()
     let followed = FollowedSeriesStore()
@@ -52,7 +53,7 @@ final class StreamyWorkspace {
     @ObservationIgnored lazy var settingsCatalog = makeCatalog()
 
     func makeStore() -> WebViewStore {
-        let store = WebViewStore(recents: recents, history: history, sessions: sessions)
+        let store = WebViewStore(recents: recents, history: history, sessions: sessions, subscriptions: subscriptions)
         store.onActivate = { [weak self, weak store] in if let store { self?.activate(store) } }
         return store
     }

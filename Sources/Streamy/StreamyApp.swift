@@ -105,13 +105,16 @@ struct StreamyCommands: Commands {
             }
             .keyboardShortcut("w", modifiers: [.command, .shift])
 
+            Button("Show History") { store.showHistory() }
+                .keyboardShortcut("y", modifiers: .command)
+
             Button("Home") { store.showHome() }
                 .keyboardShortcut("0", modifiers: .command)
         }
 
         CommandMenu("Video") {
             if store.activeAbilities?.hasVideo != true {
-                Button(store.showsHome || store.showsSearch || store.showsWatchlist
+                Button(store.showsLibrary
                        ? "Open a source and play a title to use video controls"
                        : "Play a video on this page to use video controls") {}
                     .disabled(true)
@@ -140,7 +143,7 @@ struct StreamyCommands: Commands {
                 .keyboardShortcut("l", modifiers: [.command, .option])
                 .disabled(store.activeAbilities?.canGoLive != true)
             Button("Retry Playback") { store.selectedController.retryPlayback() }
-                .disabled(store.showsHome || store.showsSearch || store.showsWatchlist)
+                .disabled(store.showsLibrary)
             Button("Picture in Picture") { store.playbackCommand("pip") }.disabled(store.activeAbilities?.canPictureInPicture != true)
             Button(store.miniPlayer ? "Exit Mini-player" : "Mini-player") { store.toggleMiniPlayer() }.disabled(store.activeAbilities?.hasVideo != true)
             Button("Playback Quality…") { store.showsDiagnostics = true }
