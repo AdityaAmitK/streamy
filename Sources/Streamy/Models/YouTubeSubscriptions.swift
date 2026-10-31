@@ -195,10 +195,41 @@ final class YouTubeSubscriptions {
         let isLive = badges.contains { $0.uppercased() == "LIVE" } || flat.contains { $0.contains("watching") }
         // The subscriptions feed leaves the channel out of the text rows; its avatar still names it.
         let avatarLabel = ((meta["image"] as? [String: Any])?["decoratedAvatarViewModel"] as? [String: Any])?["a11yLabel"] as? String
-        let channel = parts.count > 1 ? (parts.first?.first ?? "") : (avatarLabel.map { $0.replacingOccurrences(of: "Go to channel ", with: "") } ?? "")
+        let collaborators = collaboratorNames(meta["image"])
+        let channel: String
+        if !collaborators.isEmpty {
+            // Collaborations credit every channel, as YouTube does: "S2G Movies and S2G".
+            channel = collaborators.formatted(.list(type: .and))
+        } else if parts.count > 1 {
+            channel = parts.first?.first ?? ""
+        } else if let avatarLabel {
+            channel = avatarLabel.replacingOccurrences(of: "Go to channel ", with: "")
+        } else if let first = flat.first, flat.count > 1, flat[1].hasPrefix("and ") {
+            channel = "\(first) \(flat[1])"
+        } else {
+            channel = ""
+        }
         let age = isLive ? "Live now" : (flat.last { $0.contains("ago") || $0.hasPrefix("Streamed") || $0.hasPrefix("Premiered") } ?? flat.last ?? "")
         let duration = badges.first { $0.range(of: #"^\d+(:\d{2}){1,2}$"#, options: .regularExpression) != nil }
         return YouTubeFeedVideo(id: id, title: title, channel: channel, age: age, duration: duration, isLive: isLive)
+    }
+
+    /// A collaboration shows a stack of avatars instead of one; tapping it opens a "Collaborators" list naming each channel.
+    nonisolated private static func collaboratorNames(_ image: Any?) -> [String] {
+        guard let stack = (image as? [String: Any])?["avatarStackViewModel"] else { return [] }
+        var names: [String] = []
+        func walk(_ value: Any) {
+            if let list = value as? [Any] { list.forEach(walk); return }
+            guard let object = value as? [String: Any] else { return }
+            if let item = object["listItemViewModel"] as? [String: Any],
+               let name = (item["title"] as? [String: Any])?["content"] as? String, !name.isEmpty, !names.contains(name) {
+                names.append(name)
+                return
+            }
+            object.values.forEach(walk)
+        }
+        walk(stack)
+        return names
     }
 
     nonisolated private static func badgeTexts(_ value: Any?) -> [String] {
