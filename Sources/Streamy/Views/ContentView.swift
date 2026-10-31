@@ -233,15 +233,14 @@ struct ContentView: View {
     @AppStorage("viewingHintShown") private var viewingHintShown = false
     @State private var windowWidth: CGFloat = 1280
     @AppStorage("automaticViewingMode") private var automaticViewing = true
-    @State private var automaticModeDismissed = false
 
     private var servicesInSidebar: [StreamingService] {
         let values = Set(visibleServices.split(separator: ",").map(String.init))
         return StreamingService.ordered(serviceOrder).filter { store.services.contains($0) && values.contains($0.rawValue) }
     }
 
-    /// The sidebar docks beside content on wide windows, except while watching.
-    private var canPinSidebar: Bool { windowWidth >= 980 && !isViewing && !store.miniPlayer }
+    /// The sidebar docks beside content on wide windows (including a half-screen tile), except while watching.
+    private var canPinSidebar: Bool { windowWidth >= 820 && !isViewing && !store.miniPlayer }
     private var showsPinnedSidebar: Bool { sidebarPinned && canPinSidebar }
 
     var body: some View {
@@ -289,12 +288,10 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { store.showsSources }, set: { store.showsSources = $0 })) { SourcesView(store: store) }
         .sheet(isPresented: Binding(get: { store.showsDiagnostics }, set: { store.showsDiagnostics = $0 })) { PlaybackDiagnostics(store: store) }
         .sheet(isPresented: Binding(get: { store.showsShortcuts }, set: { store.showsShortcuts = $0 })) { ShortcutsView() }
-        .onChange(of: store.selectedService) { _, _ in automaticModeDismissed = false; focusMode = false; sidebarOpen = false }
-        .onChange(of: store.selectedController.video.hasVideo) { _, hasVideo in
-            if !hasVideo { automaticModeDismissed = false }
-        }
-        .onChange(of: store.selectedController.video.ended) { _, ended in if ended { automaticModeDismissed = false } }
+        .onChange(of: store.selectedService) { _, _ in focusMode = false; sidebarOpen = false }
         .onChange(of: store.miniPlayer) { _, mini in if mini { sidebarOpen = false } }
+        // When watching ends with the sidebar pinned, the docked sidebar replaces the drawer instead of doubling it.
+        .onChange(of: showsPinnedSidebar) { _, pinned in if pinned { sidebarOpen = false } }
         .onChange(of: isViewing) { _, viewing in
             // Viewing mode hides the sidebar; say once how to bring back navigation.
             guard viewing, !viewingHintShown, !store.miniPlayer, sidebarPinned else { return }
@@ -411,7 +408,7 @@ struct ContentView: View {
                             Image(systemName: confirmation ? "checkmark.circle.fill" : "info.circle")
                                 .foregroundStyle(confirmation ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
                             Text(message).font(.callout).lineLimit(3)
-                            if message.contains("Mini-player") && controller.video.hasVideo && !store.miniPlayer {
+                            if message.contains("Mini-player") && controller.abilities.hasVideo && !store.miniPlayer {
                                 Button("Use Mini-player") { controller.dismissMessage(); store.toggleMiniPlayer() }
                                     .buttonStyle(.borderedProminent).controlSize(.small)
                             }
@@ -505,13 +502,15 @@ struct ContentView: View {
         if canPinSidebar { sidebarOpen = false; sidebarPinned.toggle() } else { sidebarOpen.toggle() }
     }
 
+    /// Reads only stable state (never per-second playback progress), so the window does not re-render while video plays.
     private var isViewing: Bool {
-        guard !store.showsHome && !store.showsWatchlist && !store.showsSearch else { return false }
-        return store.miniPlayer || focusMode || (automaticViewing && !automaticModeDismissed && store.selectedService.isViewingPage(store.selectedController.video.pageURL ?? store.selectedController.currentURL, video: store.selectedController.video) && !store.selectedController.video.ended)
+        guard !store.showsLibrary else { return false }
+        let controller = store.selectedController
+        return store.miniPlayer || focusMode || (automaticViewing && controller.isWatching && !controller.viewingDismissed)
     }
 
     private func exitViewing() {
-        focusMode = false; automaticModeDismissed = true; store.miniPlayer = false
+        focusMode = false; store.selectedController.dismissViewing(); store.miniPlayer = false
     }
 
     private var sidebarSelection: Binding<AppSection?> {

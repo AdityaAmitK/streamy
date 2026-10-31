@@ -60,9 +60,36 @@ extension StreamingService {
     func isViewingPage(_ url: URL, video: VideoState) -> Bool {
         guard owns(host: url.host ?? ""), video.hasVideo else { return false }
         if video.isLive { return true }
-        if self == .youtube { return url.path == "/watch" || url.path.hasPrefix("/shorts/") || url.path.hasPrefix("/live/") }
-        if self == .netflix { return url.path.hasPrefix("/watch/") }
+        if self == .youtube || self == .netflix { return isPlayerURL(url) }
         if self == .fancode, video.duration == 0 { return video.playing || video.position > 0 }
         return video.duration >= 300
+    }
+
+    /// Whether the address alone identifies this source's player page. False when the source has no such address.
+    func isPlayerURL(_ url: URL) -> Bool {
+        guard owns(host: url.host ?? "") else { return false }
+        switch self {
+        case .youtube: return url.path == "/watch" || url.path.hasPrefix("/shorts/") || url.path.hasPrefix("/live/")
+        case .netflix: return url.path.hasPrefix("/watch/")
+        case .jiohotstar: return url.path.hasSuffix("/watch")
+        case .sonyliv: return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "watch" && $0.value == "true" } ?? false
+        default: return false
+        }
+    }
+}
+
+/// The parts of `VideoState` that menus and chrome depend on; unlike position, these rarely change.
+struct PlaybackAbilities: Equatable, Sendable {
+    var hasVideo = false
+    var inFullscreen = false
+    var canGoLive = false
+    var canPictureInPicture = false
+
+    init() {}
+    init(_ video: VideoState) {
+        hasVideo = video.hasVideo
+        inFullscreen = video.inFullscreen
+        canGoLive = video.canGoLive
+        canPictureInPicture = video.canPictureInPicture
     }
 }

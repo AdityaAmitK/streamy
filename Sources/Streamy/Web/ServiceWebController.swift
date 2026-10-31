@@ -20,7 +20,23 @@ final class ServiceWebController {
     private(set) var canGoBack = false
     private(set) var canGoForward = false
     /// The primary video reported by the page script. `hasVideo` is false when none is detected.
-    private(set) var video = VideoState()
+    /// Changes every second during playback; views that only need capabilities read `abilities`.
+    private(set) var video = VideoState() {
+        didSet {
+            let next = PlaybackAbilities(video)
+            if next != abilities { abilities = next }
+            updateWatching()
+        }
+    }
+    /// What the video allows, changing only when a capability does (menus and window chrome read this).
+    private(set) var abilities = PlaybackAbilities()
+    /// True while a title is being watched. It survives ad breaks, paused video, player element swaps,
+    /// and brief metadata gaps, so viewing mode (and the sidebar) does not flicker.
+    private(set) var isWatching = false
+    /// The user turned viewing mode off for the title being watched; cleared when watching ends.
+    private(set) var viewingDismissed = false
+    @ObservationIgnored private var watchPage: URL?
+    @ObservationIgnored private var watchExit: (deadline: Date, task: Task<Void, Never>)?
     private(set) var fullscreenState: WKWebView.FullscreenState = .notInFullscreen
     var onPresentationChange: (() -> Void)?
     var presentationWindow: NSWindow? { storedWebView?.window }
@@ -87,6 +103,41 @@ final class ServiceWebController {
             self.pageArtwork = nil; self.video = VideoState()
             self.onVideoUpdate(self.service, self.video)
         }
+    }
+
+    func dismissViewing() { viewingDismissed = true }
+
+    private func updateWatching() {
+        let url = video.pageURL ?? currentURL
+        let page = PlaybackHistory.normalizedURL(url, service: service)
+        let playerURL = service.isPlayerURL(url)
+        // Enter only for real playback: a long or live title, playing, on its player page or filling most of the page,
+        // so browse-page trailers and hero previews keep the sidebar.
+        if video.playing, !video.ended, service.isViewingPage(url, video: video), playerURL || video.coverage >= 0.5 {
+            setWatchingExit(after: nil)
+            if watchPage != page { viewingDismissed = false; watchPage = page }
+            if !isWatching { isWatching = true }
+            return
+        }
+        guard isWatching else { return }
+        if video.hasVideo, !video.ended, page == watchPage { setWatchingExit(after: nil); return }
+        // Left the title or lost its video: wait long enough for an autoplaying next episode on a player page.
+        setWatchingExit(after: playerURL ? 8 : 1.5)
+    }
+
+    private func setWatchingExit(after seconds: Double?) {
+        guard let seconds else { watchExit?.task.cancel(); watchExit = nil; return }
+        let deadline = Date().addingTimeInterval(seconds)
+        if let watchExit, watchExit.deadline <= deadline { return }
+        watchExit?.task.cancel()
+        watchExit = (deadline, Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            self.watchExit = nil
+            self.watchPage = nil
+            self.viewingDismissed = false
+            self.isWatching = false
+        })
     }
 
     /// Shows only the video, filling the page, for the mini-player.
@@ -484,6 +535,7 @@ final class ServiceWebController {
         window.title = service.displayName
         window.onExit = { [weak self] in self?.exitDisplayFullscreen() }
         window.onKey = { [weak self] in self?.onPresentationChange?() }
+        rememberPageFocus(webView)
         displayWindow = window
         displayReturnHost = host
         fillsDisplay = true
@@ -493,6 +545,7 @@ final class ServiceWebController {
         window.contentView?.addSubview(webView)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(webView)
+        restorePageFocus(webView)
         // Follow resolution changes on the original display; exit if that display is gone.
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                                 object: nil, queue: .main) { [weak self] _ in
@@ -504,6 +557,29 @@ final class ServiceWebController {
         applyVideoSettings()
         onPresentationChange?()
         return true
+    }
+
+    /// Moving the web view between windows lets WebKit give focus to the page's first text field (YouTube's search),
+    /// so Space and the player's letter shortcuts would type there. Keep whatever had focus before the move.
+    private func rememberPageFocus(_ webView: WKWebView) {
+        webView.callAsyncJavaScript("window.__streamyFocus = document.activeElement;", in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    private func restorePageFocus(_ webView: WKWebView) {
+        Task { @MainActor [weak webView] in
+            // WebKit can move focus once the window settles as key, so check twice.
+            for (delay, last) in [(250, false), (550, true)] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                webView?.callAsyncJavaScript(#"""
+                const before = window.__streamyFocus;
+                if (last) window.__streamyFocus = null;
+                const now = document.activeElement;
+                if (!now || now === before || !now.matches?.('input, textarea, [contenteditable]:not([contenteditable="false"])')) return;
+                now.blur();
+                if (before?.isConnected && before !== document.body) before.focus({ preventScroll: true });
+                """#, arguments: ["last": last], in: nil, in: .defaultClient, completionHandler: nil)
+            }
+        }
     }
 
     /// A page's own full-screen request (provider button, double-click, F key). True when Streamy handled it;
@@ -523,18 +599,26 @@ final class ServiceWebController {
         applyVideoSettings()
         // Return the web view only if no other host took it while it was away.
         if let webView = storedWebView, webView.window === window {
-            if let host = displayReturnHost, let hostWindow = host.window {
+            rememberPageFocus(webView)
+            defer { restorePageFocus(webView) }
+            if let host = displayReturnHost, (host as? WebViewContainer.HostView)?.retired != true, let hostWindow = host.window {
                 webView.frame = host.bounds
                 webView.autoresizingMask = [.width, .height]
                 host.addSubview(webView)
                 hostWindow.makeKeyAndOrderFront(nil)
                 hostWindow.makeFirstResponder(webView)
             } else {
+                // SwiftUI replaced the original host while the video was full screen: hand it to the current one.
                 webView.removeFromSuperview()
+                NotificationCenter.default.post(name: WebViewContainer.webViewReturned, object: webView)
+                if let hostWindow = webView.window {
+                    hostWindow.makeKeyAndOrderFront(nil)
+                    hostWindow.makeFirstResponder(webView)
+                }
             }
         }
         displayReturnHost = nil
-        window.orderOut(nil)
+        window.dismiss()
         onPresentationChange?()
     }
 

@@ -110,7 +110,7 @@ struct StreamyCommands: Commands {
         }
 
         CommandMenu("Video") {
-            if store.activeVideo?.hasVideo != true {
+            if store.activeAbilities?.hasVideo != true {
                 Button(store.showsHome || store.showsSearch || store.showsWatchlist
                        ? "Open a source and play a title to use video controls"
                        : "Play a video on this page to use video controls") {}
@@ -122,11 +122,11 @@ struct StreamyCommands: Commands {
             Button("Play in Background") { NSApp.hide(nil) }
                 .keyboardShortcut("b", modifiers: [.command, .option])
             Button(store.musicMode ? "Exit Music Mode" : "Music Mode") { store.musicMode.toggle() }
-                .disabled(store.activeVideo?.hasVideo != true || store.fullscreenTransitioning || store.activeVideo?.inFullscreen == true)
+                .disabled(store.activeAbilities?.hasVideo != true || store.fullscreenTransitioning || store.activeAbilities?.inFullscreen == true)
             Divider()
             Button("Full Screen Video") { store.toggleFullScreen() }
                 .keyboardShortcut("f", modifiers: [.command, .option])
-                .disabled(store.fullscreenTransitioning || !store.navigationController.video.hasVideo)
+                .disabled(store.fullscreenTransitioning || !store.navigationController.abilities.hasVideo)
             Button("Full Screen Window") { store.toggleWindowFullScreen() }.disabled(store.fullscreenTransitioning)
             Toggle("Full Screen Video Around Notch", isOn: Binding(
                 get: { usesEntireDisplay },
@@ -138,11 +138,11 @@ struct StreamyCommands: Commands {
             Button("Forward 10 Seconds") { store.playbackCommand("seek", value: 10) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option])
             Button("Go Live") { store.playbackCommand("live") }
                 .keyboardShortcut("l", modifiers: [.command, .option])
-                .disabled(store.activeVideo?.canGoLive != true)
+                .disabled(store.activeAbilities?.canGoLive != true)
             Button("Retry Playback") { store.selectedController.retryPlayback() }
                 .disabled(store.showsHome || store.showsSearch || store.showsWatchlist)
-            Button("Picture in Picture") { store.playbackCommand("pip") }.disabled(store.activeVideo?.canPictureInPicture != true)
-            Button(store.miniPlayer ? "Exit Mini-player" : "Mini-player") { store.toggleMiniPlayer() }.disabled(store.activeVideo?.hasVideo != true)
+            Button("Picture in Picture") { store.playbackCommand("pip") }.disabled(store.activeAbilities?.canPictureInPicture != true)
+            Button(store.miniPlayer ? "Exit Mini-player" : "Mini-player") { store.toggleMiniPlayer() }.disabled(store.activeAbilities?.hasVideo != true)
             Button("Playback Quality…") { store.showsDiagnostics = true }
             Divider()
             Toggle("Zoom to Fill", isOn: Binding(
@@ -150,7 +150,7 @@ struct StreamyCommands: Commands {
                 set: { store.setFillsVideo($0) }
             ))
             .keyboardShortcut("z", modifiers: [.command, .control])
-            .disabled(store.activeVideo?.hasVideo != true)
+            .disabled(store.activeAbilities?.hasVideo != true)
         }
     }
 }
