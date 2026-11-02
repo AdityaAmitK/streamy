@@ -97,8 +97,13 @@ struct SettingsView: View {
             }
             Section {
                 ForEach(store.services) { service in
-                    LabeledContent(service.displayName) {
+                    LabeledContent {
                         Button("Clear Data…") { pendingClear = service }
+                    } label: {
+                        Text(service.displayName)
+                        if PlaybackEngine.engine(for: service) == .chromium {
+                            Text("Plays in Streamy Player, which keeps its own sign-in. To sign out there, use the service’s account menu in the player window.")
+                        }
                     }
                 }
                 if let clearMessage { Text(clearMessage).font(.subheadline).foregroundStyle(.secondary) }
@@ -119,6 +124,7 @@ struct SettingsView: View {
                 ForEach(store.services) { service in
                     DisclosureGroup {
                         DestinationSetting(service: service)
+                        if PlaybackEngine.offersChoice(for: service) { EngineSetting(service: service) }
                         QualitySettings(service: service)
                     } label: {
                         HStack(spacing: 10) { ServiceBadge(service: service, size: 22); Text(service.displayName) }
@@ -241,6 +247,26 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+}
+
+/// The playback engine, offered only for sources accepted on Chromium (`PlaybackEngine.chromiumSources`).
+private struct EngineSetting: View {
+    let service: StreamingService
+    @State private var engine: PlaybackEngine = .webkit
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Player", selection: $engine) {
+                Text("Streamy Player (Chromium)").tag(PlaybackEngine.chromium)
+                Text("Built-in (WebKit)").tag(PlaybackEngine.webkit)
+            }
+            Text(engine == .chromium
+                 ? "Plays in a separate Streamy Player window. Full-screen video covers the whole display, including beside the camera. It has its own sign-in; mini-player and watchalong are not available for this source."
+                 : "Plays inside Streamy’s window with WebKit and Streamy’s sign-in for this source.")
+                .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear { engine = PlaybackEngine.engine(for: service) }
+        .onChange(of: engine) { _, value in PlaybackEngine.set(value, for: service) }
     }
 }
 

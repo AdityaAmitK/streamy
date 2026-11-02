@@ -47,7 +47,8 @@ struct WatchalongMenu: View {
     var body: some View {
         Menu {
             Menu(store.companionService == nil ? "Add Watchalong" : "Change Watchalong Source") {
-                ForEach(store.services.filter { $0 != store.selectedService }) { service in
+                // Sources that play in Streamy Player have no page to place beside this one.
+                ForEach(store.services.filter { store.canWatchalong($0) }) { service in
                     Button(service.displayName) { store.startWatchalong(service) }
                 }
             }

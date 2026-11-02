@@ -261,10 +261,15 @@ enum VideoScript {
         }
         const quality = video?.getVideoPlaybackQuality?.();
         const tracks = video ? Array.from(video.textTracks).filter(t => ['captions', 'subtitles'].includes(t.kind)) : [];
-        if (video?.duration === Infinity) mediaIsLive = true;
+        // Hotstar uses a finite sentinel duration for live channels instead of Infinity.
+        if (video && (video.duration === Infinity ||
+            ((location.hostname === 'hotstar.com' || location.hostname.endsWith('.hotstar.com') ||
+              location.hostname === 'jiohotstar.com' || location.hostname.endsWith('.jiohotstar.com')) &&
+             location.pathname.endsWith('/live/watch')))) mediaIsLive = true;
         const rangeCount = video?.seekable.length || 0;
         const seekableStart = rangeCount ? video.seekable.start(0) : null;
-        const seekableEnd = rangeCount ? video.seekable.end(rangeCount - 1) : null;
+        const seekableEnd = rangeCount && (!mediaIsLive || video.seekable.end(rangeCount - 1) <= video.currentTime + 86400)
+          ? video.seekable.end(rangeCount - 1) : null;
         const metadata = navigator.mediaSession?.metadata;
         const artwork = video?.poster || metadata?.artwork?.[0]?.src || document.querySelector('meta[property="og:image"]')?.content || '';
         // Netflix's player names the title and episode in its overlay rather than in page metadata.
@@ -363,7 +368,7 @@ enum VideoScript {
             case 'live':
               if (!mediaIsLive || !primary.seekable.length) return 'This player does not expose a live seek range.';
               const liveEnd = primary.seekable.end(primary.seekable.length - 1);
-              if (!Number.isFinite(liveEnd)) return 'The live edge is not available yet.';
+              if (!Number.isFinite(liveEnd) || liveEnd > primary.currentTime + 86400) return 'The live edge is not available yet. Use the service’s LIVE control.';
               primary.currentTime = Math.max(primary.seekable.start(primary.seekable.length - 1), liveEnd - 1);
               await primary.play();
               break;

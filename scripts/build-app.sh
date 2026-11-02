@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# Builds the release binary and assembles build/Streamy.app.
-# Set STREAMY_SIGNING_IDENTITY to an explicit certificate SHA1; defaults to ad-hoc.
+# Builds the release binary and assembles build/Streamy.app, with Streamy Player (the bundled
+# castLabs ECS Chromium engine, player-host/) at Contents/Helpers/Streamy Player.app.
+#
+# Environment:
+#   STREAMY_SIGNING_IDENTITY  explicit certificate SHA-1 for both bundles; defaults to ad-hoc.
+#   STREAMY_EVS_SIGN          1 for a castLabs EVS production VMP signature on the player (owner's EVS account).
+#   STREAMY_VMP_PYTHON        python3 with `cryptography` and `macholib`, for the VMP integrity check.
+#   STREAMY_WITHOUT_PLAYER    1 to build without Streamy Player (every source then uses WebKit).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -9,6 +15,20 @@ cd "$ROOT"
 APP_NAME="Streamy"
 BUNDLE_ID="com.aditya.streamy"
 APP_DIR="$ROOT/build/$APP_NAME.app"
+PLAYER_DIR="$ROOT/player-host"
+PLAYER_APP="$PLAYER_DIR/build/app/Streamy Player.app"
+VMP_PYTHON="${STREAMY_VMP_PYTHON:-python3}"
+WITH_PLAYER=1
+[[ "${STREAMY_WITHOUT_PLAYER:-0}" == "1" ]] && WITH_PLAYER=0
+
+if [[ "$WITH_PLAYER" == "1" ]]; then
+  [[ -d "$PLAYER_DIR/node_modules/electron/dist/Electron.app" ]] || {
+    echo "Streamy Player needs the pinned castLabs ECS release: run 'npm ci' in player-host/ (or set STREAMY_WITHOUT_PLAYER=1)." >&2
+    exit 1
+  }
+  # Builds, VMP-signs (when requested), and code-signs the player inside out, then verifies it.
+  STREAMY_VMP_PYTHON="$VMP_PYTHON" "$PLAYER_DIR/scripts/build-app.sh"
+fi
 
 swift build -c release
 
@@ -22,6 +42,11 @@ cp "$BIN_DIR/$APP_NAME" "$APP_DIR/Contents/MacOS/$APP_NAME"
 cp "$ROOT/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 cp -R "$ROOT/Resources/ServiceIcons" "$APP_DIR/Contents/Resources/"
 cp -R "$ROOT/Resources/SonyLIV" "$APP_DIR/Contents/Resources/"
+if [[ "$WITH_PLAYER" == "1" ]]; then
+  # ditto keeps the player's signatures, symlinks, and castLabs .sig files exactly as signed.
+  mkdir -p "$APP_DIR/Contents/Helpers"
+  ditto "$PLAYER_APP" "$APP_DIR/Contents/Helpers/Streamy Player.app"
+fi
 
 cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -66,7 +91,18 @@ PLIST
 
 printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 
-codesign --force --deep -s "${STREAMY_SIGNING_IDENTITY:--}" "$APP_DIR"
-codesign --verify --deep --strict "$APP_DIR"
+# Sign Streamy itself only. The nested player is already signed inside out after its VMP signing;
+# --deep would re-sign the castLabs binaries, which is never needed here and could disturb the VMP setup.
+codesign --force -s "${STREAMY_SIGNING_IDENTITY:--}" "$APP_DIR"
+codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+
+if [[ "$WITH_PLAYER" == "1" ]]; then
+  if "$VMP_PYTHON" -I -c 'import cryptography, macholib' 2>/dev/null; then
+    # Integrity of the embedded player's castLabs VMP signature (not proof of a production certificate).
+    "$VMP_PYTHON" -I "$PLAYER_DIR/node_modules/electron/vmp-resign.py" -v -Y -M "Streamy Player.app" "$APP_DIR/Contents/Helpers"
+  else
+    echo "note: $VMP_PYTHON lacks cryptography+macholib; skipped the embedded player's VMP integrity check (set STREAMY_VMP_PYTHON)"
+  fi
+fi
 
 echo "Built $APP_DIR"

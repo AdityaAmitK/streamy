@@ -372,6 +372,15 @@ struct ContentView: View {
             HistoryView(store: store, favorites: favorites)
         } else if store.showsHome {
             LibraryHome(store: store, favorites: favorites, catalog: catalog, showsSourceShortcuts: !showsPinnedSidebar)
+        } else if store.selectedController.usesPlayerHost {
+            // The page plays in the Streamy Player window; this window keeps its library, status, and controls.
+            let controller = store.selectedController
+            PlayerHostPane(store: store, controller: controller)
+                .id(store.selectedService)
+                .navigationTitle(controller.title)
+                .overlay(alignment: .top) { commandMessage(controller) }
+                .animation(.snappy(duration: 0.25), value: controller.commandMessage)
+                .overlay(alignment: .center) { recoveryBanner(controller) }
         } else {
             let controller = store.selectedController
             WebViewContainer(webView: store.webView(for: store.selectedService), contextMenu: playbackMenu)
@@ -404,40 +413,44 @@ struct ContentView: View {
                     else if store.miniPlayer { MiniPlayerControls(store: store) }
 
                 }
-                .overlay(alignment: .top) {
-                    if let message = controller.commandMessage {
-                        let confirmation = message.count <= 30
-                        HStack(spacing: 10) {
-                            Image(systemName: confirmation ? "checkmark.circle.fill" : "info.circle")
-                                .foregroundStyle(confirmation ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
-                            Text(message).font(.callout).lineLimit(3)
-                            if message.contains("Mini-player") && controller.abilities.hasVideo && !store.miniPlayer {
-                                Button("Use Mini-player") { controller.dismissMessage(); store.toggleMiniPlayer() }
-                                    .buttonStyle(.borderedProminent).controlSize(.small)
-                            }
-                            Button { controller.dismissMessage() } label: { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
-                                .buttonStyle(.borderless).help("Dismiss").accessibilityLabel("Dismiss message")
-                        }
-                        .padding(.horizontal, 14).padding(.vertical, 9)
-                        .background(.regularMaterial, in: Capsule())
-                        .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
-                        .padding(.top, 14).padding(.horizontal, 20)
-                        .frame(maxWidth: 640)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .task(id: message) {
-                            AccessibilityNotification.Announcement(message).post()
-                            // Confirmations clear quickly; longer guidance stays long enough to read.
-                            try? await Task.sleep(for: .seconds(confirmation ? 2.5 : 9))
-                            if controller.commandMessage == message { withAnimation(.easeOut(duration: 0.2)) { controller.dismissMessage() } }
-                        }
-                    }
-                }
+                .overlay(alignment: .top) { commandMessage(controller) }
                 .animation(.snappy(duration: 0.25), value: controller.commandMessage)
-                .overlay(alignment: .center) {
-                    if controller.playbackIssue != nil || controller.isRecovering {
-                        PlaybackRecoveryBanner(controller: controller, onOpenInSafari: { store.openCurrentInSafari() }).padding(20)
-                    }
+                .overlay(alignment: .center) { recoveryBanner(controller) }
+        }
+    }
+
+    @ViewBuilder private func commandMessage(_ controller: ServiceWebController) -> some View {
+        if let message = controller.commandMessage {
+            let confirmation = message.count <= 30
+            HStack(spacing: 10) {
+                Image(systemName: confirmation ? "checkmark.circle.fill" : "info.circle")
+                    .foregroundStyle(confirmation ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+                Text(message).font(.callout).lineLimit(3)
+                if message.contains("Mini-player") && controller.abilities.hasVideo && !store.miniPlayer && !controller.usesPlayerHost {
+                    Button("Use Mini-player") { controller.dismissMessage(); store.toggleMiniPlayer() }
+                        .buttonStyle(.borderedProminent).controlSize(.small)
                 }
+                Button { controller.dismissMessage() } label: { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
+                    .buttonStyle(.borderless).help("Dismiss").accessibilityLabel("Dismiss message")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .background(.regularMaterial, in: Capsule())
+            .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
+            .padding(.top, 14).padding(.horizontal, 20)
+            .frame(maxWidth: 640)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .task(id: message) {
+                AccessibilityNotification.Announcement(message).post()
+                // Confirmations clear quickly; longer guidance stays long enough to read.
+                try? await Task.sleep(for: .seconds(confirmation ? 2.5 : 9))
+                if controller.commandMessage == message { withAnimation(.easeOut(duration: 0.2)) { controller.dismissMessage() } }
+            }
+        }
+    }
+
+    @ViewBuilder private func recoveryBanner(_ controller: ServiceWebController) -> some View {
+        if controller.playbackIssue != nil || controller.isRecovering {
+            PlaybackRecoveryBanner(controller: controller, onOpenInSafari: { store.openCurrentInSafari() }).padding(20)
         }
     }
 
@@ -479,7 +492,7 @@ struct ContentView: View {
         add(store.selectedController.fillsVideo ? "Turn Off Zoom to Fill" : "Zoom to Fill", enabled: video.hasVideo) { store.setFillsVideo(!store.selectedController.fillsVideo) }
         let watchalong = NSMenu(title: "Watchalong")
         watchalong.autoenablesItems = false
-        for service in store.services where service != store.selectedService {
+        for service in store.services where store.canWatchalong(service) {
             watchalong.addItem(PlaybackMenuItem(title: service.displayName) { store.startWatchalong(service) })
         }
         if store.companionService != nil {

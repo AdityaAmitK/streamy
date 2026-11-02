@@ -1,8 +1,11 @@
 import Observation
 import WebKit
 
-/// Owns one service's WKWebView. The web view is created on first use and kept alive,
-/// so switching tabs never reloads a service or drops its session.
+/// Owns one service's page and playback state. With the WebKit engine it owns the service's WKWebView,
+/// created on first use and kept alive, so switching tabs never reloads a service or drops its session.
+/// With the Chromium engine (`PlaybackEngine.chromium`) the page lives in the bundled Streamy Player
+/// process instead: no WKWebView is ever created, commands go through `PlayerHost`, and the player's
+/// page and video events feed the same state, history, sessions, resume, and recovery as WebKit's.
 @MainActor
 @Observable
 final class ServiceWebController {
@@ -10,6 +13,9 @@ final class ServiceWebController {
     static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 
     let service: StreamingService
+    /// Fixed for this controller's life; `WebViewStore` replaces the controller when the user changes it.
+    let engine: PlaybackEngine
+    var usesPlayerHost: Bool { engine == .chromium }
 
     private(set) var title: String
     private(set) var url: URL?
@@ -68,14 +74,20 @@ final class ServiceWebController {
     @ObservationIgnored private let delegate: ServiceWebDelegate
     @ObservationIgnored private let onPageChange: @MainActor (StreamingService, String, URL) -> Void
     @ObservationIgnored private let onVideoUpdate: @MainActor (StreamingService, VideoState) -> Void
+    @ObservationIgnored private let route: @MainActor (RouteDecision, URL) -> Void
+    /// Chromium engine: the last page the player reported, so recents and sessions record real page changes only.
+    @ObservationIgnored private var reportedPage: (url: URL, title: String)?
 
     init(
         service: StreamingService,
+        engine: PlaybackEngine = .webkit,
         route: @escaping @MainActor (RouteDecision, URL) -> Void,
         onPageChange: @escaping @MainActor (StreamingService, String, URL) -> Void,
         onVideoUpdate: @escaping @MainActor (StreamingService, VideoState) -> Void
     ) {
         self.service = service
+        self.engine = engine
+        self.route = route
         self.onPageChange = onPageChange
         self.onVideoUpdate = onVideoUpdate
         self.title = service.displayName
@@ -108,6 +120,8 @@ final class ServiceWebController {
     func dismissViewing() { viewingDismissed = true }
 
     private func updateWatching() {
+        // Viewing mode reshapes this window around its page; a Chromium source plays in the player window instead.
+        guard !usesPlayerHost else { return }
         let url = video.pageURL ?? currentURL
         let page = PlaybackHistory.normalizedURL(url, service: service)
         let playerURL = service.isPlayerURL(url)
@@ -157,6 +171,7 @@ final class ServiceWebController {
     func setFillsVideo(_ enabled: Bool) {
         fillsVideo = enabled
         UserDefaults.standard.set(enabled, forKey: VideoPreferences.fillKey(for: service))
+        if usesPlayerHost { PlayerHost.shared.setFill(enabled, for: service) }
         applyVideoSettings()
     }
 
@@ -206,39 +221,46 @@ final class ServiceWebController {
                 activeFrameID = state.frameID
                 if frameChanged && (isolatesVideo || fillsDisplay) { applyVideoSettings() }
             } else if video.hasVideo && activeFrameID != state.frameID { return }
-            video = state
-            updatePlaybackHealth(state)
-            if !isAwaitingResume, state.errorCode == nil, state.hasVideo, service.isViewingPage(state.pageURL ?? currentURL, video: state),
-               state.isLive || state.duration > 30 {
-                recoverySession = SourceSession(service: service, url: state.pageURL ?? currentURL,
-                                                title: state.pageTitle.isEmpty ? title : state.pageTitle,
-                                                position: state.isLive ? nil : state.position, duration: state.isLive ? nil : state.duration,
-                                                isLive: state.isLive, wasPlaying: state.playing)
-            }
-            if pendingLivePause, state.isLive {
-                pendingLivePause = false
-                command("pause")
-            }
-            if let pending = pendingResume, Date() > pending.deadline {
-                pendingResume = nil
-                commandMessage = "The service did not expose the saved episode in time. Resume using its player controls."
-            }
-            onVideoUpdate(service, state)
-            if let pending = pendingResume, !isSuspended, state.hasVideo, !state.isLive, state.duration > 0,
-               PlaybackHistory.normalizedURL(state.pageURL ?? currentURL, service: service) == pending.url,
-               abs(state.duration - pending.duration) < max(5, pending.duration * 0.02) {
-                pendingResume = nil
-                // Keep a provider-restored position when it is ahead of our local history.
-                if state.position + 5 < pending.position, pending.position < state.duration - 5 {
-                    command("position", value: pending.position)
-                }
-                command(pending.play ? "play" : "pause")
-            }
+            accept(state)
         }
     }
 
-    /// The service's web view. Created with the home page on first access.
+    /// Takes a primary-video report from either engine: playback health, recovery snapshot, pending resume,
+    /// and the store's history, sessions, and Now Playing.
+    private func accept(_ state: VideoState) {
+        video = state
+        updatePlaybackHealth(state)
+        if !isAwaitingResume, state.errorCode == nil, state.hasVideo, service.isViewingPage(state.pageURL ?? currentURL, video: state),
+           state.isLive || state.duration > 30 {
+            recoverySession = SourceSession(service: service, url: state.pageURL ?? currentURL,
+                                            title: state.pageTitle.isEmpty ? title : state.pageTitle,
+                                            position: state.isLive ? nil : state.position, duration: state.isLive ? nil : state.duration,
+                                            isLive: state.isLive, wasPlaying: state.playing)
+        }
+        if pendingLivePause, state.isLive {
+            pendingLivePause = false
+            command("pause")
+        }
+        if let pending = pendingResume, Date() > pending.deadline {
+            pendingResume = nil
+            commandMessage = "The service did not expose the saved episode in time. Resume using its player controls."
+        }
+        onVideoUpdate(service, state)
+        if let pending = pendingResume, !isSuspended || usesPlayerHost, state.hasVideo, !state.isLive, state.duration > 0,
+           PlaybackHistory.normalizedURL(state.pageURL ?? currentURL, service: service) == pending.url,
+           abs(state.duration - pending.duration) < max(5, pending.duration * 0.02) {
+            pendingResume = nil
+            // Keep a provider-restored position when it is ahead of our local history.
+            if state.position + 5 < pending.position, pending.position < state.duration - 5 {
+                command("position", value: pending.position)
+            }
+            command(pending.play ? "play" : "pause")
+        }
+    }
+
+    /// The service's web view. Created with the home page on first access. Never used for Chromium sources.
     var webView: WKWebView {
+        assert(!usesPlayerHost, "\(service.rawValue) plays in Streamy Player; it has no WKWebView")
         if let storedWebView { return storedWebView }
         let webView = createWebView()
         if let restoredSession { prepareRestore(restoredSession, play: false); self.restoredSession = nil }
@@ -263,6 +285,12 @@ final class ServiceWebController {
         bufferingTask?.cancel(); bufferingTask = nil
         video = VideoState()
         commandMessage = nil
+        if usesPlayerHost {
+            self.url = url
+            isLoading = true
+            PlayerHost.shared.open(self, url: url)
+            return
+        }
         let webView = storedWebView ?? createWebView()
         loadPage(url, in: webView)
     }
@@ -284,7 +312,8 @@ final class ServiceWebController {
 
     func searchTitle(_ query: String) {
         load(service.searchURL(for: query))
-        pendingSearch = query
+        // Typing into the page's search field needs page access only the WebKit engine has; the search URL suffices otherwise.
+        if !usesPlayerHost { pendingSearch = query }
     }
 
     private func applySearchTerm() {
@@ -320,19 +349,20 @@ final class ServiceWebController {
 
     func goBack() {
         pendingResume = nil
-        storedWebView?.goBack()
+        if usesPlayerHost { PlayerHost.shared.navigate(self, action: "back") } else { storedWebView?.goBack() }
     }
 
     func goForward() {
         pendingResume = nil
-        storedWebView?.goForward()
+        if usesPlayerHost { PlayerHost.shared.navigate(self, action: "forward") } else { storedWebView?.goForward() }
     }
 
     var isAwaitingResume: Bool { pendingResume != nil }
 
     func resume(_ item: PlaybackItem) {
         let current = PlaybackHistory.normalizedURL(currentURL, service: service)
-        if current != item.url || storedWebView == nil { load(item.url) }
+        let opened = usesPlayerHost ? url != nil && PlayerHost.shared.isRunning : storedWebView != nil
+        if current != item.url || !opened { load(item.url) }
         pendingResume = (PlaybackHistory.normalizedURL(item.url, service: service), item.position, item.duration, Date().addingTimeInterval(90), true)
         if video.hasVideo, abs(video.duration - item.duration) < max(5, item.duration * 0.02), current == item.url {
             pendingResume = nil
@@ -347,13 +377,22 @@ final class ServiceWebController {
         if suspended { bufferingTask?.cancel(); bufferingTask = nil }
         else if video.waiting { updatePlaybackHealth(video) }
         lastUsed = Date()
+        // A Chromium source stays visible in the player window while Streamy shows something else, so it is
+        // not suspended; competing playback pauses it through `yieldPlayback()`.
         storedWebView?.setAllMediaPlaybackSuspended(suspended)
         applyVideoSettings()
     }
 
+    /// Another source started playing. WebKit sources are suspended (they are hidden); a Chromium source,
+    /// still visible in its own window, is paused unless it is in Picture in Picture.
+    func yieldPlayback() {
+        if usesPlayerHost { PlayerHost.shared.pause(service, keepingPictureInPicture: true) }
+        else { setSuspended(true) }
+    }
+
     /// Opt-in idle unloading preserves cookies and the last page, but discards the site's in-memory state.
     func unloadIfIdle(before date: Date) {
-        guard isSuspended, lastUsed < date, !video.pictureInPicture, storedWebView != nil else { return }
+        guard !usesPlayerHost, isSuspended, lastUsed < date, !video.pictureInPicture, storedWebView != nil else { return }
         restoreURL = currentURL
         storedWebView?.stopLoading()
         storedWebView?.configuration.userContentController.removeScriptMessageHandler(forName: VideoScript.messageName, contentWorld: .defaultClient)
@@ -367,6 +406,11 @@ final class ServiceWebController {
     }
 
     func command(_ action: String, value: Double = 0) {
+        if usesPlayerHost {
+            commandMessage = nil
+            PlayerHost.shared.command(self, action: action, value: value)
+            return
+        }
         guard let storedWebView else { return }
         commandMessage = nil
         storedWebView.callAsyncJavaScript(
@@ -385,6 +429,7 @@ final class ServiceWebController {
     func dismissMessage() { commandMessage = nil }
 
     func pauseMedia() {
+        if usesPlayerHost { PlayerHost.shared.pause(service, keepingPictureInPicture: false); return }
         storedWebView?.pauseAllMediaPlayback()
     }
 
@@ -410,6 +455,12 @@ final class ServiceWebController {
         let target = retryURL ?? currentURL
         let snapshot = recoverySession
         setSuspended(false)
+        if usesPlayerHost {
+            // Retry is also how a stopped or failed player is reopened.
+            PlayerHost.shared.resetForRetry()
+            if !PlayerHost.shared.isRunning { present(frame: nil, initialURL: target) }
+            else { PlayerHost.shared.showWindow() }
+        }
         load(target)
         if let snapshot, PlaybackHistory.normalizedURL(snapshot.url, service: service) == PlaybackHistory.normalizedURL(target, service: service) {
             prepareRestore(snapshot, play: snapshot.wasPlaying)
@@ -526,6 +577,11 @@ final class ServiceWebController {
     /// On such a display, Streamy instead moves this web view into a borderless window spanning
     /// `NSScreen.frame` and isolates the video. Returns false when native WebKit full screen should be used.
     func toggleDisplayFullscreen() -> Bool {
+        if usesPlayerHost {
+            // Chromium enters real HTML fullscreen; the player presents it across the physical display.
+            command(fillsDisplay ? "exitFullscreen" : "fullscreen")
+            return true
+        }
         if fillsDisplay { exitDisplayFullscreen(); return true }
         guard VideoPreferences.usesEntireDisplay, let webView = storedWebView,
               webView.fullscreenState == .notInFullscreen, !video.pictureInPicture,
@@ -590,6 +646,7 @@ final class ServiceWebController {
     }
 
     func exitDisplayFullscreen() {
+        if usesPlayerHost { if fillsDisplay { command("exitFullscreen") }; return }
         guard let window = displayWindow else { return }
         displayWindow = nil
         fillsDisplay = false
@@ -620,6 +677,90 @@ final class ServiceWebController {
         displayReturnHost = nil
         window.dismiss()
         onPresentationChange?()
+    }
+
+    // MARK: Chromium engine (Streamy Player)
+
+    /// Shows this source in the player window, launching the player with the restored or current page.
+    /// `frame` (the Streamy window's) places a newly launched player window over it.
+    func present(frame: NSRect?, initialURL: URL? = nil) {
+        guard usesPlayerHost else { return }
+        hasPainted = true
+        if !PlayerHost.shared.isRunning, url == nil, let restoredSession {
+            prepareRestore(restoredSession, play: false)
+            self.restoredSession = nil
+        }
+        PlayerHost.shared.present(self, initialURL: initialURL ?? url ?? restoreURL ?? service.homeURL, frame: frame)
+    }
+
+    func showPlayerWindow() {
+        guard usesPlayerHost else { return }
+        present(frame: nil)
+    }
+
+    func hostPage(url: URL, title: String, canGoBack: Bool, canGoForward: Bool, loading: Bool) {
+        let title = title.isEmpty ? service.displayName : title
+        if self.title != title { self.title = title }
+        if self.url != url { self.url = url }
+        if self.canGoBack != canGoBack { self.canGoBack = canGoBack }
+        if self.canGoForward != canGoForward { self.canGoForward = canGoForward }
+        if isLoading != loading { isLoading = loading }
+        if !loading { isRecovering = false }
+        guard reportedPage?.url != url || reportedPage?.title != title else { return }
+        reportedPage = (url, title)
+        onPageChange(service, title, url)
+    }
+
+    func hostVideo(_ state: VideoState) {
+        var state = state
+        state.inFullscreen = state.inFullscreen || fillsDisplay
+        if state.pageURL == nil { state.pageURL = url }
+        if state.pageTitle.isEmpty { state.pageTitle = title }
+        accept(state)
+    }
+
+    func hostPresentation(_ mode: String) {
+        let presenting = mode != "inline"
+        guard presenting != fillsDisplay else { return }
+        fillsDisplay = presenting
+        video.inFullscreen = presenting
+    }
+
+    func hostIssue(_ text: String) {
+        bufferingTask?.cancel(); bufferingTask = nil
+        isLoading = false; isRecovering = false
+        playbackIssue = text
+        retryURL = currentURL
+    }
+
+    /// A link in the player to a source it does not manage: Streamy decides (switch source or default browser).
+    func hostRoute(_ url: URL) {
+        let decision = NavigationPolicy.decide(for: url, current: service)
+        guard decision != .stay else { return }
+        // The other source opens in Streamy's window; ask to come forward (the system may decline while the player is active).
+        if case .switchTo = decision { NSApp.activate() }
+        route(decision, url)
+    }
+
+    /// The player exited. `issue` is nil for a deliberate quit (the user quit Streamy Player).
+    func hostStopped(issue: String?) {
+        reportedPage = nil
+        bufferingTask?.cancel(); bufferingTask = nil
+        isLoading = false; isRecovering = false
+        fillsDisplay = false
+        canGoBack = false; canGoForward = false
+        if let issue { playbackIssue = issue; retryURL = currentURL }
+        if video.hasVideo {
+            video = VideoState()
+            onVideoUpdate(service, video)
+        }
+    }
+
+    /// Zoom to Fill changed from the player's own menu.
+    func hostPreferredFill(_ enabled: Bool) {
+        guard enabled != fillsVideo else { return }
+        fillsVideo = enabled
+        UserDefaults.standard.set(enabled, forKey: VideoPreferences.fillKey(for: service))
     }
 
     private func syncState(from webView: WKWebView) {

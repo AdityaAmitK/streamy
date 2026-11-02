@@ -47,6 +47,9 @@ final class WebViewStore {
     @ObservationIgnored private var nowPlayingService: StreamingService?
     @ObservationIgnored private var maintenance: Task<Void, Never>?
     @ObservationIgnored private var remoteTargets: [(MPRemoteCommand, Any)] = []
+    /// Sources whose last report was playing, so a source that *starts* playing can be told apart from one that continues.
+    @ObservationIgnored private var playingSources: Set<StreamingService> = []
+    @ObservationIgnored private var engineObserver: NSObjectProtocol?
 
     @ObservationIgnored private var controllers: [StreamingService: ServiceWebController] = [:]
 
@@ -65,6 +68,10 @@ final class WebViewStore {
                 self.history.flush()
                 self.sessions.flush()
             }
+        }
+        engineObserver = NotificationCenter.default.addObserver(forName: PlaybackEngine.changed, object: nil, queue: .main) { [weak self] note in
+            guard let service = note.object as? StreamingService else { return }
+            MainActor.assumeIsolated { self?.engineChanged(service) }
         }
     }
 
@@ -105,7 +112,9 @@ final class WebViewStore {
 
     func setUsesEntireDisplay(_ enabled: Bool) {
         VideoPreferences.usesEntireDisplay = enabled
-        if !enabled { for controller in controllers.values { controller.exitDisplayFullscreen() } }
+        // The player applies the same rule itself: turning it off ends a full-display presentation.
+        PlayerHost.shared.setUsesEntireDisplay(enabled)
+        if !enabled { for controller in controllers.values where !controller.usesPlayerHost { controller.exitDisplayFullscreen() } }
     }
 
     func toggleWindowFullScreen() {
@@ -138,8 +147,13 @@ final class WebViewStore {
         fullscreenTransitionTimeout?.cancel()
         deactivateMediaControls()
         maintenance?.cancel(); maintenance = nil
+        if let engineObserver { NotificationCenter.default.removeObserver(engineObserver) }
+        engineObserver = nil
         endWatchalong()
-        for controller in controllers.values { controller.exitDisplayFullscreen(); controller.pauseMedia(); controller.setSuspended(true) }
+        for controller in controllers.values {
+            controller.exitDisplayFullscreen(); controller.pauseMedia(); controller.setSuspended(true)
+            if controller.usesPlayerHost { PlayerHost.shared.release(controller) }
+        }
         flushHistory()
     }
 
@@ -152,7 +166,9 @@ final class WebViewStore {
     func prewarm(_ candidates: [StreamingService]) {
         guard !prewarmed else { return }
         prewarmed = true
-        for service in candidates.filter({ !$0.prefersSafari && $0 != selectedService }).prefix(4) where controllers[service] == nil {
+        // Only WebKit sources: a Chromium source never gets a hidden WKWebView, and the player is not launched speculatively.
+        for service in candidates.filter({ !$0.prefersSafari && $0 != selectedService && PlaybackEngine.engine(for: $0) == .webkit }).prefix(4)
+            where controllers[service] == nil {
             let controller = controller(for: service)
             _ = controller.webView
             controller.setSuspended(true)
@@ -164,7 +180,7 @@ final class WebViewStore {
 
     func controller(for service: StreamingService) -> ServiceWebController {
         if let controller = controllers[service] { return controller }
-        let controller = ServiceWebController(service: service, route: { [weak self] decision, url in
+        let controller = ServiceWebController(service: service, engine: PlaybackEngine.engine(for: service), route: { [weak self] decision, url in
             self?.handleRoute(decision, url: url)
         }, onPageChange: { [weak self] service, title, url in
             self?.recents.record(service: service, title: title, url: url)
@@ -220,10 +236,45 @@ final class WebViewStore {
         controller(for: service).webView
     }
 
+    // MARK: Playback engine
+
+    /// The selected source plays in the Streamy Player window rather than this window.
+    var selectedUsesPlayerHost: Bool { !showsLibrary && selectedController.usesPlayerHost }
+
+    func showPlayerWindow() {
+        guard selectedController.usesPlayerHost else { return }
+        selectedController.showPlayerWindow()
+    }
+
+    /// The user switched a source between WebKit and Streamy Player: retire its controller (and page)
+    /// and, if it is on screen, reopen it with the new engine. Sign-ins are per engine and never copied.
+    private func engineChanged(_ service: StreamingService) {
+        guard let old = controllers[service], old.engine != PlaybackEngine.engine(for: service) else { return }
+        if service == companionService { endWatchalong() }
+        old.exitDisplayFullscreen()
+        old.pauseMedia()
+        old.setSuspended(true)
+        if old.usesPlayerHost {
+            PlayerHost.shared.release(old)
+            PlayerHost.shared.hideWindow()
+        }
+        playingSources.remove(service)
+        controllers.removeValue(forKey: service)
+        if service == selectedService && !showsLibrary {
+            miniPlayer = false; musicMode = false
+            selectInternally(service)
+        }
+    }
+
     // MARK: Watchalong
 
+    /// Watchalong shares this window with a second WebKit page; a Chromium source has no page here to share.
+    func canWatchalong(_ service: StreamingService) -> Bool {
+        service != selectedService && services.contains(service) && PlaybackEngine.engine(for: service) == .webkit
+    }
+
     func startWatchalong(_ service: StreamingService) {
-        guard service != selectedService, services.contains(service) else { return }
+        guard canWatchalong(service) else { return }
         endWatchalong()
         miniPlayer = false
         enableSource(service)
@@ -306,6 +357,8 @@ final class WebViewStore {
         }
         controller(for: service).setSuspended(false)
         selectedService = service
+        // A Chromium source shows (and if needed launches) the player window, placed over this window when it opens.
+        if controller(for: service).usesPlayerHost { controller(for: service).present(frame: mainWindow?.frame) }
         sessions.select(section: "source", source: service)
         showsWatchlist = false
         showsHome = false
@@ -415,6 +468,7 @@ final class WebViewStore {
         selectedController.command(action, value: value)
     }
 
+    /// Library pages hide WebKit sources, so they are suspended; the player window stays on screen and keeps playing.
     private func pauseForLibrary() {
         musicMode = false
         if !selectedController.video.pictureInPicture { selectedController.setSuspended(true) }
@@ -423,6 +477,10 @@ final class WebViewStore {
     }
 
     func toggleMiniPlayer() {
+        if selectedController.usesPlayerHost {
+            selectedController.showMessage("\(selectedService.displayName) plays in the Streamy Player window. Use Picture in Picture for a small floating video.")
+            return
+        }
         if companionService != nil && !companionDetached {
             selectedController.showMessage("Move the watchalong to a separate window before using Mini-player.")
             return
@@ -456,6 +514,11 @@ final class WebViewStore {
         if companionHasFocus { endWatchalong(); return }
         if showsLibrary {
             NSApp.keyWindow?.performClose(nil)
+        } else if selectedController.usesPlayerHost {
+            // The player keeps its page for next time; closing pauses it and puts its window away.
+            selectedController.pauseMedia()
+            PlayerHost.shared.hideWindow()
+            showHome()
         } else {
             selectedController.pauseMedia()
             selectedController.load(selectedService.homeURL)
@@ -486,8 +549,9 @@ final class WebViewStore {
     private func openInSafari(_ url: URL) {
         // The source on screen only pauses: a suspended visible page cannot start its next video when the user returns.
         for service in StreamingService.allCases where service != companionService {
-            if service == selectedService && !showsLibrary { controller(for: service).pauseMedia() }
-            else { controller(for: service).setSuspended(true) }
+            let controller = controller(for: service)
+            if (service == selectedService && !showsLibrary) || controller.usesPlayerHost { controller.pauseMedia() }
+            else { controller.setSuspended(true) }
         }
         history.flush()
         ExternalLinks.openInSafari(url)
@@ -540,25 +604,63 @@ final class WebViewStore {
             sessions.recordVideo(service: service, state: state, url: state.pageURL ?? controller.currentURL, title: state.pageTitle.isEmpty ? controller.title : state.pageTitle)
             history.record(service: service, url: state.pageURL ?? controller.currentURL, title: state.pageTitle.isEmpty ? controller.title : state.pageTitle, state: state)
         }
+        let started = state.playing && playingSources.insert(service).inserted
+        if !state.playing { playingSources.remove(service) }
         // The explicitly selected watchalong is allowed to play alongside the main source.
         // Media keys and Now Playing stay assigned to the main source.
         if service == companionService { return }
+        if controller.usesPlayerHost {
+            // The player window stays on screen whatever this window shows, so the most recent playback wins:
+            // a title starting there pauses the others, and a title starting elsewhere pauses it (below).
+            if started {
+                for other in StreamingService.allCases where other != service && other != companionService {
+                    let competitor = self.controller(for: other)
+                    // The page on screen in this window is paused, not suspended, so it can start again when chosen.
+                    if other == selectedService && !showsLibrary && !competitor.usesPlayerHost { competitor.pauseMedia() }
+                    else { competitor.yieldPlayback() }
+                }
+            }
+            if state.playing || nowPlayingService == service { updateNowPlaying(service: service, state: state) }
+            return
+        }
         if service != selectedService {
             if state.playing && selectedController.video.playing { controller.setSuspended(true); return }
+            if started { pausePlayerSources() }
             if state.pictureInPicture && state.playing || nowPlayingService == service {
                 updateNowPlaying(service: service, state: state)
             }
             return
         }
         if state.playing {
-            for other in StreamingService.allCases where other != service && other != companionService { self.controller(for: other).setSuspended(true) }
+            for other in StreamingService.allCases where other != service && other != companionService {
+                let competitor = self.controller(for: other)
+                if !competitor.usesPlayerHost { competitor.setSuspended(true) }
+            }
+            if started { pausePlayerSources() }
         }
         updateNowPlaying(service: service, state: state)
+    }
+
+    /// A WebKit title started: pause what the player window is playing (Picture in Picture keeps going,
+    /// as for WebKit). Only on the start of playback, so the player can win back by starting again.
+    private func pausePlayerSources() {
+        for source in PlaybackEngine.chromiumSources where source != companionService && PlaybackEngine.engine(for: source) == .chromium {
+            PlayerHost.shared.pause(source, keepingPictureInPicture: true)
+        }
     }
 
     private func updateNowPlaying(service: StreamingService, state: VideoState) {
         guard handlesMediaKeys else { return }
         let controller = controller(for: service)
+        if controller.usesPlayerHost {
+            // Streamy Player's Chromium publishes its own Now Playing entry and receives media keys for its
+            // pages (MediaSession). Streamy steps aside so there is one owner; Streamy's own menus and
+            // controls still reach the player through the control channel.
+            nowPlayingService = state.hasVideo ? service : nil
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
+            return
+        }
         if state.hasVideo {
             nowPlayingService = service
             var info: [String: Any] = [

@@ -120,12 +120,19 @@ struct StreamyCommands: Commands {
                     .disabled(true)
                 Divider()
             }
+            if store.selectedUsesPlayerHost {
+                Button("Show Player Window") { store.showPlayerWindow() }
+                Divider()
+            }
             WatchalongMenu(store: store)
             Divider()
+            // Hiding Streamy cannot hide the separate player window, and music mode is a view of this window's page.
             Button("Play in Background") { NSApp.hide(nil) }
                 .keyboardShortcut("b", modifiers: [.command, .option])
+                .disabled(store.selectedUsesPlayerHost)
             Button(store.musicMode ? "Exit Music Mode" : "Music Mode") { store.musicMode.toggle() }
-                .disabled(store.activeAbilities?.hasVideo != true || store.fullscreenTransitioning || store.activeAbilities?.inFullscreen == true)
+                .disabled(store.activeAbilities?.hasVideo != true || store.fullscreenTransitioning || store.activeAbilities?.inFullscreen == true
+                          || store.selectedUsesPlayerHost)
             Divider()
             Button("Full Screen Video") { store.toggleFullScreen() }
                 .keyboardShortcut("f", modifiers: [.command, .option])
@@ -145,7 +152,8 @@ struct StreamyCommands: Commands {
             Button("Retry Playback") { store.selectedController.retryPlayback() }
                 .disabled(store.showsLibrary)
             Button("Picture in Picture") { store.playbackCommand("pip") }.disabled(store.activeAbilities?.canPictureInPicture != true)
-            Button(store.miniPlayer ? "Exit Mini-player" : "Mini-player") { store.toggleMiniPlayer() }.disabled(store.activeAbilities?.hasVideo != true)
+            Button(store.miniPlayer ? "Exit Mini-player" : "Mini-player") { store.toggleMiniPlayer() }
+                .disabled(store.activeAbilities?.hasVideo != true || store.selectedUsesPlayerHost)
             Button("Playback Quality…") { store.showsDiagnostics = true }
             Divider()
             Toggle("Zoom to Fill", isOn: Binding(
