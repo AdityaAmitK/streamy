@@ -17,6 +17,7 @@ struct HistoryView: View {
     @AppStorage("historyStatus") private var status = HistoryStatus.all
     @State private var query = ""
     @State private var focusRequest = 0
+    @State private var pageWidth: CGFloat = 0
     @State private var undoItem: PlaybackItem?
     @State private var confirmsClear = false
     private let columns = [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 18, alignment: .top)]
@@ -45,6 +46,7 @@ struct HistoryView: View {
             content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .libraryCanvas()
         .overlay(alignment: .bottom) { if let undoItem { undoToast(undoItem) } }
         .background {
@@ -90,9 +92,8 @@ struct HistoryView: View {
                 }
             }
         }
-        .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
-        .padding(.horizontal, Layout.pageInset).padding(.top, Layout.pageTop).padding(.bottom, 14)
-        .frame(maxWidth: .infinity)
+        .padding(.top, Layout.pageTop).padding(.bottom, 14)
+        .pageColumn(in: pageWidth)
     }
 
     private var searchField: some View {
@@ -161,9 +162,8 @@ struct HistoryView: View {
                         }
                     }
                 }
-                .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
-                .padding(.horizontal, Layout.pageInset).padding(.vertical, 22)
-                .frame(maxWidth: .infinity)
+                .padding(.vertical, 22)
+                .pageColumn(in: pageWidth)
             }
         }
     }

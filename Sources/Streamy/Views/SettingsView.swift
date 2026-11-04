@@ -19,6 +19,7 @@ struct SettingsView: View {
     @AppStorage("visibleServices") private var visibleServices = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
     @State private var pendingClear: StreamingService?
     @State private var clearMessage: String?
+    @State private var pendingRemoval: CredentialRemoval?
 
     private var visibleSet: Set<String> { Set(visibleServices.split(separator: ",").map(String.init)) }
 
@@ -93,7 +94,7 @@ struct SettingsView: View {
             } header: {
                 Text("Shown in the Sidebar")
             } footer: {
-                HStack { Spacer(); Button("Manage Sources…") { managesSources = true } }
+                Button("Manage Sources…") { managesSources = true }.settingsFooter()
             }
             Section {
                 ForEach(store.services) { service in
@@ -111,7 +112,7 @@ struct SettingsView: View {
                 Text("Website Data")
             } footer: {
                 Text("Clearing signs you out and removes cookies and cached website data for that source.")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(.secondary).settingsFooter()
             }
         }
         .formStyle(.grouped)
@@ -134,7 +135,7 @@ struct SettingsView: View {
                 Text("By Source")
             } footer: {
                 Text("Quality targets are advisory. Streamy cannot change a provider’s stream quality.")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(.secondary).settingsFooter()
             }
         }
         .formStyle(.grouped)
@@ -150,55 +151,51 @@ struct SettingsView: View {
                     }
                 }
             } footer: {
-                Text("Used for availability and for matching Home discovery to your sources.").font(.subheadline).foregroundStyle(.secondary)
+                Text("Used for availability and for matching Home discovery to your sources.").font(.subheadline).foregroundStyle(.secondary).settingsFooter()
             }
             Section {
-                SecureField("TMDB API Read Access Token", text: $token)
+                SecureField("Access token", text: $token, prompt: Text("Paste a new token"))
                 HStack {
                     Button(catalog.configured ? "Replace Token" : "Save Token") { if catalog.saveToken(token) { token = "" } }.disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if catalog.configured { Button("Remove Token", role: .destructive) { catalog.removeToken(); token = "" } }
+                    if catalog.configured { Button("Remove Token…", role: .destructive) { pendingRemoval = .token } }
                     Spacer()
                     Link("Get a Token", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
                 }
                 if let error = catalog.error { Text(error).font(.subheadline).foregroundStyle(.red) }
-                SecureField("TMDB API Key (optional)", text: $tmdbAPIKey)
-                HStack {
-                    Button(hasTMDBAPIKey ? "Replace API Key" : "Save API Key") {
-                        let value = tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !value.isEmpty, !value.contains("\n"), !value.contains("\r") else {
-                            tmdbAPIKeyError = "Enter a valid API key."
-                            return
-                        }
-                        do {
-                            try LocalCredentials.set("TMDB_API_KEY", value: value)
-                            hasTMDBAPIKey = true; tmdbAPIKey = ""; tmdbAPIKeyError = nil
-                        } catch { tmdbAPIKeyError = "Could not save the API key: \(error.localizedDescription)" }
-                    }.disabled(tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if hasTMDBAPIKey {
-                        Button("Remove API Key", role: .destructive) {
+                DisclosureGroup("Advanced") {
+                    SecureField("API key (optional)", text: $tmdbAPIKey, prompt: Text("Paste a new key"))
+                    HStack {
+                        Button(hasTMDBAPIKey ? "Replace API Key" : "Save API Key") {
+                            let value = tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !value.isEmpty, !value.contains("\n"), !value.contains("\r") else {
+                                tmdbAPIKeyError = "Enter a valid API key."
+                                return
+                            }
                             do {
-                                try LocalCredentials.set("TMDB_API_KEY", value: nil)
-                                hasTMDBAPIKey = false; tmdbAPIKey = ""; tmdbAPIKeyError = nil
-                            } catch { tmdbAPIKeyError = "Could not remove the API key: \(error.localizedDescription)" }
-                        }
+                                try LocalCredentials.set("TMDB_API_KEY", value: value)
+                                hasTMDBAPIKey = true; tmdbAPIKey = ""; tmdbAPIKeyError = nil
+                            } catch { tmdbAPIKeyError = "Could not save the API key: \(error.localizedDescription)" }
+                        }.disabled(tmdbAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        if hasTMDBAPIKey { Button("Remove API Key…", role: .destructive) { pendingRemoval = .apiKey } }
                     }
+                    if let tmdbAPIKeyError { Text(tmdbAPIKeyError).font(.subheadline).foregroundStyle(.red) }
+                    Text("The optional TMDB API key is stored locally and is not currently used.")
+                        .font(.subheadline).foregroundStyle(.secondary)
                 }
-                if let tmdbAPIKeyError { Text(tmdbAPIKeyError).font(.subheadline).foregroundStyle(.red) }
             } header: {
                 Text("Catalog")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(catalog.configured ? "Token saved in Streamy’s local .env file." : "Optional. Library search and source searches work without a token.")
-                    Text("The optional TMDB API key is stored locally and is not currently used.")
                     Text("Search terms, selected titles, your country, and the catalog provider IDs matched to your enabled sources are sent to the catalog. Viewing history stays on this Mac.")
                 }
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(.secondary).settingsFooter()
             }
             Section {
-                SecureField("Movie of the Night developer-portal API key", text: $destinationKey)
+                SecureField("Developer-portal key", text: $destinationKey, prompt: Text("Paste a new key"))
                 HStack {
                     Button(catalog.destinations.configured ? "Replace Key" : "Save Key") { if catalog.destinations.saveKey(destinationKey) { destinationKey = "" } }.disabled(destinationKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if catalog.destinations.configured { Button("Remove Key", role: .destructive) { catalog.destinations.removeKey(); destinationKey = "" } }
+                    if catalog.destinations.configured { Button("Remove Key…", role: .destructive) { pendingRemoval = .destinationKey } }
                     Spacer()
                     Link("Developer Portal", destination: URL(string: "https://developers.movieofthenight.com")!)
                 }
@@ -214,11 +211,32 @@ struct SettingsView: View {
                     Text("Links are fetched only when you choose Get Direct Links on a title, then reused for seven days, including after relaunch and country changes. Home discovery never uses this key.")
                     Text("The counter tracks attempts on this Mac in UTC calendar months, including errors. It cannot count usage elsewhere or match your billing cycle. No automatic retries or background refreshes.")
                 }
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(.secondary).settingsFooter()
             }
         }
         .formStyle(.grouped)
         .frame(height: 620)
+        .confirmationDialog(pendingRemoval?.title ?? "", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+                            titleVisibility: .visible, presenting: pendingRemoval) { removal in
+            Button(removal.action, role: .destructive) { remove(removal) }
+            Button("Cancel", role: .cancel) { }
+        } message: { removal in
+            Text(removal.message)
+        }
+    }
+
+    private func remove(_ removal: CredentialRemoval) {
+        switch removal {
+        case .token:
+            catalog.removeToken(); token = ""
+        case .apiKey:
+            do {
+                try LocalCredentials.set("TMDB_API_KEY", value: nil)
+                hasTMDBAPIKey = false; tmdbAPIKey = ""; tmdbAPIKeyError = nil
+            } catch { tmdbAPIKeyError = "Could not remove the API key: \(error.localizedDescription)" }
+        case .destinationKey:
+            catalog.destinations.removeKey(); destinationKey = ""
+        }
     }
 
     private var credits: some View {
@@ -248,6 +266,28 @@ struct SettingsView: View {
             }
         }
     }
+}
+
+private enum CredentialRemoval {
+    case token, apiKey, destinationKey
+    var title: String {
+        switch self { case .token: "Remove the catalog token?"; case .apiKey: "Remove the TMDB API key?"; case .destinationKey: "Remove the developer-portal key?" }
+    }
+    var action: String {
+        switch self { case .token: "Remove Token"; case .apiKey: "Remove API Key"; case .destinationKey: "Remove Key" }
+    }
+    var message: String {
+        switch self {
+        case .token: "Home discovery, catalog search, and episode dates turn off until you add a token again."
+        case .apiKey: "The key is deleted from this Mac. Streamy does not currently use it."
+        case .destinationKey: "Direct links to titles turn off until you add a key again. Links already fetched stay cached."
+        }
+    }
+}
+
+private extension View {
+    /// Every Settings footer starts at the same leading edge.
+    func settingsFooter() -> some View { frame(maxWidth: .infinity, alignment: .leading).multilineTextAlignment(.leading) }
 }
 
 /// The playback engine, offered only for sources accepted on Chromium (`PlaybackEngine.chromiumSources`).

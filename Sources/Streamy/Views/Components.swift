@@ -27,6 +27,15 @@ struct LibraryCanvas: View {
 
 extension View {
     func libraryCanvas() -> some View { background { LibraryCanvas() } }
+
+    /// Places content in the shared centred page column. The leading inset comes from the full page width, so a
+    /// header above a scroll view and the content inside it (narrowed by a scroller) share one leading edge.
+    func pageColumn(in pageWidth: CGFloat) -> some View {
+        frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
+            .padding(.leading, max(Layout.pageInset, (pageWidth - Layout.maxContentWidth) / 2))
+            .padding(.trailing, Layout.pageInset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
 }
 
 /// Decoded artwork shared by every view, so revisiting a page draws images immediately.
@@ -114,6 +123,8 @@ struct ContentArtwork: View {
                     .overlay { Image(systemName: "film").font(.title2).foregroundStyle(.secondary) }
             }
         }
+        // Take exactly the frame offered and crop the filled image to it, whatever the artwork's shape.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .accessibilityHidden(true)
     }
@@ -207,10 +218,10 @@ struct Shelf<Content: View>: View {
             }
             .padding(.vertical, -40)
         }
-        .animation(.easeOut(duration: 0.2), value: edges)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: edges)
         .overlay(alignment: .leading) { if edges.back { pageButton("chevron.left", label: "Previous items", direction: -1) } }
         .overlay(alignment: .trailing) { if edges.forward { pageButton("chevron.right", label: "Next items", direction: 1) } }
-        .onHover { value in withAnimation(.easeOut(duration: 0.15)) { hovering = value } }
+        .onHover { value in withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { hovering = value } }
     }
 
     private func pageButton(_ symbol: String, label: String, direction: CGFloat) -> some View {
@@ -243,9 +254,13 @@ struct CardButton<Label: View>: View {
     @ViewBuilder var label: Label
     @FocusState private var focused: Bool
     @State private var dwell: Task<Void, Never>?
+    @State private var pressed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         label
+            .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: pressed)
             .overlay {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .strokeBorder(Color.accentColor, lineWidth: 3)
@@ -257,9 +272,10 @@ struct CardButton<Label: View>: View {
             .focusable(interactions: .activate)
             .focused($focused)
             .focusEffectDisabled()
-            .onKeyPress(.return) { action(); return .handled }
-            .onKeyPress(.space) { action(); return .handled }
+            .onKeyPress(.return) { flashPress(); action(); return .handled }
+            .onKeyPress(.space) { flashPress(); action(); return .handled }
             .onTapGesture(perform: action)
+            .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in if !pressed { pressed = true } }.onEnded { _ in pressed = false })
             .onHover { inside in
                 dwell?.cancel()
                 guard inside, let onDwell else { return }
@@ -269,15 +285,22 @@ struct CardButton<Label: View>: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { action() }
     }
+
+    /// Keyboard activation has no press-and-release, so show the same brief press a click does.
+    private func flashPress() {
+        pressed = true
+        Task { try? await Task.sleep(for: .milliseconds(120)); pressed = false }
+    }
 }
 
 /// Slight scale on press, for custom-drawn buttons.
 struct PressableButtonStyle: ButtonStyle {
     var scale: CGFloat = 0.94
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1)
-            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }
 
@@ -350,7 +373,7 @@ struct Reveal: ViewModifier {
             .opacity(shown || reduceMotion ? 1 : 0)
             .offset(y: shown || reduceMotion ? 0 : 14)
             .onAppear {
-                withAnimation(.smooth(duration: 0.45).delay(Double(min(index, 6)) * 0.06)) { shown = true }
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.45).delay(Double(min(index, 6)) * 0.06)) { shown = true }
             }
     }
 }
@@ -376,8 +399,10 @@ struct WideCard: View {
     var badgeIsLive = false
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
+            // Width drives the height, so every card in a row has the same full 16:9 frame.
             Color.clear
                 .aspectRatio(16 / 9, contentMode: .fit)
+                .fixedSize(horizontal: false, vertical: true)
                 .overlay { ContentArtwork(url: artwork, service: service) }
                 .overlay { if watched { Color.black.opacity(0.35) } }
                 .overlay(alignment: .topTrailing) {
@@ -398,7 +423,8 @@ struct WideCard: View {
                 .clipShape(.rect(cornerRadius: 8, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.primary.opacity(0.06)) }
                 .tiltHover(maxAngle: 6)
-            if let progress { ProgressLine(value: progress) }
+            // The subtitle already says how much is left, so VoiceOver skips the bar.
+            if let progress { ProgressLine(value: progress).accessibilityHidden(true) }
             Text(title).font(.callout.weight(.medium)).lineLimit(2, reservesSpace: false)
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(watched ? .secondary : .primary)

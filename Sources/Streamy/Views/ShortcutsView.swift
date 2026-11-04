@@ -45,6 +45,6 @@ struct ShortcutsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(width: 520, height: 560)
+        .frame(width: 520, height: 640)
     }
 }

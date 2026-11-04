@@ -16,6 +16,7 @@ struct LibraryHome: View {
     @AppStorage("homeShowsSubscriptions") private var showsSubscriptions = true
     @State private var expandedShelf: GenreShelf?
     @State private var notice: CatalogNotice?
+    @State private var pageWidth: CGFloat = 0
 
     private var services: [StreamingService] {
         StreamingService.ordered(serviceOrder).filter { store.services.contains($0) && visible.split(separator: ",").contains(Substring($0.rawValue)) }
@@ -43,10 +44,11 @@ struct LibraryHome: View {
                     Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
-            .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
-            .padding(.horizontal, Layout.pageInset).padding(.top, Layout.pageTop).padding(.bottom, 36)
-            .frame(maxWidth: .infinity)
+            .padding(.top, Layout.pageTop).padding(.bottom, 36)
+            .pageColumn(in: pageWidth)
         }
+        // Measured outside the scroller, like Search and History, so page titles line up when switching pages.
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .libraryCanvas()
         .catalogNotice($notice)
         .task(id: discoveryTask) { await catalog.discover(country: country, sources: services, filter: filterService, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue)) }
@@ -180,8 +182,8 @@ struct LibraryHome: View {
                 ForEach(upNext) { item in
                     let entry = store.history.entry(for: item)
                     CardButton { store.open(item.url, in: item.service) } label: {
-                        WideCard(title: item.title, subtitle: item.service.displayName, artwork: item.artwork ?? entry?.artwork,
-                                 service: item.service, progress: entry.flatMap { $0.completed ? nil : $0.progress })
+                        WideCard(title: item.displayTitle, subtitle: item.service.displayName, artwork: item.artwork ?? entry?.artwork,
+                                 service: item.service, progress: entry.flatMap { $0.completed || !$0.hasPlausibleDuration ? nil : $0.progress })
                     }
                     .contextMenu {
                         Button("Mark as Watched", systemImage: "checkmark.circle") { withAnimation(.snappy) { favorites.setWatched(true, id: item.id) } }
@@ -286,6 +288,8 @@ struct LibraryHome: View {
         }
     }
 
+    private static let numeralDescent = abs(NSFont.systemFont(ofSize: 120, weight: .heavy).descender)
+
     /// The ten most popular titles with large rank numerals, giving the first shelves a distinct rhythm.
     @ViewBuilder private func rankedShelf(_ title: String, _ titles: [CatalogTitle]) -> some View {
         if !titles.isEmpty {
@@ -313,7 +317,9 @@ struct LibraryHome: View {
                                             .offset(y: -1.5)
                                     }
                                     .frame(minWidth: 56)
-                                    .offset(y: 30)
+                                    // Digits sit on the baseline; dropping the empty descender from layout seats them on the
+                                    // poster's bottom edge while keeping the shelf's measured height.
+                                    .padding(.bottom, -Self.numeralDescent)
                                     .accessibilityHidden(true)
                                 CatalogPoster(title: title)
                             }
@@ -407,21 +413,8 @@ extension PlaybackItem {
     }
 
     private var parsedTitle: (title: String, detail: String?) {
-        if hasGenericTitle { return titleFromAddress ?? ("Continue on \(service.displayName)", nil) }
-        var value = title
-        if value.lowercased().hasPrefix("watch ") { value = String(value.dropFirst(6)) }
-        for suffix in [" on \(service.displayName)", " - \(service.displayName)", " | \(service.displayName)"] {
-            if value.range(of: suffix, options: [.caseInsensitive, .anchored, .backwards]) != nil { value = String(value.dropLast(suffix.count)) }
-        }
-        // "… Episode no. 771 TV Series Online - SonyLIV" → "…" + "Episode 771"
-        for marker in [" TV Series Online", " Online on ", " Full Episode Online", " Online"] {
-            if let range = value.range(of: marker, options: .caseInsensitive) { value = String(value[..<range.lowerBound]) }
-        }
-        // Trailing hashtags ("… #ballondor #harrykane") are search tags, not part of the name.
-        if let range = value.range(of: #"(\s+#[^\s#]+)+\s*$"#, options: .regularExpression), range.lowerBound > value.startIndex {
-            value = String(value[..<range.lowerBound])
-        }
-        value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = PageTitle.fromAddress(url) ?? ("Continue on \(service.displayName)", nil)
+        guard !hasGenericTitle, let value = PageTitle.clean(title, service: service) else { return fallback }
         if let range = value.range(of: #"\s+Episode(\s+no\.?)?\s+(\d+)$"#, options: [.regularExpression, .caseInsensitive]) {
             let number = value[range].split(separator: " ").last.map(String.init) ?? ""
             return (String(value[..<range.lowerBound]), "Episode \(number)")
@@ -430,16 +423,6 @@ extension PlaybackItem {
             return (String(value[..<range.lowerBound]), String(value[range.upperBound...]))
         }
         return (value, nil)
-    }
-
-    /// Hotstar-style paths: /in/shows/loki/123/the-nexus-event/456/watch → "Loki", "The Nexus Event".
-    private var titleFromAddress: (title: String, detail: String?)? {
-        let parts = url.pathComponents.filter { $0 != "/" && !$0.allSatisfy(\.isNumber) && $0.count > 2 }
-        guard let kind = parts.firstIndex(where: { ["shows", "movies", "tv", "show", "movie", "sports"].contains($0) }) else { return nil }
-        let slugs = parts[(kind + 1)...].filter { !["watch", "episode", "season"].contains($0) }
-        guard let first = slugs.first else { return nil }
-        func words(_ slug: String) -> String { slug.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ") }
-        return (words(first), slugs.dropFirst().first.map(words))
     }
 }
 

@@ -9,6 +9,7 @@ struct WatchlistView: View {
     var onSearch: () -> Void = {}
     @State private var query = ""
     @State private var focusRequest = 0
+    @State private var pageWidth: CGFloat = 0
     @AppStorage("watchlistSort") private var sort = WatchlistSort.recent
     @AppStorage("watchlistStatus") private var status = WatchlistStatus.all
     @AppStorage("watchlistSource") private var sourceID = ""
@@ -25,6 +26,7 @@ struct WatchlistView: View {
             content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .libraryCanvas()
         .safeAreaInset(edge: .bottom) {
             if let error = favorites.lastError {
@@ -62,9 +64,8 @@ struct WatchlistView: View {
             }
         }
         // Same centered column as Home and Search, so the title stays put when switching pages.
-        .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
-        .padding(.horizontal, Layout.pageInset).padding(.top, Layout.pageTop).padding(.bottom, 14)
-        .frame(maxWidth: .infinity)
+        .padding(.top, Layout.pageTop).padding(.bottom, 14)
+        .pageColumn(in: pageWidth)
     }
 
     private var searchField: some View {
@@ -148,9 +149,8 @@ struct WatchlistView: View {
                         grid(items)
                     }
                 }
-                .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
-                .padding(.horizontal, Layout.pageInset).padding(.vertical, 22)
-                .frame(maxWidth: .infinity)
+                .padding(.vertical, 22)
+                .pageColumn(in: pageWidth)
             }
         }
     }
@@ -181,14 +181,14 @@ private struct WatchlistCard: View {
 
     private var subtitle: String {
         if let watchedAt = item.watchedAt { return "\(item.service.displayName) · Watched \(watchedAt.formatted(.relative(presentation: .named)))" }
-        if let entry, !entry.completed, entry.duration > 0 { return "\(item.service.displayName) · \(entry.remainingMinutes)" }
+        if let entry, !entry.completed, entry.hasPlausibleDuration { return "\(item.service.displayName) · \(entry.remainingMinutes)" }
         return "\(item.service.displayName) · Added \(item.dateAdded.formatted(.relative(presentation: .named)))"
     }
 
     var body: some View {
         CardButton { onOpen(item) } label: {
-            WideCard(title: item.title, subtitle: subtitle, artwork: item.artwork ?? entry?.artwork, service: item.service,
-                     progress: item.isWatched ? nil : entry.flatMap { $0.completed ? nil : $0.progress },
+            WideCard(title: item.displayTitle, subtitle: subtitle, artwork: item.artwork ?? entry?.artwork, service: item.service,
+                     progress: item.isWatched ? nil : entry.flatMap { $0.completed || !$0.hasPlausibleDuration ? nil : $0.progress },
                      watched: item.isWatched, showsWatchedBadge: false, width: nil)
         }
         .overlay(alignment: .topTrailing) {
@@ -203,7 +203,7 @@ private struct WatchlistCard: View {
                 .buttonStyle(.plain)
                 .padding(8)
                 .help(item.isWatched ? "Mark as To Watch" : "Mark as Watched")
-                .accessibilityLabel(item.isWatched ? "Mark \(item.title) as to watch" : "Mark \(item.title) as watched")
+                .accessibilityLabel(item.isWatched ? "Mark \(item.displayTitle) as to watch" : "Mark \(item.displayTitle) as watched")
             }
         }
         .onHover { hovering = $0 }
