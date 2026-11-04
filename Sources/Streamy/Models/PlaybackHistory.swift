@@ -11,11 +11,14 @@ struct PlaybackItem: Identifiable, Codable, Sendable {
     var duration: Double
     var updatedAt: Date
     var completed: Bool
-    var progress: Double { duration > 0 ? min(position / duration, 1) : 0 }
+    var progress: Double { hasPlausibleDuration ? min(position / duration, 1) : 0 }
+    /// Live streams can report a sentinel length (~2^32 seconds); anything past a day is not a real runtime.
+    var hasPlausibleDuration: Bool { Self.isPlausible(duration: duration) }
+    static func isPlausible(duration: Double) -> Bool { duration.isFinite && duration > 0 && duration <= 24 * 3600 }
     var remaining: String { Duration.seconds(max(0, duration - position)).formatted(.time(pattern: .hourMinuteSecond)) }
     /// Started and worth resuming. Titles stopped in their last couple of minutes (usually the credits) count as finished.
     var isInProgress: Bool {
-        guard !completed, position > 5 else { return false }
+        guard !completed, position > 5, hasPlausibleDuration else { return false }
         return !(progress >= 0.85 && duration - position < 120)
     }
 }
@@ -42,7 +45,7 @@ final class PlaybackHistory {
 
     func record(service: StreamingService, url: URL, title: String, state: VideoState) {
         guard !state.isLive, state.errorCode == nil, service.isViewingPage(url, video: state), state.duration > 30,
-              state.position > 0, !title.isEmpty else { return }
+              PlaybackItem.isPlausible(duration: state.duration), state.position.isFinite, state.position > 0, !title.isEmpty else { return }
         let url = Self.normalizedURL(url, service: service)
         let id = "\(service.rawValue):\(url.absoluteString)"
         let existing = items.first { $0.id == id }
@@ -79,10 +82,7 @@ final class PlaybackHistory {
               let titleURL = URL(string: "https://www.netflix.com/title/\(item.url.lastPathComponent)"),
               lookedUp.insert(item.id).inserted else { return }
         Task { [weak self] in
-            var request = URLRequest(url: titleURL, timeoutInterval: 15)
-            request.setValue(ServiceWebController.userAgent, forHTTPHeaderField: "User-Agent")
-            guard let (data, _) = try? await Self.lookupSession.data(for: request),
-                  let details = await Task.detached(priority: .utility, operation: { Self.netflixDetails(data) }).value,
+            guard let details = await Self.lookUpNetflixTitle(titleURL),
                   let self, let index = self.items.firstIndex(where: { $0.id == item.id }) else { return }
             if self.items[index].artwork == nil { self.items[index].artwork = details.artwork }
             if self.items[index].hasGenericTitle, let title = details.title { self.items[index].title = title }
@@ -91,6 +91,14 @@ final class PlaybackHistory {
     }
 
     private static let lookupSession = URLSession(configuration: .ephemeral)
+
+    /// Reads the film or show name and landscape artwork from a public Netflix title page.
+    static func lookUpNetflixTitle(_ titleURL: URL) async -> (title: String?, artwork: URL?)? {
+        var request = URLRequest(url: titleURL, timeoutInterval: 15)
+        request.setValue(ServiceWebController.userAgent, forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await lookupSession.data(for: request) else { return nil }
+        return await Task.detached(priority: .utility, operation: { netflixDetails(data) }).value
+    }
 
     nonisolated private static func netflixDetails(_ data: Data) -> (title: String?, artwork: URL?)? {
         guard let html = String(data: data, encoding: .utf8) else { return nil }

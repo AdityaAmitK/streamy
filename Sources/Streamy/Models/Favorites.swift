@@ -72,6 +72,8 @@ struct FavoriteItem: Identifiable, Codable, Hashable, Sendable {
     /// Set when the person marks the title as watched. Never inferred from playback.
     var watchedAt: Date? = nil
     var isWatched: Bool { watchedAt != nil }
+    /// The saved title without page boilerplate, so items saved before cleanup existed read cleanly too.
+    var displayTitle: String { PageTitle.clean(title, service: service) ?? PageTitle.fallback(for: url, service: service) }
 }
 
 enum WatchlistSort: String, CaseIterable, Identifiable, Sendable {
@@ -100,10 +102,13 @@ final class FavoritesStore {
     private(set) var lastError: String?
 
     @ObservationIgnored private let fileURL: URL
+    /// Netflix items already looked up this session, so a failed lookup is not repeated.
+    @ObservationIgnored private var lookedUp = Set<FavoriteItem.ID>()
 
     init(fileURL: URL? = nil) {
         self.fileURL = fileURL ?? Self.defaultFileURL()
         load()
+        items.forEach(fillInNetflixArtwork)
     }
 
     static func defaultFileURL() -> URL {
@@ -127,17 +132,35 @@ final class FavoritesStore {
     @discardableResult
     func add(title: String, service: StreamingService, url: URL, artwork: URL? = nil) -> Bool {
         guard !contains(url: url) else { return false }
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let item = FavoriteItem(
             id: UUID(),
-            title: cleanTitle.isEmpty ? service.displayName : cleanTitle,
+            title: PageTitle.clean(title, service: service) ?? PageTitle.fallback(for: url, service: service),
             service: service,
             url: url,
             dateAdded: Date(), artwork: artwork
         )
         items.insert(item, at: 0)
         save()
+        fillInNetflixArtwork(item)
         return true
+    }
+
+    /// Netflix pages saved without artwork would show a plain red tile. Like history, read the artwork (and a
+    /// real name, if the saved one is generic) from the public title page once, then keep it in the watchlist file.
+    private func fillInNetflixArtwork(_ item: FavoriteItem) {
+        let parts = item.url.pathComponents
+        guard item.service == .netflix, item.artwork == nil,
+              let kind = parts.firstIndex(where: { $0 == "title" || $0 == "watch" }), kind + 1 < parts.count,
+              parts[kind + 1].allSatisfy(\.isNumber),
+              let titleURL = URL(string: "https://www.netflix.com/title/\(parts[kind + 1])"),
+              lookedUp.insert(item.id).inserted else { return }
+        Task { [weak self] in
+            guard let details = await PlaybackHistory.lookUpNetflixTitle(titleURL), let artwork = details.artwork,
+                  let self, let index = self.items.firstIndex(where: { $0.id == item.id }), self.items[index].artwork == nil else { return }
+            self.items[index].artwork = artwork
+            if PageTitle.clean(self.items[index].title, service: .netflix) == nil, let title = details.title { self.items[index].title = title }
+            self.save()
+        }
     }
 
     func remove(id: FavoriteItem.ID) {
@@ -165,11 +188,11 @@ final class FavoritesStore {
         let filtered = items.filter { item in
             (source == nil || item.service == source)
                 && (status == .all || (status == .watched) == item.isWatched)
-                && (term.isEmpty || item.title.localizedStandardContains(term) || item.service.displayName.localizedStandardContains(term))
+                && (term.isEmpty || item.displayTitle.localizedStandardContains(term) || item.service.displayName.localizedStandardContains(term))
         }
         switch sort {
         case .recent: return filtered.sorted { $0.dateAdded > $1.dateAdded }
-        case .title: return filtered.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .title: return filtered.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
         case .source:
             return filtered.sorted {
                 let order = $0.service.displayName.localizedStandardCompare($1.service.displayName)

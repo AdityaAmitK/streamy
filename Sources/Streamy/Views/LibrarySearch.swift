@@ -17,6 +17,9 @@ struct LibrarySearch: View {
     @State private var selectedTitle: CatalogTitle?
     @State private var notice: CatalogNotice?
     @State private var focusRequest = 1
+    /// The query the person chose to search in every original language; the saved language filter is unchanged.
+    @State private var allLanguagesQuery: String?
+    @State private var pageWidth: CGFloat = 0
     @AppStorage("searchScope") private var scope = SearchScope.all
     @AppStorage("serviceOrder") private var serviceOrder = ""
     @AppStorage("visibleServices") private var visibleServices = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
@@ -30,19 +33,21 @@ struct LibrarySearch: View {
         let history = store.history.items
             .filter { $0.title.localizedStandardContains(term) || $0.displayTitle.localizedStandardContains(term) }
             .map(LibraryMatch.history)
-        let saved = favorites.items.filter { $0.title.localizedStandardContains(term) }.map(LibraryMatch.saved)
+        let saved = favorites.items.filter { $0.displayTitle.localizedStandardContains(term) }.map(LibraryMatch.saved)
         return (history + saved).filter { seen.insert($0.dedupeKey).inserted }.prefix(12).map { $0 }
     }
     private var catalogResults: [CatalogTitle] {
         guard catalog.resultQuery == term else { return [] }
         let allowed = Set(CatalogLanguage.selected(languageSelection).map(\.rawValue))
-        let results = catalog.results.filter { allowed.contains($0.original_language ?? "") }
+        let results = searchesAllLanguages ? catalog.results : catalog.results.filter { allowed.contains($0.original_language ?? "") }
         switch scope {
         case .all: return results
         case .films: return results.filter { $0.kind == "movie" }
         case .series: return results.filter { $0.kind == "tv" }
         }
     }
+
+    private var searchesAllLanguages: Bool { allLanguagesQuery == term }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -61,19 +66,18 @@ struct LibrarySearch: View {
                     CatalogLanguageFilter(selection: $languageSelection).controlSize(.large)
                 }
             }
-            .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
-            .padding(.horizontal, Layout.pageInset).padding(.top, Layout.pageTop).padding(.bottom, 18)
-            .frame(maxWidth: .infinity)
+            .padding(.top, Layout.pageTop).padding(.bottom, 18)
+            .pageColumn(in: pageWidth)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                     if term.isEmpty { suggestions } else { results }
                 }
-                .frame(maxWidth: Layout.maxContentWidth, alignment: .leading)
-                .padding(.horizontal, Layout.pageInset).padding(.vertical, 22)
-                .frame(maxWidth: .infinity)
+                .padding(.vertical, 22)
+                .pageColumn(in: pageWidth)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .libraryCanvas()
         .catalogNotice($notice)
         .onAppear { focusRequest += 1 }
@@ -150,7 +154,7 @@ struct LibrarySearch: View {
         }
         if catalog.configured {
             VStack(alignment: .leading, spacing: 12) {
-                SectionHeader(title: scope == .all ? "Films and Series" : scope.label) {
+                SectionHeader(title: scope == .all ? "Films and Series" : scope.label, detail: searchesAllLanguages ? "All languages" : nil) {
                     if catalog.isLoading { ProgressView().controlSize(.small).accessibilityLabel("Searching") }
                 }
                 if let error = catalog.error {
@@ -159,8 +163,13 @@ struct LibrarySearch: View {
                         Button("Try Again") { Task { await catalog.search(term) } }
                     }.font(.callout)
                 } else if catalog.resultQuery == term && !catalog.isLoading && catalogResults.isEmpty {
-                    Text(term.count < 2 ? "Keep typing to search the catalog." : "No \(scope == .all ? "films or series" : scope.label.lowercased()) in the selected languages match “\(term)”.")
-                        .font(.callout).foregroundStyle(.secondary)
+                    if term.count < 2 {
+                        Text("Keep typing to search the catalog.").font(.callout).foregroundStyle(.secondary)
+                    } else if searchesAllLanguages {
+                        Text("No \(scopeNoun) match “\(term)”.").font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        languageRecovery
+                    }
                 } else if catalogResults.isEmpty && catalog.isLoading {
                     PosterPlaceholders(count: 6)
                 }
@@ -170,18 +179,15 @@ struct LibrarySearch: View {
                             .catalogTitleMenu(title, catalog: catalog, store: store, favorites: favorites, country: country, notice: $notice) { selectedTitle = title }
                     }
                 }
-                if catalog.hasMoreSearch && catalog.resultQuery == term {
-                    Button(catalog.isLoading ? "Loading…" : "Load More Results") { Task { await catalog.search(term, more: true) } }
-                        .disabled(catalog.isLoading)
-                    Text("Results are filtered by original language. Load more to find additional matches.")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                if catalog.hasMoreSearch && catalog.resultQuery == term && !catalogResults.isEmpty {
+                    loadMoreButton
                 }
             }
         }
         VStack(alignment: .leading, spacing: 12) {
+            let finishedEmpty = term.count >= 2 && youtubeQuery == term && !youtube.loading && youtube.error == nil && youtube.results.isEmpty
             SectionHeader(title: "YouTube Videos") {
-                if youtubeQuery == term && youtube.loading { ProgressView().controlSize(.small).accessibilityLabel("Searching YouTube") }
-                HeaderAction(title: "Open YouTube Search") { store.searchTitle(term, in: .youtube) }
+                if !finishedEmpty { HeaderAction(title: "Open YouTube Search") { store.searchTitle(term, in: .youtube) } }
             }
             if term.count < 2 {
                 Text("Keep typing to search YouTube.").font(.callout).foregroundStyle(.secondary)
@@ -195,6 +201,11 @@ struct LibrarySearch: View {
                         }
                     }
                 }
+            } else if finishedEmpty {
+                HStack(spacing: 10) {
+                    Text("No YouTube videos found.").font(.callout).foregroundStyle(.secondary)
+                    Button("Open YouTube Search") { store.searchTitle(term, in: .youtube) }
+                }
             } else {
                 ProgressView("Searching YouTube…").controlSize(.small)
             }
@@ -204,6 +215,28 @@ struct LibrarySearch: View {
             FlowChips(services: services) { store.searchTitle(term, in: $0) }
         }
         if !catalog.configured { catalogSetupHint }
+    }
+
+    private var scopeNoun: String { scope == .all ? "films or series" : scope.label.lowercased() }
+
+    /// Names the active languages and offers a one-off search across all of them, which keeps the query.
+    private var languageRecovery: some View {
+        let languages = CatalogLanguage.selected(languageSelection).map(\.title).formatted(.list(type: .or))
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("No \(languages) \(scopeNoun) match “\(term)”.").font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Button("Search All Languages") { allLanguagesQuery = term }
+                    .buttonStyle(.borderedProminent)
+                if catalog.hasMoreSearch { loadMoreButton }
+            }
+            Text("Results are filtered by original language. Searching all languages applies to this search only.")
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    private var loadMoreButton: some View {
+        Button(catalog.isLoading ? "Loading…" : "Load More Results") { Task { await catalog.search(term, more: true) } }
+            .disabled(catalog.isLoading)
     }
 
     private var catalogSetupHint: some View {
@@ -281,17 +314,17 @@ private enum LibraryMatch: Identifiable {
         }
     }
     var service: StreamingService { switch self { case .history(let item): item.service; case .saved(let item): item.service } }
-    var title: String { switch self { case .history(let item): item.displayTitle; case .saved(let item): item.title } }
+    var title: String { switch self { case .history(let item): item.displayTitle; case .saved(let item): item.displayTitle } }
     var artwork: URL? { switch self { case .history(let item): item.artwork; case .saved(let item): item.artwork } }
     var progress: Double? {
-        if case .history(let item) = self, !item.completed, item.duration > 0 { return item.progress }
+        if case .history(let item) = self, !item.completed, item.hasPlausibleDuration { return item.progress }
         return nil
     }
     var status: String {
         switch self {
         case .history(let item):
             if item.completed { return "\(item.service.displayName) · Watched" }
-            return item.duration > 0 ? "\(item.service.displayName) · \(item.remainingMinutes)" : item.service.displayName
+            return item.hasPlausibleDuration ? "\(item.service.displayName) · \(item.remainingMinutes)" : item.service.displayName
         case .saved(let item): return "\(item.service.displayName) · \(item.isWatched ? "Watched" : "In Watchlist")"
         }
     }
@@ -318,12 +351,58 @@ private struct FlowChips: View {
     let services: [StreamingService]
     let action: (StreamingService) -> Void
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8, alignment: .leading)], alignment: .leading, spacing: 8) {
+        FlowLayout(spacing: 8) {
             ForEach(services) { service in
                 Button { action(service) } label: { SourceChip(service: service) }
                     .buttonStyle(.plain)
                     .help("Search in \(service.displayName)")
             }
         }
+    }
+}
+
+/// Lays children out left to right at their natural size, wrapping to a new row when the width runs out.
+private struct FlowLayout: SwiftUI.Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+        for (index, row) in rows(for: subviews, width: proposal.width ?? .infinity).enumerated() {
+            let rowWidth = row.reduce(CGFloat(0)) { $0 + $1.width } + spacing * CGFloat(max(0, row.count - 1))
+            width = max(width, rowWidth)
+            height += (index == 0 ? 0 : spacing) + (row.map { $0.height }.max() ?? 0)
+        }
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var index = 0
+        var y = bounds.minY
+        for row in rows(for: subviews, width: bounds.width) {
+            var x = bounds.minX
+            let height = row.map { $0.height }.max() ?? 0
+            for size in row {
+                subviews[index].place(at: CGPoint(x: x, y: y + (height - size.height) / 2), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+                index += 1
+            }
+            y += height + spacing
+        }
+    }
+
+    private func rows(for subviews: Subviews, width: CGFloat) -> [[CGSize]] {
+        var rows: [[CGSize]] = [[]]
+        var rowWidth: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if !rows[rows.count - 1].isEmpty && rowWidth + spacing + size.width > width {
+                rows.append([])
+                rowWidth = 0
+            }
+            rowWidth += (rows[rows.count - 1].isEmpty ? 0 : spacing) + size.width
+            rows[rows.count - 1].append(size)
+        }
+        return rows
     }
 }
