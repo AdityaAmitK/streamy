@@ -88,6 +88,11 @@ struct StreamyCommands: Commands {
             }
             .keyboardShortcut("r", modifiers: .command)
 
+            Button("Reload Ignoring Cache") {
+                store.hardReload()
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+
             Divider()
 
             Button("Copy Link") {

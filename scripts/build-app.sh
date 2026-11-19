@@ -7,6 +7,9 @@
 #   STREAMY_EVS_SIGN          1 for a castLabs EVS production VMP signature on the player (owner's EVS account).
 #   STREAMY_VMP_PYTHON        python3 with `cryptography` and `macholib`, for the VMP integrity check.
 #   STREAMY_WITHOUT_PLAYER    1 to build without Streamy Player (every source then uses WebKit).
+#   STREAMY_PROVISIONING_PROFILE  provisioning profile for com.aditya.streamy with iCloud (CloudKit) and push. When set,
+#                             it is embedded and the app is signed with Resources/Streamy.entitlements so iCloud sync
+#                             works; it needs STREAMY_SIGNING_IDENTITY from the same team. Without it, sync stays off.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -93,7 +96,13 @@ printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 
 # Sign Streamy itself only. The nested player is already signed inside out after its VMP signing;
 # --deep would re-sign the castLabs binaries, which is never needed here and could disturb the VMP setup.
-codesign --force -s "${STREAMY_SIGNING_IDENTITY:--}" "$APP_DIR"
+if [[ -n "${STREAMY_PROVISIONING_PROFILE:-}" ]]; then
+  [[ -n "${STREAMY_SIGNING_IDENTITY:-}" ]] || { echo "STREAMY_PROVISIONING_PROFILE needs STREAMY_SIGNING_IDENTITY." >&2; exit 1; }
+  cp "$STREAMY_PROVISIONING_PROFILE" "$APP_DIR/Contents/embedded.provisionprofile"
+  codesign --force --entitlements "$ROOT/Resources/Streamy.entitlements" -s "$STREAMY_SIGNING_IDENTITY" "$APP_DIR"
+else
+  codesign --force -s "${STREAMY_SIGNING_IDENTITY:--}" "$APP_DIR"
+fi
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 
 if [[ "$WITH_PLAYER" == "1" ]]; then

@@ -58,6 +58,7 @@ final class StreamingDestinationsStore {
         var keyRejected = false
     }
     private(set) var configured = false
+    @ObservationIgnored private var credentialObserver: NSObjectProtocol?
     private(set) var settingsError: String?
     private(set) var revision = 0
     private(set) var attempts = 0
@@ -81,11 +82,20 @@ final class StreamingDestinationsStore {
             catch { storageAvailable = false; settingsError = "The destination cache could not be read. Restore or remove streaming-destinations-v1.json before making paid requests." }
         }
         configured = readKey() != nil
+        credentialObserver = NotificationCenter.default.addObserver(forName: LocalCredentials.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if let self { self.configured = self.readKey() != nil } }
+        }
         refreshPeriod()
         cachedTitles = state.entries.count
     }
 
-    var monthlyCap: Int { min(1000, max(1, UserDefaults.standard.object(forKey: "destinationMonthlyCap") as? Int ?? 900)) }
+    /// The account allows 1,000 requests a month across devices; each device counts its own, so the defaults split it.
+    #if os(iOS)
+    static let defaultMonthlyCap = 300
+    #else
+    static let defaultMonthlyCap = 700
+    #endif
+    var monthlyCap: Int { min(1000, max(1, UserDefaults.standard.object(forKey: "destinationMonthlyCap") as? Int ?? Self.defaultMonthlyCap)) }
     var usageLabel: String {
         state.period == Self.period ? "\(attempts) / \(monthlyCap) local attempts this calendar month" : "0 / \(monthlyCap) local attempts this calendar month"
     }

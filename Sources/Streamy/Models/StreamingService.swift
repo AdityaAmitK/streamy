@@ -1,4 +1,10 @@
+#if canImport(AppKit)
 import AppKit
+typealias ServiceIcon = NSImage
+#else
+import UIKit
+typealias ServiceIcon = UIImage
+#endif
 import SwiftUI
 import Synchronization
 
@@ -74,13 +80,13 @@ struct StreamingService: RawRepresentable, CaseIterable, Identifiable, Hashable,
         }
     }
     /// Decoded once per source; badges draw on every sidebar, Home, and search render.
-    @MainActor var iconImage: NSImage? {
+    @MainActor var iconImage: ServiceIcon? {
         if let cached = Self.icons[rawValue] { return cached }
-        let image = Bundle.main.url(forResource: rawValue, withExtension: "png", subdirectory: "ServiceIcons").flatMap(NSImage.init(contentsOf:))
+        let image = Bundle.main.url(forResource: rawValue, withExtension: "png", subdirectory: "ServiceIcons").flatMap { ServiceIcon(contentsOfFile: $0.path) }
         Self.icons[rawValue] = .some(image)
         return image
     }
-    @MainActor private static var icons: [String: NSImage?] = [:]
+    @MainActor private static var icons: [String: ServiceIcon?] = [:]
     func owns(host: String) -> Bool {
         let host = host.lowercased()
         return allowedHostSuffixes.contains { host == $0 || host.hasSuffix("." + $0) }

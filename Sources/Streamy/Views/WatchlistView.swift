@@ -213,6 +213,7 @@ private struct WatchlistCard: View {
             Button(item.isWatched ? "Mark as To Watch" : "Mark as Watched", systemImage: item.isWatched ? "arrow.uturn.backward.circle" : "checkmark.circle") {
                 favorites.setWatched(!item.isWatched, id: item.id)
             }
+            PlayOnDeviceMenu(title: item.displayTitle, url: item.url)
             Button("Copy Link", systemImage: "doc.on.doc") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(item.url.absoluteString, forType: .string)

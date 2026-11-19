@@ -53,6 +53,13 @@ struct SettingsView: View {
             if let error = store.sessions.error {
                 Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
             }
+            if let cloud = CloudSync.current {
+                Section("iCloud") {
+                    LabeledContent("Sync", value: cloud.status)
+                    Text("Watchlist, history, followed series, Home settings and keys sync with Streamy on your iPhone and iPad.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Section("Home") {
                 Toggle(isOn: $showsSubscriptions) {
                     Text("Show new videos from YouTube subscriptions")
