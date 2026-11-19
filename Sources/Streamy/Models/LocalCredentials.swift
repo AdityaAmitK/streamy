@@ -2,6 +2,9 @@ import Foundation
 
 @MainActor
 enum LocalCredentials {
+    /// Posted after a credential is saved or removed, so iCloud sync can carry it to other devices.
+    static let changed = Notification.Name("StreamyLocalCredentialsChanged")
+
     private static var file: URL {
         FavoritesStore.defaultFileURL().deletingLastPathComponent().appendingPathComponent(".env")
     }
@@ -26,5 +29,6 @@ enum LocalCredentials {
         let data = Data((lines.joined(separator: "\n") + "\n").utf8)
         try data.write(to: file, options: .atomic)
         try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        NotificationCenter.default.post(name: changed, object: nil)
     }
 }

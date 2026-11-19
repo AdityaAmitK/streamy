@@ -187,6 +187,7 @@ struct LibraryHome: View {
                     }
                     .contextMenu {
                         Button("Mark as Watched", systemImage: "checkmark.circle") { withAnimation(.snappy) { favorites.setWatched(true, id: item.id) } }
+                        PlayOnDeviceMenu(title: item.displayTitle, url: item.url)
                         Divider()
                         Button("Remove from Watchlist", systemImage: "trash", role: .destructive) { withAnimation(.snappy) { favorites.remove(id: item.id) } }
                     }
@@ -389,48 +390,6 @@ struct LibraryHome: View {
             }
             if let error = catalog.upcomingError { Text(error).font(.subheadline).foregroundStyle(.secondary) }
         }
-    }
-}
-
-extension PlaybackItem {
-    /// The show or film name, without provider boilerplate. Falls back to the page address when the
-    /// provider only exposed a generic site title.
-    var displayTitle: String { parsedTitle.title }
-    /// Episode or chapter detail when the provider exposes one ("The Nexus Event", "Episode 771").
-    var displaySubtitle: String? { parsedTitle.detail }
-    var remainingMinutes: String {
-        let minutes = max(1, Int(ceil((duration - position) / 60)))
-        return minutes >= 60 ? "\(minutes / 60) hr \(minutes % 60) min left" : "\(minutes) min left"
-    }
-
-    var hasGenericTitle: Bool { Self.isGeneric(title, service: service) }
-
-    static func isGeneric(_ title: String, service: StreamingService) -> Bool {
-        let value = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let name = service.displayName.lowercased()
-        return value.isEmpty || value == name || value.hasPrefix("\(name) - watch") || value.hasPrefix("\(name) | watch")
-            || value.contains("watch tv shows, movies") || value == "home - \(name)" || value == "\(name) - home"
-    }
-
-    private var parsedTitle: (title: String, detail: String?) {
-        let fallback = PageTitle.fromAddress(url) ?? ("Continue on \(service.displayName)", nil)
-        guard !hasGenericTitle, let value = PageTitle.clean(title, service: service) else { return fallback }
-        if let range = value.range(of: #"\s+Episode(\s+no\.?)?\s+(\d+)$"#, options: [.regularExpression, .caseInsensitive]) {
-            let number = value[range].split(separator: " ").last.map(String.init) ?? ""
-            return (String(value[..<range.lowerBound]), "Episode \(number)")
-        }
-        if let range = value.range(of: " · ") {
-            return (String(value[..<range.lowerBound]), String(value[range.upperBound...]))
-        }
-        return (value, nil)
-    }
-}
-
-extension PlaybackHistory {
-    /// The playback record for a saved page, matched with the same URL normalization history uses.
-    func entry(for item: FavoriteItem) -> PlaybackItem? {
-        let url = Self.normalizedURL(item.url, service: item.service)
-        return items.first { $0.service == item.service && $0.url == url }
     }
 }
 

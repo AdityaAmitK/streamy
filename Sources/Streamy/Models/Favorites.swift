@@ -71,6 +71,9 @@ struct FavoriteItem: Identifiable, Codable, Hashable, Sendable {
     var artwork: URL? = nil
     /// Set when the person marks the title as watched. Never inferred from playback.
     var watchedAt: Date? = nil
+    /// Last local edit, used to resolve iCloud sync conflicts. Absent in files saved before sync existed.
+    var modifiedAt: Date? = nil
+    var lastModified: Date { modifiedAt ?? watchedAt ?? dateAdded }
     var isWatched: Bool { watchedAt != nil }
     /// The saved title without page boilerplate, so items saved before cleanup existed read cleanly too.
     var displayTitle: String { PageTitle.clean(title, service: service) ?? PageTitle.fallback(for: url, service: service) }
@@ -102,7 +105,7 @@ final class FavoritesStore {
     private(set) var lastError: String?
 
     @ObservationIgnored private let fileURL: URL
-    @ObservationIgnored private var canPersist = true
+    @ObservationIgnored fileprivate var canPersist = true
     /// Netflix items already looked up this session, so a failed lookup is not repeated.
     @ObservationIgnored private var lookedUp = Set<FavoriteItem.ID>()
 
@@ -149,6 +152,7 @@ final class FavoritesStore {
         )
         items.insert(item, at: 0)
         guard save() else { items.removeAll { $0.id == item.id }; return false }
+        SyncChanges.report(syncType, saved: [item.id.uuidString])
         fillInNetflixArtwork(item)
         return true
     }
@@ -167,19 +171,21 @@ final class FavoritesStore {
                   let self, let index = self.items.firstIndex(where: { $0.id == item.id }), self.items[index].artwork == nil else { return }
             self.items[index].artwork = artwork
             if PageTitle.clean(self.items[index].title, service: .netflix) == nil, let title = details.title { self.items[index].title = title }
-            self.save()
+            self.items[index].modifiedAt = Date()
+            if self.save() { SyncChanges.report(self.syncType, saved: [item.id.uuidString]) }
         }
     }
 
     func remove(id: FavoriteItem.ID) {
         items.removeAll { $0.id == id }
-        save()
+        if save() { SyncChanges.report(syncType, deleted: [id.uuidString]) }
     }
 
     func setWatched(_ watched: Bool, id: FavoriteItem.ID) {
         guard let index = items.firstIndex(where: { $0.id == id }), items[index].isWatched != watched else { return }
         items[index].watchedAt = watched ? Date() : nil
-        save()
+        items[index].modifiedAt = Date()
+        if save() { SyncChanges.report(syncType, saved: [id.uuidString]) }
     }
 
     var unwatchedCount: Int { items.count(where: { !$0.isWatched }) }
@@ -221,7 +227,7 @@ final class FavoritesStore {
     }
 
     @discardableResult
-    private func save() -> Bool {
+    fileprivate func save() -> Bool {
         guard canPersist else { return false }
         do {
             let data = try Self.encoder.encode(items)
@@ -234,16 +240,46 @@ final class FavoritesStore {
         }
     }
 
-    private static let encoder: JSONEncoder = {
+    fileprivate static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return encoder
     }()
 
-    private static let decoder: JSONDecoder = {
+    fileprivate static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
     }()
+}
+
+extension FavoritesStore: SyncSource {
+    var syncType: String { "WatchlistItem" }
+    var syncIDs: [String] { items.map(\.id.uuidString) }
+    func syncModified(for id: String) -> Date? { items.first { $0.id.uuidString == id }?.lastModified }
+    func syncPayload(for id: String) -> (data: Data, modified: Date)? {
+        guard let item = items.first(where: { $0.id.uuidString == id }), let data = try? Self.encoder.encode(item) else { return nil }
+        return (data, item.lastModified)
+    }
+    func applySynced(id: String, data: Data, modified: Date) {
+        guard canPersist, var item = try? Self.decoder.decode(FavoriteItem.self, from: data) else { return }
+        item.modifiedAt = modified
+        // The same page saved separately on two devices (or shared from the YouTube app) is kept once. Every device
+        // keeps the copy with the lower ID and deletes the other, so all of them converge on the same record.
+        if let existing = self.item(for: item.url), existing.id != item.id {
+            let loser = item.id.uuidString < existing.id.uuidString ? existing.id : item.id
+            Task { @MainActor in SyncChanges.report(self.syncType, deleted: [loser.uuidString]) }
+            guard loser == existing.id else { return }
+            items.removeAll { $0.id == existing.id }
+        }
+        if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item }
+        else { items.insert(item, at: items.firstIndex { $0.dateAdded < item.dateAdded } ?? items.endIndex) }
+        save()
+    }
+    func applySyncedDeletion(id: String) {
+        guard canPersist else { return }
+        items.removeAll { $0.id.uuidString == id }
+        save()
+    }
 }

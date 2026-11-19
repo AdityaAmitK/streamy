@@ -188,6 +188,7 @@ struct HistoryView: View {
         } else {
             Button("Play Again", systemImage: "play.fill") { store.open(item.url, in: item.service) }
         }
+        PlayOnDeviceMenu(title: item.displayTitle, url: item.url)
         Button("Add to Watchlist", systemImage: "bookmark") {
             _ = favorites.add(title: item.displayTitle, service: item.service, url: item.url, artwork: item.artwork)
         }

@@ -28,7 +28,7 @@ final class PlaybackHistory {
     private(set) var items: [PlaybackItem] = []
     private(set) var error: String?
     @ObservationIgnored private let file: URL
-    @ObservationIgnored private var canPersist = true
+    @ObservationIgnored fileprivate var canPersist = true
     @ObservationIgnored private var lastSave = Date.distantPast
     /// Netflix titles already looked up this session, so playback updates don't repeat the request.
     @ObservationIgnored private var lookedUp = Set<String>()
@@ -46,6 +46,7 @@ final class PlaybackHistory {
 
     var continuing: [PlaybackItem] { items.filter(\.isInProgress) }
 
+    #if os(macOS)
     func record(service: StreamingService, url: URL, title: String, state: VideoState) {
         guard !state.isLive, state.errorCode == nil, service.isViewingPage(url, video: state), state.duration > 30,
               PlaybackItem.isPlausible(duration: state.duration), state.position.isFinite, state.position > 0, !title.isEmpty else { return }
@@ -62,18 +63,24 @@ final class PlaybackHistory {
         items.insert(item, at: 0)
         items = Array(items.prefix(100))
         fillInNetflixDetails(item)
-        if !state.playing || Date().timeIntervalSince(lastSave) >= 10 { save() }
+        if !state.playing || Date().timeIntervalSince(lastSave) >= 10, save() { SyncChanges.report(syncType, saved: [id]) }
     }
 
-    func remove(_ item: PlaybackItem) { items.removeAll { $0.id == item.id }; save() }
+    #endif
+
+    func remove(_ item: PlaybackItem) { items.removeAll { $0.id == item.id }; if save() { SyncChanges.report(syncType, deleted: [item.id]) } }
     /// Puts back an item removed by mistake, in its original recency order.
     func restore(_ item: PlaybackItem) {
         guard !items.contains(where: { $0.id == item.id }) else { return }
         items.insert(item, at: items.firstIndex { $0.updatedAt < item.updatedAt } ?? items.endIndex)
-        save()
+        if save() { SyncChanges.report(syncType, saved: [item.id]) }
     }
-    func clear() { items.removeAll(); save() }
-    func remove(service: StreamingService) { items.removeAll { $0.service == service }; save() }
+    func clear() { let ids = items.map(\.id); items.removeAll(); if save() { SyncChanges.report(syncType, deleted: ids) } }
+    func remove(service: StreamingService) {
+        let ids = items.filter { $0.service == service }.map(\.id)
+        items.removeAll { $0.service == service }
+        if save() { SyncChanges.report(syncType, deleted: ids) }
+    }
     func flush() { if !items.isEmpty { save() } }
 
     /// Netflix's player exposes neither artwork nor a usable page title, so history would show "Netflix" on a red
@@ -89,7 +96,7 @@ final class PlaybackHistory {
                   let self, let index = self.items.firstIndex(where: { $0.id == item.id }) else { return }
             if self.items[index].artwork == nil { self.items[index].artwork = details.artwork }
             if self.items[index].hasGenericTitle, let title = details.title { self.items[index].title = title }
-            self.save()
+            if self.save() { SyncChanges.report(self.syncType, saved: [item.id]) }
         }
     }
 
@@ -150,12 +157,78 @@ final class PlaybackHistory {
         return components.url ?? url
     }
 
-    private func save() {
-        guard canPersist else { return }
+    @discardableResult
+    fileprivate func save() -> Bool {
+        guard canPersist else { return false }
         do {
             try JSONEncoder().encode(items).write(to: file, options: .atomic)
             lastSave = Date()
             error = nil
-        } catch { self.error = "Viewing history could not be saved: \(error.localizedDescription)" }
+            return true
+        } catch { self.error = "Viewing history could not be saved: \(error.localizedDescription)"; return false }
+    }
+}
+
+extension PlaybackHistory: SyncSource {
+    var syncType: String { "HistoryItem" }
+    var syncIDs: [String] { items.map(\.id) }
+    func syncModified(for id: String) -> Date? { items.first { $0.id == id }?.updatedAt }
+    func syncPayload(for id: String) -> (data: Data, modified: Date)? {
+        guard let item = items.first(where: { $0.id == id }), let data = try? JSONEncoder().encode(item) else { return nil }
+        return (data, item.updatedAt)
+    }
+    func applySynced(id: String, data: Data, modified: Date) {
+        guard canPersist, let item = try? JSONDecoder().decode(PlaybackItem.self, from: data) else { return }
+        items.removeAll { $0.id == item.id }
+        items.insert(item, at: items.firstIndex { $0.updatedAt < item.updatedAt } ?? items.endIndex)
+        items = Array(items.prefix(100))
+        save()
+    }
+    func applySyncedDeletion(id: String) {
+        guard canPersist else { return }
+        items.removeAll { $0.id == id }
+        save()
+    }
+}
+
+extension PlaybackItem {
+    /// The show or film name, without provider boilerplate. Falls back to the page address when the
+    /// provider only exposed a generic site title.
+    var displayTitle: String { parsedTitle.title }
+    /// Episode or chapter detail when the provider exposes one ("The Nexus Event", "Episode 771").
+    var displaySubtitle: String? { parsedTitle.detail }
+    var remainingMinutes: String {
+        let minutes = max(1, Int(ceil((duration - position) / 60)))
+        return minutes >= 60 ? "\(minutes / 60) hr \(minutes % 60) min left" : "\(minutes) min left"
+    }
+
+    var hasGenericTitle: Bool { Self.isGeneric(title, service: service) }
+
+    static func isGeneric(_ title: String, service: StreamingService) -> Bool {
+        let value = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let name = service.displayName.lowercased()
+        return value.isEmpty || value == name || value.hasPrefix("\(name) - watch") || value.hasPrefix("\(name) | watch")
+            || value.contains("watch tv shows, movies") || value == "home - \(name)" || value == "\(name) - home"
+    }
+
+    private var parsedTitle: (title: String, detail: String?) {
+        let fallback = PageTitle.fromAddress(url) ?? ("Continue on \(service.displayName)", nil)
+        guard !hasGenericTitle, let value = PageTitle.clean(title, service: service) else { return fallback }
+        if let range = value.range(of: #"\s+Episode(\s+no\.?)?\s+(\d+)$"#, options: [.regularExpression, .caseInsensitive]) {
+            let number = value[range].split(separator: " ").last.map(String.init) ?? ""
+            return (String(value[..<range.lowerBound]), "Episode \(number)")
+        }
+        if let range = value.range(of: " · ") {
+            return (String(value[..<range.lowerBound]), String(value[range.upperBound...]))
+        }
+        return (value, nil)
+    }
+}
+
+extension PlaybackHistory {
+    /// The playback record for a saved page, matched with the same URL normalization history uses.
+    func entry(for item: FavoriteItem) -> PlaybackItem? {
+        let url = Self.normalizedURL(item.url, service: item.service)
+        return items.first { $0.service == item.service && $0.url == url }
     }
 }

@@ -542,6 +542,11 @@ final class WebViewStore {
         navigationController.reload()
     }
 
+    func hardReload() {
+        guard companionHasFocus || (!showsLibrary) else { return }
+        navigationController.hardReload()
+    }
+
     func openCurrentInSafari() {
         openInSafari(selectedController.playbackIssue == nil ? selectedController.currentURL : selectedController.recoveryURL)
     }

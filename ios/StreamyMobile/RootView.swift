@@ -1,0 +1,92 @@
+import SwiftUI
+
+enum AppTab: Hashable { case home, watchlist, history, settings, search }
+
+/// A full shelf opened as a grid ("See All").
+struct ShelfRoute: Hashable {
+    let name: String
+    let titles: [CatalogTitle]
+}
+
+/// Tabs on iPhone; a sidebar-adaptable tab bar on iPad.
+struct RootView: View {
+    let workspace: MobileWorkspace
+    @State private var tab: AppTab = .home
+
+    init(workspace: MobileWorkspace) {
+        self.workspace = workspace
+        ArtworkCacheSetup.once
+    }
+
+    var body: some View {
+        TabView(selection: $tab) {
+            Tab("Home", systemImage: "house", value: .home) {
+                HomeScreen(workspace: workspace, tab: $tab)
+            }
+            Tab("Watchlist", systemImage: "bookmark", value: .watchlist) {
+                WatchlistScreen(workspace: workspace, tab: $tab)
+            }
+            .badge(workspace.favorites.unwatchedCount)
+            Tab("History", systemImage: "clock.arrow.circlepath", value: .history) {
+                HistoryScreen(workspace: workspace)
+            }
+            Tab("Settings", systemImage: "gearshape", value: .settings) {
+                SettingsScreen(workspace: workspace)
+            }
+            Tab(value: .search, role: .search) {
+                SearchScreen(workspace: workspace, tab: $tab)
+            }
+        }
+        .tabViewStyle(.sidebarAdaptable)
+        .onReceive(NotificationCenter.default.publisher(for: LocalCredentials.changed)) { _ in
+            // Keys arriving from the Mac through iCloud turn on discovery without a relaunch.
+            workspace.catalog.refreshCredentials()
+        }
+    }
+}
+
+/// AsyncImage loads through the shared URL cache; give it room for a library's worth of artwork.
+@MainActor enum ArtworkCacheSetup {
+    static let once: Void = {
+        URLCache.shared = URLCache(memoryCapacity: 60_000_000, diskCapacity: 300_000_000)
+    }()
+}
+
+extension View {
+    /// The pushed screens every library tab can reach.
+    func libraryDestinations(_ workspace: MobileWorkspace) -> some View {
+        navigationDestination(for: CatalogTitle.self) { TitleDetailScreen(title: $0, workspace: workspace) }
+            .navigationDestination(for: ShelfRoute.self) { ShelfGridScreen(shelf: $0, workspace: workspace) }
+    }
+}
+
+/// Every title in a shelf as a grid, so a long row can be scanned at once.
+struct ShelfGridScreen: View {
+    let shelf: ShelfRoute
+    let workspace: MobileWorkspace
+    @AppStorage("catalogCountry") private var country = "IN"
+    @AppStorage("serviceOrder") private var serviceOrder = ""
+    @AppStorage("visibleServices") private var visible = ServiceSelection.defaultVisible
+    @State private var notice: CatalogNotice?
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 160), spacing: 14, alignment: .top)], alignment: .leading, spacing: 20) {
+                ForEach(shelf.titles, id: \.key) { title in
+                    NavigationLink(value: title) { CatalogPoster(title: title, width: nil, showsKind: true) }
+                        .buttonStyle(PressableButtonStyle())
+                        .contextMenu {
+                            CatalogTitleMenu(title: title, catalog: workspace.catalog, favorites: workspace.favorites, country: country,
+                                             services: ServiceSelection.services(order: serviceOrder, visible: visible)) { notice = $0 }
+                        }
+                }
+            }
+            .padding(.vertical, 16)
+            .pageColumn()
+        }
+        .libraryCanvas()
+        .navigationTitle(shelf.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .catalogNotice($notice)
+    }
+}

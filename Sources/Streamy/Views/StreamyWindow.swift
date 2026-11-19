@@ -13,6 +13,9 @@ final class StreamyWorkspace {
     let sessions = SessionStore()
     let destinations = StreamingDestinationsStore()
     let followed = FollowedSeriesStore()
+    let devices = DeviceDirectory.shared
+    let settingsSync = SyncedSettings()
+    @ObservationIgnored lazy var cloud = CloudSync(sources: [favorites, history, followed, devices, settingsSync])
     var activeStore: WebViewStore?
     let initialWindowID = UUID()
     @ObservationIgnored private var requestedScreens: [UUID: NSScreen] = [:]
@@ -56,6 +59,12 @@ final class StreamyWorkspace {
         let store = WebViewStore(recents: recents, history: history, sessions: sessions, subscriptions: subscriptions)
         store.onActivate = { [weak self, weak store] in if let store { self?.activate(store) } }
         return store
+    }
+    /// Starts iCloud sync once per launch; every window calls this, only the first does anything.
+    func startSync() async {
+        guard CloudSync.isEntitled else { return }
+        NSApplication.shared.registerForRemoteNotifications()
+        await cloud.start()
     }
     func makeCatalog() -> CatalogStore { CatalogStore(destinations: destinations, followed: followed) }
     func activate(_ store: WebViewStore) {
@@ -112,6 +121,10 @@ struct StreamyWindow: View {
                 LinkHandoff.publish(store.services)
             }
             .onAppear { LinkHandoff.publish(store.services) }
+            .task { await workspace.startSync() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { await workspace.cloud.refresh() }
+            }
     }
 }
 

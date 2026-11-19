@@ -434,6 +434,12 @@ final class ServiceWebController {
     }
 
     func reload() { retryPlayback() }
+    /// Reloads the page bypassing the cache (Safari's ⇧⌘R). Streamy Player pages and unloaded sources reload normally.
+    func hardReload() {
+        guard !usesPlayerHost, let webView = storedWebView, webView.url != nil else { retryPlayback(); return }
+        setSuspended(false)
+        webView.reloadFromOrigin()
+    }
 
     func restoreSession(_ session: SourceSession) {
         guard storedWebView == nil, SessionStore.canSave(session.url, service: service) else { return }
