@@ -265,8 +265,14 @@ extension FavoritesStore: SyncSource {
     func applySynced(id: String, data: Data, modified: Date) {
         guard canPersist, var item = try? Self.decoder.decode(FavoriteItem.self, from: data) else { return }
         item.modifiedAt = modified
-        // The same page saved separately elsewhere (for example shared from the YouTube app) is kept once.
-        if let existing = self.item(for: item.url), existing.id != item.id { return }
+        // The same page saved separately on two devices (or shared from the YouTube app) is kept once. Every device
+        // keeps the copy with the lower ID and deletes the other, so all of them converge on the same record.
+        if let existing = self.item(for: item.url), existing.id != item.id {
+            let loser = item.id.uuidString < existing.id.uuidString ? existing.id : item.id
+            Task { @MainActor in SyncChanges.report(self.syncType, deleted: [loser.uuidString]) }
+            guard loser == existing.id else { return }
+            items.removeAll { $0.id == existing.id }
+        }
         if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item }
         else { items.insert(item, at: items.firstIndex { $0.dateAdded < item.dateAdded } ?? items.endIndex) }
         save()

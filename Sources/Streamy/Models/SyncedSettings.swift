@@ -10,6 +10,8 @@ final class SyncedSettings: SyncSource {
     private static let modifiedKey = "syncedSettingsModified"
     private static let snapshotKey = "syncedSettingsSnapshot"
 
+    /// Sorted keys, so identical settings always encode to identical bytes and never look like an edit.
+    private static let encoder: JSONEncoder = { let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys; return encoder }()
     private var observers: [NSObjectProtocol] = []
     private var applying = false
 
@@ -40,7 +42,7 @@ final class SyncedSettings: SyncSource {
 
     /// Stamps a new modification date only when a synced value actually changed.
     private func noteLocalChange() {
-        guard !applying, let data = try? JSONEncoder().encode(current()) else { return }
+        guard !applying, let data = try? Self.encoder.encode(current()) else { return }
         let defaults = UserDefaults.standard
         let previous = defaults.data(forKey: Self.snapshotKey)
         guard previous != data else { return }
@@ -56,7 +58,7 @@ final class SyncedSettings: SyncSource {
     var syncIDs: [String] { ["settings"] }
     func syncModified(for id: String) -> Date? { UserDefaults.standard.object(forKey: Self.modifiedKey) as? Date }
     func syncPayload(for id: String) -> (data: Data, modified: Date)? {
-        guard let data = try? JSONEncoder().encode(current()) else { return nil }
+        guard let data = try? Self.encoder.encode(current()) else { return nil }
         return (data, syncModified(for: id) ?? .distantPast)
     }
 
@@ -76,7 +78,7 @@ final class SyncedSettings: SyncSource {
         }
         if credentialsChanged { NotificationCenter.default.post(name: CatalogStore.credentialsChanged, object: nil) }
         let merged = current()
-        defaults.set(try? JSONEncoder().encode(merged), forKey: Self.snapshotKey)
+        defaults.set(try? Self.encoder.encode(merged), forKey: Self.snapshotKey)
         // When this device holds a key the other one lacked, send it back so every device ends up with it.
         let hasMissingKey = merged.credentials.keys.contains { remote.credentials[$0] == nil }
         defaults.set(hasMissingKey ? Date() : modified, forKey: Self.modifiedKey)

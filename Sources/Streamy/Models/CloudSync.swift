@@ -198,6 +198,8 @@ final class CloudSync {
         remember(record)
         guard let source = sources[record.recordType], let id = record["id"] as? String,
               let data = record["payload"] as? Data, let modified = record["modified"] as? Date else { return }
+        // A deletion made here and not yet sent wins over an edit from elsewhere.
+        if engine?.state.pendingRecordZoneChanges.contains(.deleteRecord(record.recordID)) == true { return }
         if let local = source.syncModified(for: id), local > modified {
             engine?.state.add(pendingRecordZoneChanges: [.saveRecord(record.recordID)])
             return
