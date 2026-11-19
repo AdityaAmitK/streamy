@@ -36,7 +36,10 @@ final class PlaybackHistory {
     init() {
         file = FavoritesStore.defaultFileURL().deletingLastPathComponent().appendingPathComponent("playback.json")
         guard FileManager.default.fileExists(atPath: file.path) else { return }
-        do { items = try JSONDecoder().decode([PlaybackItem].self, from: Data(contentsOf: file)) }
+        do {
+            items = try JSONDecoder().decode([PlaybackItem].self, from: Data(contentsOf: file))
+            for index in items.indices { items[index].url = Self.normalizedURL(items[index].url, service: items[index].service) }
+        }
         catch { canPersist = false; self.error = "Viewing history could not be read: \(error.localizedDescription)" }
         items.forEach(fillInNetflixDetails)
     }
@@ -123,8 +126,21 @@ final class PlaybackHistory {
 
     static func normalizedURL(_ url: URL, service: StreamingService) -> URL {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
-        if service == .youtube, components.path == "/watch" {
-            components.queryItems = components.queryItems?.filter { $0.name == "v" }
+        let host = components.host?.lowercased() ?? ""
+        if service == .youtube, host == "youtu.be" || host == "youtube.com" || host.hasSuffix(".youtube.com") {
+            let parts = components.path.split(separator: "/")
+            let videoID: String?
+            if host == "youtu.be" { videoID = parts.first.map(String.init) }
+            else if parts.count == 2, ["shorts", "live", "embed"].contains(String(parts[0])) { videoID = String(parts[1]) }
+            else if components.path == "/watch" { videoID = components.queryItems?.first { $0.name == "v" }?.value }
+            else { videoID = nil }
+            if let videoID, !videoID.isEmpty {
+                components.scheme = "https"
+                components.host = "www.youtube.com"
+                components.port = nil
+                components.path = "/watch"
+                components.queryItems = [URLQueryItem(name: "v", value: videoID)]
+            }
         } else if service == .netflix, components.path.hasPrefix("/watch/") {
             components.queryItems = nil
         } else {

@@ -8,7 +8,37 @@ struct WebViewContainer: NSViewRepresentable {
     static let webViewReturned = Notification.Name("StreamyWebViewReturned")
     let webView: WKWebView
     var allowsWindowTransfer = false
-    var contextMenu: (() -> NSMenu)? = nil
+    /// Builds the right-click menu. Receives the link under the pointer, or nil for the page itself.
+    var contextMenu: ((PageLink?) -> NSMenu)? = nil
+
+    /// A link the user right-clicked in the page, with the title and artwork shown beside it.
+    struct PageLink {
+        let url: URL
+        let title: String
+        let artwork: URL?
+    }
+
+    /// Finds the link at a viewport point, crossing open shadow roots. A card's thumbnail link usually has no text,
+    /// so the title and artwork come from any link on the page to the same target.
+    static let linkAtPointScript = #"""
+    let element = document.elementFromPoint(x, y);
+    while (element?.shadowRoot) {
+      const inner = element.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === element) break;
+      element = inner;
+    }
+    for (; element; element = element.parentElement || element.getRootNode?.().host || null)
+      if ((element instanceof HTMLAnchorElement || element instanceof HTMLAreaElement) && element.href) break;
+    if (!element || !/^https?:/.test(element.href)) return null;
+    const key = href => { try { const u = new URL(href); return u.origin + u.pathname + '?' + (u.searchParams.get('v') || ''); } catch (_) { return href; } };
+    const target = key(element.href);
+    const peers = [element, ...Array.from(document.querySelectorAll('a[href]')).filter(a => a !== element && key(a.href) === target)];
+    const clean = text => (text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    const texts = peers.map(a => clean(a.textContent)).filter(text => text.length > 2).sort((a, b) => b.length - a.length);
+    const title = peers.map(a => clean(a.getAttribute('title'))).find(Boolean) || texts[0] || peers.map(a => clean(a.getAttribute('aria-label'))).find(Boolean) || '';
+    const image = peers.map(a => a.querySelector('img')).find(img => /^https:/.test(img?.currentSrc || img?.src || ''));
+    return { url: element.href, title, artwork: image ? (image.currentSrc || image.src) : null };
+    """#
 
     func makeNSView(context: Context) -> HostView {
         HostView(webView: webView, allowsWindowTransfer: allowsWindowTransfer, contextMenu: contextMenu)
@@ -42,11 +72,13 @@ struct WebViewContainer: NSViewRepresentable {
         var fullscreenObservation: NSKeyValueObservation?
         var allowsWindowTransfer: Bool
         var retired = false
-        var contextMenu: (() -> NSMenu)?
+        var contextMenu: ((PageLink?) -> NSMenu)?
         var eventMonitor: Any?
+        /// The right-click waiting for its page lookup; a newer click or any page/window change discards it.
+        private var pendingMenu: UUID?
         var returnObserver: NSObjectProtocol?
 
-        init(webView: WKWebView, allowsWindowTransfer: Bool, contextMenu: (() -> NSMenu)?) {
+        init(webView: WKWebView, allowsWindowTransfer: Bool, contextMenu: ((PageLink?) -> NSMenu)?) {
             self.webView = webView
             self.allowsWindowTransfer = allowsWindowTransfer
             self.contextMenu = contextMenu
@@ -62,13 +94,38 @@ struct WebViewContainer: NSViewRepresentable {
                 }
             }
             eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { [weak self] event in
-                guard let self, let contextMenu = self.contextMenu,
+                guard let self, self.contextMenu != nil,
                       event.type == .rightMouseDown || event.modifierFlags.contains(.control),
                       let window = event.window, window === self.webView.window,
                       let hit = window.contentView?.hitTest(event.locationInWindow),
                       hit === self.webView || hit.isDescendant(of: self.webView) else { return event }
-                NSMenu.popUpContextMenu(contextMenu(), with: event, for: self.webView)
+                self.showContextMenu(at: self.webView.convert(event.locationInWindow, from: nil), in: window)
                 return nil
+            }
+        }
+
+        /// Asks the page what is under the pointer, then shows the menu there. The menu is dropped if, meanwhile,
+        /// another right-click arrived, the page navigated, or the player moved to another window or host.
+        private func showContextMenu(at point: NSPoint, in window: NSWindow) {
+            let webView = self.webView
+            let token = UUID()
+            pendingMenu = token
+            let pageURL = webView.url
+            let scale = max(0.01, webView.pageZoom * webView.magnification)
+            let y = webView.isFlipped ? point.y : webView.bounds.height - point.y
+            webView.callAsyncJavaScript(WebViewContainer.linkAtPointScript, arguments: ["x": point.x / scale, "y": y / scale],
+                                        in: nil, in: .defaultClient) { [weak self, weak webView, weak window] result in
+                guard let self, let webView, let window, self.pendingMenu == token else { return }
+                self.pendingMenu = nil
+                guard !self.retired, self.webView === webView, webView.window === window, window.isVisible,
+                      webView.url == pageURL, let contextMenu = self.contextMenu else { return }
+                var link: PageLink?
+                if case .success(let value) = result, let info = value as? [String: Any],
+                   let string = info["url"] as? String, let url = URL(string: string) {
+                    let artwork = (info["artwork"] as? String).flatMap(URL.init(string:))
+                    link = PageLink(url: url, title: info["title"] as? String ?? "", artwork: artwork)
+                }
+                contextMenu(link).popUp(positioning: nil, at: point, in: webView)
             }
         }
         required init?(coder: NSCoder) { nil }

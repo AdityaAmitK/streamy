@@ -73,7 +73,8 @@ enum CatalogWatchlist {
         .enumerated().min { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }?.element
         if let exact {
             let added = withAnimation(.snappy) { favorites.add(title: title.displayTitle, service: exact.service, url: exact.url, artwork: title.artwork) }
-            return CatalogNotice(text: added ? "Saved to Watchlist · \(exact.service.displayName)" : "Already in your Watchlist")
+            return CatalogNotice(text: added ? "Saved to Watchlist · \(exact.service.displayName)" : (favorites.lastError ?? "Already in your Watchlist"),
+                                 isConfirmation: added || favorites.lastError == nil)
         }
 
         var fallback = preferred
@@ -84,7 +85,7 @@ enum CatalogWatchlist {
         let added = withAnimation(.snappy) {
             favorites.add(title: title.displayTitle, service: service, url: service.searchURL(for: title.displayTitle), artwork: title.artwork)
         }
-        guard added else { return CatalogNotice(text: "Already in your Watchlist") }
+        guard added else { return CatalogNotice(text: favorites.lastError ?? "Already in your Watchlist", isConfirmation: favorites.lastError == nil) }
         let reason = lookupError ?? (links.configured ? "No direct \(service.displayName) link is listed for this title."
                                                       : "Add a Movie of the Night key in Settings for direct links.")
         return CatalogNotice(text: "Saved with a \(service.displayName) search link. \(reason)", isConfirmation: false)
