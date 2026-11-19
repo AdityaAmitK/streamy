@@ -570,7 +570,7 @@ final class WebViewStore {
         guard companionHasFocus || (!showsLibrary) else { return false }
         let controller = navigationController
         let added = favorites.add(title: controller.title, service: controller.service, url: controller.currentURL, artwork: controller.video.artwork)
-        controller.showMessage(added ? "Saved to Watchlist" : "Already in your Watchlist")
+        controller.showMessage(added ? "Saved to Watchlist" : (favorites.lastError ?? "Already in your Watchlist"))
         return added
     }
 

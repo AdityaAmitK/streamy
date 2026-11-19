@@ -102,6 +102,7 @@ final class FavoritesStore {
     private(set) var lastError: String?
 
     @ObservationIgnored private let fileURL: URL
+    @ObservationIgnored private var canPersist = true
     /// Netflix items already looked up this session, so a failed lookup is not repeated.
     @ObservationIgnored private var lookedUp = Set<FavoriteItem.ID>()
 
@@ -125,13 +126,20 @@ final class FavoritesStore {
     }
 
     func contains(url: URL) -> Bool {
-        items.contains { $0.url.absoluteString == url.absoluteString }
+        item(for: url) != nil
+    }
+
+    /// Normalize both sides so watchlists saved by earlier versions still match.
+    func item(for url: URL) -> FavoriteItem? {
+        items.first { PlaybackHistory.normalizedURL($0.url, service: $0.service)
+            == PlaybackHistory.normalizedURL(url, service: $0.service) }
     }
 
     /// Adds a page unless its URL is already saved. Returns `false` for duplicates.
     @discardableResult
     func add(title: String, service: StreamingService, url: URL, artwork: URL? = nil) -> Bool {
-        guard !contains(url: url) else { return false }
+        guard canPersist, !contains(url: url) else { return false }
+        let url = PlaybackHistory.normalizedURL(url, service: service)
         let item = FavoriteItem(
             id: UUID(),
             title: PageTitle.clean(title, service: service) ?? PageTitle.fallback(for: url, service: service),
@@ -140,7 +148,7 @@ final class FavoritesStore {
             dateAdded: Date(), artwork: artwork
         )
         items.insert(item, at: 0)
-        save()
+        guard save() else { items.removeAll { $0.id == item.id }; return false }
         fillInNetflixArtwork(item)
         return true
     }
@@ -207,17 +215,22 @@ final class FavoritesStore {
             let data = try Data(contentsOf: fileURL)
             items = try Self.decoder.decode([FavoriteItem].self, from: data)
         } catch {
+            canPersist = false
             lastError = "Could not read watchlist: \(error.localizedDescription)"
         }
     }
 
-    private func save() {
+    @discardableResult
+    private func save() -> Bool {
+        guard canPersist else { return false }
         do {
             let data = try Self.encoder.encode(items)
             try data.write(to: fileURL, options: .atomic)
             lastError = nil
+            return true
         } catch {
             lastError = "Could not save watchlist: \(error.localizedDescription)"
+            return false
         }
     }
 

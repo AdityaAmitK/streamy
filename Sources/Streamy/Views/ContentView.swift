@@ -454,7 +454,7 @@ struct ContentView: View {
         }
     }
 
-    private func playbackMenu() -> NSMenu {
+    private func playbackMenu(_ link: WebViewContainer.PageLink?) -> NSMenu {
         let menu = NSMenu()
         let video = store.selectedController.video
         func add(_ title: String, enabled: Bool = true, action: @escaping () -> Void) {
@@ -468,11 +468,20 @@ struct ContentView: View {
         add("Reload") { store.reload() }
         add("Search Titles") { store.showSearch() }
         add("Copy Link") { store.copyCurrentLink() }
-        let currentURL = store.selectedController.currentURL
-        if let item = favorites.items.first(where: { $0.url.absoluteString == currentURL.absoluteString }) {
-            add("Remove from Watchlist") { favorites.remove(id: item.id) }
+        let controller = store.selectedController
+        // A right-clicked link to this source (a video card) is what the user means; elsewhere, the page itself.
+        let clicked = link.flatMap { controller.service.owns(host: $0.url.host ?? "") ? $0 : nil }
+        let targetURL = clicked?.url ?? controller.currentURL
+        let title = clicked?.title ?? controller.title
+        let artwork = clicked.map(\.artwork) ?? controller.video.artwork
+        let subject = clicked == nil ? "Current Page" : "Link"
+        if let item = favorites.item(for: targetURL) {
+            add("Remove \(subject) from Watchlist") { favorites.remove(id: item.id) }
         } else {
-            add("Save to Watchlist") { store.addCurrentPageToWatchlist(favorites) }
+            add("Add \(subject) to Watchlist") {
+                let added = favorites.add(title: title, service: controller.service, url: targetURL, artwork: artwork)
+                controller.showMessage(added ? "Saved to Watchlist" : (favorites.lastError ?? "Already in your Watchlist"))
+            }
         }
         menu.addItem(.separator())
         add(video.playing ? "Pause" : "Play", enabled: video.hasVideo) { store.playbackCommand("toggle") }

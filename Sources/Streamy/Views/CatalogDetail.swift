@@ -380,7 +380,9 @@ struct CatalogDetail: View {
             Spacer()
             if let source, let url = option.url {
                 Button {
-                    notice = CatalogNotice(text: favorites.add(title: title.displayTitle, service: source, url: url, artwork: title.artwork) ? "Saved the exact provider link to your watchlist." : "Already in your watchlist.")
+                    let added = favorites.add(title: title.displayTitle, service: source, url: url, artwork: title.artwork)
+                    notice = CatalogNotice(text: added ? "Saved the exact provider link to your watchlist." : (favorites.lastError ?? "Already in your watchlist."),
+                                           isConfirmation: added || favorites.lastError == nil)
                 } label: { Image(systemName: favorites.contains(url: url) ? "bookmark.fill" : "bookmark") }
                     .buttonStyle(.borderless)
                     .help("Save this link to your watchlist").accessibilityLabel("Save \(option.service.name) link")

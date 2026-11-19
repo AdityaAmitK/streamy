@@ -207,6 +207,7 @@ final class CatalogStore {
         self.followedStore = followed
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 30
         config.urlCache = URLCache(memoryCapacity: 10_000_000, diskCapacity: 30_000_000)
         session = URLSession(configuration: config)
         configured = readToken() != nil
@@ -355,18 +356,24 @@ final class CatalogStore {
         // only the first page must load, and pages past the end come back empty.
         let baseQuery = query
         let batches = try await withThrowingTaskGroup(of: [CatalogTitle].self) { group in
-            for language in languages {
-                for page in 1...3 {
-                    group.addTask {
+            for language in Set(languages) {
+                group.addTask {
+                    var titles: [CatalogTitle] = []
+                    // Fetch pages sequentially per language rather than bursting all 18 requests.
+                    for page in 1...3 {
+                        try Task.checkCancellation()
                         do {
                             let response: Response = try await self.request("discover/\(kind.rawValue)", query: baseQuery + [
                                 URLQueryItem(name: "with_original_language", value: language), URLQueryItem(name: "page", value: String(page))])
-                            return response.results
+                            if response.results.isEmpty { break }
+                            titles += response.results
                         } catch {
-                            if page == 1 || error is CancellationError { throw error }
-                            return []
+                            try Task.checkCancellation()
+                            if page == 1 { throw error }
+                            break
                         }
                     }
+                    return titles
                 }
             }
             var titles: [CatalogTitle] = []
@@ -395,6 +402,7 @@ final class CatalogStore {
             if let data = try? JSONEncoder().encode(providerCache) { try? data.write(to: providerFile, options: .atomic) }
             return providers
         } catch {
+            try Task.checkCancellation()
             if let cached, !(error is CancellationError) { return cached.providers }
             throw error
         }
@@ -436,7 +444,7 @@ final class CatalogStore {
 
     /// Warms details and availability while the pointer rests on a title, so opening it feels instant.
     func prefetch(_ title: CatalogTitle, country: String) {
-        guard configured, cachedMetadata(for: title) == nil || cachedAvailability(for: title, country: country) == nil,
+        guard configured, prefetching.count < 2, cachedMetadata(for: title) == nil || cachedAvailability(for: title, country: country) == nil,
               prefetching.insert(title.key).inserted else { return }
         Task { [weak self] in
             _ = try? await self?.metadata(for: title)
@@ -478,6 +486,7 @@ final class CatalogStore {
     }
 
     private func request<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+        try Task.checkCancellation()
         guard let token = readToken() else { throw CatalogError(message: "Add a TMDB read token in Settings to enable catalog discovery.") }
         var components = URLComponents(string: "https://api.themoviedb.org/3/\(path)")
         components?.queryItems = query
@@ -485,7 +494,17 @@ final class CatalogStore {
         var request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            try Task.checkCancellation()
+            if let error = error as? URLError, error.code == .timedOut {
+                throw CatalogError(message: "TMDB didn’t respond in time. Check your network or DNS access to api.themoviedb.org, then try again.")
+            }
+            throw error
+        }
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
