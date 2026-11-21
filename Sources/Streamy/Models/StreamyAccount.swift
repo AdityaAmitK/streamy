@@ -142,13 +142,19 @@ final class StreamyAccount {
 
     private func authenticate(at url: URL) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "streamy") { callback, error in
-                if let callback { continuation.resume(returning: callback) }
-                else { continuation.resume(throwing: error ?? AccountError("Sign-in was interrupted. Try again.")) }
-            }
+            let session = Self.makeSession(url: url) { result in continuation.resume(with: result) }
             session.presentationContextProvider = presenter
             self.session = session
             if !session.start() { continuation.resume(throwing: AccountError("The sign-in window couldn't open.")) }
+        }
+    }
+
+    /// Built outside the main actor: AuthenticationServices calls the completion on a background queue, and a
+    /// main-actor closure there traps.
+    nonisolated private static func makeSession(url: URL, completion: @escaping @Sendable (Result<URL, Error>) -> Void) -> ASWebAuthenticationSession {
+        ASWebAuthenticationSession(url: url, callbackURLScheme: "streamy") { callback, error in
+            if let callback { completion(.success(callback)) }
+            else { completion(.failure(error ?? AccountError("Sign-in was interrupted. Try again."))) }
         }
     }
 
