@@ -5,7 +5,7 @@ import Foundation
 @MainActor
 final class SyncedSettings: SyncSource {
     static let stringKeys = ["catalogCountry", "catalogLanguages", "discoveryFilter", "visibleServices", "serviceOrder"]
-    static let boolKeys = ["homeShowsSubscriptions"]
+    static let boolKeys = ["homeShowsSubscriptions", Onboarding.completedKey]
     static let credentialKeys = ["TMDB_TOKEN", "MOTN_API_KEY"]
     private static let modifiedKey = "syncedSettingsModified"
     private static let snapshotKey = "syncedSettingsSnapshot"

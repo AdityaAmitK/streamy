@@ -71,7 +71,7 @@ struct StreamyMobileApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(workspace: workspace)
+            AccountGate { RootView(workspace: workspace) }
                 .task { await workspace.start() }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { Task { await workspace.refresh() } }
