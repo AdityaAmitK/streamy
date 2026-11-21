@@ -74,11 +74,13 @@ final class AccountSync {
     @ObservationIgnored private var subscribedCursor: Double?
     @ObservationIgnored private var pushTask: Task<Void, Never>?
     @ObservationIgnored private var loadingTimeout: Task<Void, Never>?
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var onConnected: [() -> Void] = []
 
     private static let ownerKey = "accountSyncOwner"
     private static let cursorKey = "accountSyncCursor"
     private static let pendingKey = "accountSyncPending"
+    private static let uploadedKey = "accountSyncUploadedLibrary"
     private static let separator: Character = "\u{1F}"
 
     private init() {}
@@ -106,15 +108,17 @@ final class AccountSync {
             return
         }
         let defaults = UserDefaults.standard
-        if defaults.string(forKey: Self.ownerKey) != id {
-            // Another account (or the first run after leaving iCloud): this device's copy belongs to nobody now.
+        if let owner = defaults.string(forKey: Self.ownerKey), owner != id {
+            // A different account signed in: the previous account's copy must not leak into this one.
             SyncChanges.handler = nil
             SyncChanges.discardWaiting()
             for source in sources.values { source.resetSynced() }
             defaults.removeObject(forKey: Self.pendingKey)
             defaults.set(0.0, forKey: Self.cursorKey)
-            defaults.set(id, forKey: Self.ownerKey)
         }
+        // With no owner yet (the first sign-in, including devices that synced through iCloud before), the library on
+        // this device is the person's own: it is kept and uploaded below, never emptied.
+        defaults.set(id, forKey: Self.ownerKey)
         isLoading = true
         status = "Connecting…"
         loadingTimeout = Task { [weak self] in
@@ -124,7 +128,22 @@ final class AccountSync {
             if self.status == "Connecting…" { self.status = "Waiting for a connection" }
         }
         if case .failure(let error) = await client.loginFromCache() {
+            // Offline at launch or the session couldn't be renewed: nothing can sync yet, so try again shortly
+            // instead of running unauthenticated for the rest of the session.
             Self.log.error("Convex sign-in failed: \(error.localizedDescription, privacy: .public)")
+            guard account == id else { return }
+            loadingTimeout?.cancel()
+            isLoading = false
+            status = "Can’t reach your account. Retrying…"
+            retryTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(20))
+                guard !Task.isCancelled, let self, self.account == id else { return }
+                // Detach this task first: following again stops (and would otherwise cancel) the retry it runs in.
+                self.retryTask = nil
+                self.account = nil
+                await self.follow(account: id)
+            }
+            return
         }
         guard account == id else { return }
         isRunning = true
@@ -134,6 +153,14 @@ final class AccountSync {
             return true
         }
         SyncChanges.flush()
+        // Once per account on this device, send every local item. Items only reach the account when they change, so
+        // without this a library that existed before sign-in (or before sync moved to Streamy's account) would stay
+        // on this device. The server keeps whichever copy of an item was modified last.
+        let uploadedKey = "\(Self.uploadedKey)-\(id)"
+        if !defaults.bool(forKey: uploadedKey) {
+            for source in sources.values { enqueue(type: source.syncType, saved: source.syncIDs, deleted: []) }
+            defaults.set(true, forKey: uploadedKey)
+        }
         subscribe(after: defaults.double(forKey: Self.cursorKey))
         schedulePush(after: .zero)
         for action in onConnected { action() }
@@ -150,6 +177,7 @@ final class AccountSync {
         subscribedCursor = nil
         pushTask?.cancel()
         loadingTimeout?.cancel()
+        retryTask?.cancel()
         isRunning = false
         isLoading = false
         if account != nil { Task { [client] in await client?.logout() } }
@@ -218,23 +246,39 @@ final class AccountSync {
         // The latest state of each item is read when sending, so one entry per item is enough.
         for id in saved + deleted {
             let key = "\(type)\(Self.separator)\(id)"
+            // Edited while a send is under way: that send may carry the older state, so the item stays queued.
+            if isPushing { editedDuringPush.insert(key) }
             if !queue.contains(key) { queue.append(key) }
         }
         pending = queue
         schedulePush(after: .milliseconds(800))
     }
 
+    /// Debounces sends. Only the wait is cancelled by a newer edit; a send already under way always finishes, so a
+    /// steady stream of edits (playback progress is reported every few seconds) can't keep cancelling it.
     private func schedulePush(after delay: Duration) {
         pushTask?.cancel()
         pushTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled else { return }
-            await self?.pushNow()
+            guard !Task.isCancelled, let self else { return }
+            await Task { await self.pushNow() }.value
         }
     }
 
+    @ObservationIgnored private var isPushing = false
+    @ObservationIgnored private var pushAgain = false
+    @ObservationIgnored private var editedDuringPush = Set<String>()
+
     private func pushNow() async {
         guard isRunning, let client else { return }
+        // One send at a time; edits that arrive meanwhile go out right after it.
+        guard !isPushing else { pushAgain = true; return }
+        isPushing = true
+        editedDuringPush = []
+        defer {
+            isPushing = false
+            if pushAgain { pushAgain = false; schedulePush(after: .zero) }
+        }
         let queue = pending
         guard !queue.isEmpty else { return }
         var items: [ConvexEncodable?] = []
@@ -255,8 +299,11 @@ final class AccountSync {
             for start in stride(from: 0, to: items.count, by: 100) {
                 try await client.mutation("sync:push", with: ["items": Array(items[start..<min(start + 100, items.count)])])
             }
-            pending = pending.filter { !queue.contains($0) }
+            let sent = Set(queue)
+            let edited = editedDuringPush
+            pending = pending.filter { !sent.contains($0) || edited.contains($0) }
         } catch {
+            Self.log.error("Sync push failed: \(error.localizedDescription, privacy: .public)")
             status = "Couldn’t save changes: \(error.localizedDescription)"
             schedulePush(after: .seconds(30))
         }

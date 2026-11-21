@@ -31,7 +31,9 @@ export const push = mutation({
     }
     if (user) await ctx.db.patch(user._id, { syncSeq: seq });
     else await ctx.db.insert("users", { subject, lastSeenAt: Date.now(), syncSeq: seq });
-    return seq;
+    // Returns nothing: the apps call this as a void mutation and fail to decode any other reply, which left every
+    // device resending the same queue forever.
+    return null;
   },
 });
 
