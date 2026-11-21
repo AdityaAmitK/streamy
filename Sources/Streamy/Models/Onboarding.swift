@@ -2,17 +2,30 @@ import Foundation
 
 /// First-run setup: which streaming services the person uses and where they watch.
 ///
-/// `onboardingCompleted` travels with the other synced settings (`SyncedSettings.boolKeys`), so finishing setup on one
-/// device skips it on the rest once iCloud delivers it. Devices that already have services or a region configured —
-/// installs from before setup existed, or settings that arrived from another device — count as set up too.
+/// Setup runs once per Streamy account. The accounts that finished it (`onboardedAccounts`, comma-joined account IDs)
+/// travel with the other synced settings, so finishing on one device skips it on the rest once iCloud delivers them.
+/// Setup starts from the device's current services and region, so an account on an already set-up device just confirms.
 @MainActor
 enum Onboarding {
     static let completedKey = "onboardingCompleted"
+    static let accountsKey = "onboardedAccounts"
     /// Any of these written means someone already chose services or a region, here or on another device.
     private static let configuredKeys = ["visibleServices", "serviceOrder", "catalogCountry"]
 
-    static func isComplete(_ defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: completedKey) || configuredKeys.contains { defaults.object(forKey: $0) != nil }
+    /// Without an account (no Streamy backend), any configured services or region count as set up.
+    static func isComplete(account: String?, _ defaults: UserDefaults = .standard) -> Bool {
+        guard let account else { return defaults.bool(forKey: completedKey) || configuredKeys.contains { defaults.object(forKey: $0) != nil } }
+        return onboardedAccounts(defaults).contains(account)
+    }
+
+    private static func onboardedAccounts(_ defaults: UserDefaults) -> [String] {
+        (defaults.string(forKey: accountsKey) ?? "").split(separator: ",").map(String.init)
+    }
+
+    /// The services already shown on this device, so a second account (or a returning one) starts from them.
+    static var currentServices: Set<StreamingService> {
+        guard let visible = UserDefaults.standard.string(forKey: "visibleServices") else { return [] }
+        return Set(visible.split(separator: ",").compactMap { StreamingService(rawValue: String($0)) }.filter(StreamingService.allCases.contains))
     }
 
     /// The device's region when it is a real country, so availability matches where the person is.
@@ -35,13 +48,17 @@ enum Onboarding {
 
     /// Writes the choices into the settings the rest of the app already reads. Chosen services move to the front of
     /// the sidebar order, keeping their relative order; unchosen ones stay available to turn on later.
-    static func finish(services chosen: [StreamingService], country: String, defaults: UserDefaults = .standard) {
+    static func finish(services chosen: [StreamingService], country: String, account: String?, defaults: UserDefaults = .standard) {
         guard !chosen.isEmpty else { return }
         let all = StreamingService.ordered(defaults.string(forKey: "serviceOrder") ?? "")
         let order = chosen + all.filter { !chosen.contains($0) }
         defaults.set(order.map(\.rawValue).joined(separator: ","), forKey: "serviceOrder")
         defaults.set(chosen.map(\.rawValue).joined(separator: ","), forKey: "visibleServices")
         defaults.set(country, forKey: "catalogCountry")
+        if let account {
+            let accounts = onboardedAccounts(defaults)
+            if !accounts.contains(account) { defaults.set((accounts + [account]).joined(separator: ","), forKey: accountsKey) }
+        }
         defaults.set(true, forKey: completedKey)
     }
 }
