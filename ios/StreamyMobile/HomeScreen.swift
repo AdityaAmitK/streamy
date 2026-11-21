@@ -102,6 +102,7 @@ struct HomeScreen: View {
                                 notice = CatalogNotice(text: "Saved to Watchlist")
                             }
                             .disabled(favorites.contains(url: video.url))
+                            PlayOnDeviceMenu(title: video.title, url: video.url)
                             ShareLink(item: video.url)
                             Divider()
                             Button("Refresh Subscriptions", systemImage: "arrow.clockwise") { Task { await feed.refresh(force: true) } }
@@ -145,6 +146,7 @@ struct HomeScreen: View {
                     .contextMenu {
                         Button("Play in \(item.service.displayName)", systemImage: "play.fill") { NativePlayback.open(item.url) }
                         Button("Mark as Watched", systemImage: "checkmark.circle") { withAnimation(.snappy) { favorites.setWatched(true, id: item.id) } }
+                        PlayOnDeviceMenu(title: item.displayTitle, url: item.url)
                         ShareLink(item: item.url)
                         Divider()
                         Button("Remove from Watchlist", systemImage: "trash", role: .destructive) { withAnimation(.snappy) { favorites.remove(id: item.id) } }
