@@ -2,6 +2,14 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
 export default defineSchema({
+  // One row per Streamy account. `subject` is the WorkOS user ID from the access token.
+  users: defineTable({
+    subject: v.string(),
+    email: v.optional(v.string()),
+    name: v.optional(v.string()),
+    lastSeenAt: v.number(),
+  }).index("by_subject", ["subject"]),
+
   // Upstream responses shared by every user. Catalog lists barely differ between people in one region, so one
   // fetch serves everyone until it expires.
   relayCache: defineTable({

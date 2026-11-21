@@ -90,7 +90,90 @@ const motn = httpAction(async (ctx, request) => {
   return failure("Link lookup failed.", 502);
 });
 
+// MARK: Sign-in
+// The apps sign in with AuthKit's hosted page using PKCE. WorkOS sends the browser back here over HTTPS, and this
+// hands the code to the app through its URL scheme. Token exchange and refresh run here, so the WorkOS API key never
+// ships in an app.
+
+const APP_CALLBACK = "streamy://auth/callback";
+const callbackURL = (request: Request) => `${new URL(request.url).origin}/auth/callback`;
+
+const authConfig = httpAction(async (_ctx, request) => {
+  const clientId = process.env.WORKOS_CLIENT_ID;
+  if (!clientId) return failure("Sign-in is not configured.", 503);
+  return json(JSON.stringify({ clientId, redirectUri: callbackURL(request) }), 200, { "Cache-Control": "no-store" });
+});
+
+const authCallback = httpAction(async (_ctx, request) => {
+  const incoming = new URL(request.url).searchParams;
+  const forward = new URLSearchParams();
+  for (const name of ["code", "state", "error", "error_description"]) {
+    const value = incoming.get(name);
+    if (value) forward.set(name, value);
+  }
+  return new Response(null, { status: 302, headers: { Location: `${APP_CALLBACK}?${forward}`, "Cache-Control": "no-store" } });
+});
+
+type WorkOSAuth = {
+  access_token: string;
+  refresh_token: string;
+  user: { id: string; email: string; first_name?: string | null; last_name?: string | null };
+};
+
+async function workosAuthenticate(grant: Record<string, string>) {
+  const clientId = process.env.WORKOS_CLIENT_ID;
+  const apiKey = process.env.WORKOS_API_KEY;
+  if (!clientId || !apiKey) return failure("Sign-in is not configured.", 503);
+  const upstream = await fetch("https://api.workos.com/user_management/authenticate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ client_id: clientId, client_secret: apiKey, ...grant }),
+  });
+  if (!upstream.ok) {
+    const status = upstream.status === 400 || upstream.status === 401 || upstream.status === 403 ? 401 : 502;
+    return failure(status === 401 ? "Sign-in expired. Sign in again." : "Sign-in service failed.", status);
+  }
+  const auth = (await upstream.json()) as WorkOSAuth;
+  const name = [auth.user.first_name, auth.user.last_name].filter(Boolean).join(" ");
+  return json(
+    JSON.stringify({
+      accessToken: auth.access_token,
+      refreshToken: auth.refresh_token,
+      user: { id: auth.user.id, email: auth.user.email, name: name || null },
+    }),
+    200,
+    { "Cache-Control": "no-store" },
+  );
+}
+
+async function readBody(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const body = await request.json();
+    return body && typeof body === "object" ? (body as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+const authToken = httpAction(async (_ctx, request) => {
+  const body = await readBody(request);
+  const code = body?.code, codeVerifier = body?.codeVerifier;
+  if (typeof code !== "string" || typeof codeVerifier !== "string") return failure("Missing code.", 400);
+  return workosAuthenticate({ grant_type: "authorization_code", code, code_verifier: codeVerifier });
+});
+
+const authRefresh = httpAction(async (_ctx, request) => {
+  const body = await readBody(request);
+  const refreshToken = body?.refreshToken;
+  if (typeof refreshToken !== "string") return failure("Missing refresh token.", 400);
+  return workosAuthenticate({ grant_type: "refresh_token", refresh_token: refreshToken });
+});
+
 const http = httpRouter();
+http.route({ path: "/auth/config", method: "GET", handler: authConfig });
+http.route({ path: "/auth/callback", method: "GET", handler: authCallback });
+http.route({ path: "/auth/token", method: "POST", handler: authToken });
+http.route({ path: "/auth/refresh", method: "POST", handler: authRefresh });
 http.route({ pathPrefix: "/tmdb/3/", method: "GET", handler: tmdb });
 http.route({ pathPrefix: "/motn/shows/", method: "GET", handler: motn });
 export default http;

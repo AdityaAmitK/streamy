@@ -26,6 +26,7 @@ struct SettingsScreen: View {
     var body: some View {
         NavigationStack {
             Form {
+                AccountSection()
                 syncSection
                 homeSection
                 youtubeSection
