@@ -35,6 +35,7 @@ targets:
           - PlaybackHistory.swift
           - StreamingDestinations.swift
           - StreamingService.swift
+          - StreamyRelay.swift
           - SyncedSettings.swift
           - YouTubeSearch.swift
           - YouTubeSubscriptions.swift

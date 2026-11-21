@@ -29,8 +29,11 @@ struct SettingsScreen: View {
                 syncSection
                 homeSection
                 youtubeSection
-                catalogSection
-                linksSection
+                // With Streamy's catalog service, personal keys are not used.
+                if StreamyRelay.baseURL == nil {
+                    catalogSection
+                    linksSection
+                }
                 devicesSection
                 creditsSection
             }

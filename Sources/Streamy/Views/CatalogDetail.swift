@@ -113,7 +113,7 @@ struct CatalogDetail: View {
                     Text("Science Fiction, Adventure").font(.callout).redacted(reason: .placeholder).accessibilityHidden(true)
                 }
                 watchActions.padding(.top, 8)
-                if let first = watchSources.first, exactLink(for: first.service) == nil, catalog.destinations.configured {
+                if let first = watchSources.first, exactLink(for: first.service) == nil, catalog.destinations.available {
                     Text("Find opens \(first.service.displayName) and searches for this title. Get direct links below to open it exactly.")
                         .font(.callout).foregroundStyle(.primary.opacity(0.72)).fixedSize(horizontal: false, vertical: true)
                 }
@@ -311,7 +311,7 @@ struct CatalogDetail: View {
                     Button("All Providers…") { showsGuide = true }
                         .help("Browse every provider's page for this title")
                 }
-                if catalog.destinations.configured {
+                if catalog.destinations.available {
                     Button(destinationResult == nil ? "Get Direct Links to This Title" : "Refresh Direct Links") {
                         Task { await checkStreamingLinks(refresh: destinationResult != nil) }
                     }

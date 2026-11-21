@@ -23,7 +23,7 @@ struct HomeScreen: View {
     private var filterService: StreamingService? { services.first { $0.rawValue == discoveryFilter } }
     private var languages: [String] { CatalogLanguage.selected(languageSelection).map(\.rawValue) }
     private var discoveryTask: String {
-        "\(country)|\(catalog.configured)|\(services.map(\.rawValue).joined(separator: ","))|\(filterService?.rawValue ?? "")|\(languageSelection)"
+        "\(country)|\(catalog.available)|\(services.map(\.rawValue).joined(separator: ","))|\(filterService?.rawValue ?? "")|\(languageSelection)"
     }
 
     var body: some View {
@@ -32,7 +32,7 @@ struct HomeScreen: View {
                 LazyVStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                     if showsYouTubeFeed { subscriptions }
                     if !upNext.isEmpty { watchlist }
-                    if catalog.configured { discovery }
+                    if catalog.available { discovery }
                     else if workspace.history.items.isEmpty && favorites.items.isEmpty { gettingStarted }
                     else { discoveryHint }
                     if !catalog.upcoming.isEmpty { upcoming }
@@ -59,7 +59,7 @@ struct HomeScreen: View {
         }
         .catalogNotice($notice)
         .task(id: discoveryTask) { await catalog.discover(country: country, sources: services, filter: filterService, languages: languages) }
-        .task(id: "\(catalog.configured):\(catalog.followed.map(\.key).joined(separator: ","))") { await catalog.refreshUpcoming() }
+        .task(id: "\(catalog.available):\(catalog.followed.map(\.key).joined(separator: ","))") { await catalog.refreshUpcoming() }
         .task(id: showsYouTubeFeed) {
             // Cached videos show at once; the list refreshes in the background, then every ten minutes while Home is open.
             guard showsYouTubeFeed else { return }

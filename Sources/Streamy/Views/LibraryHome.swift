@@ -25,7 +25,7 @@ struct LibraryHome: View {
     private var upNext: [FavoriteItem] { favorites.items.filter { !$0.isWatched }.prefix(12).map { $0 } }
     private var filterService: StreamingService? { services.first { $0.rawValue == discoveryFilter } }
     private var discoveryTask: String {
-        "\(country)|\(catalog.configured)|\(services.map(\.rawValue).joined(separator: ","))|\(filterService?.rawValue ?? "")|\(languageSelection)"
+        "\(country)|\(catalog.available)|\(services.map(\.rawValue).joined(separator: ","))|\(filterService?.rawValue ?? "")|\(languageSelection)"
     }
 
     var body: some View {
@@ -36,7 +36,7 @@ struct LibraryHome: View {
                 if showsYouTubeFeed { SubscriptionsShelf(store: store, favorites: favorites).reveal(1) }
                 if showsSourceShortcuts { sources.reveal(2) }
                 if !upNext.isEmpty { watchlist.reveal(4) }
-                if catalog.configured { discovery.reveal(5) }
+                if catalog.available { discovery.reveal(5) }
                 else if store.history.items.isEmpty && favorites.items.isEmpty { gettingStarted.reveal(5) }
                 if !catalog.upcoming.isEmpty { upcoming.reveal(6) }
                 if !catalog.followed.isEmpty { following.reveal(6) }
@@ -52,7 +52,7 @@ struct LibraryHome: View {
         .libraryCanvas()
         .catalogNotice($notice)
         .task(id: discoveryTask) { await catalog.discover(country: country, sources: services, filter: filterService, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue)) }
-        .task(id: "\(catalog.configured):\(catalog.followed.map(\.key).joined(separator: ","))") { await catalog.refreshUpcoming() }
+        .task(id: "\(catalog.available):\(catalog.followed.map(\.key).joined(separator: ","))") { await catalog.refreshUpcoming() }
         .task(id: showsYouTubeFeed) {
             // Cached videos show at once; the list refreshes in the background, then every ten minutes while Home is open.
             guard showsYouTubeFeed else { return }

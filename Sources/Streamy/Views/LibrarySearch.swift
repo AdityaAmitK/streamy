@@ -57,7 +57,7 @@ struct LibrarySearch: View {
                 HStack(spacing: 12) {
                     NativeSearchField(text: $query, prompt: "Films, series, YouTube, and your library", large: true, focusRequest: focusRequest)
                         .frame(height: 36)
-                    if !term.isEmpty && catalog.configured {
+                    if !term.isEmpty && catalog.available {
                         Picker("Catalog results", selection: $scope) {
                             ForEach(SearchScope.allCases) { Text($0.label).tag($0) }
                         }
@@ -81,7 +81,7 @@ struct LibrarySearch: View {
         .libraryCanvas()
         .catalogNotice($notice)
         .onAppear { focusRequest += 1 }
-        .task(id: "\(term):\(catalog.configured)") {
+        .task(id: "\(term):\(catalog.available)") {
             do { try await Task.sleep(for: .milliseconds(350)); try Task.checkCancellation(); await catalog.search(term) }
             catch { }
         }
@@ -93,7 +93,7 @@ struct LibrarySearch: View {
                 youtube.search(term)
             } catch { }
         }
-        .task(id: "\(catalog.configured)|\(country)|\(languageSelection)|\(visibleServices)|\(discoveryFilter)") {
+        .task(id: "\(catalog.available)|\(country)|\(languageSelection)|\(visibleServices)|\(discoveryFilter)") {
             await catalog.discover(country: country, sources: services, filter: services.first { $0.rawValue == discoveryFilter }, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue))
         }
         .confirmationDialog("Clear recently watched history?", isPresented: $clearsHistory, titleVisibility: .visible) {
@@ -114,7 +114,7 @@ struct LibrarySearch: View {
                 VStack(spacing: 2) { ForEach(Array(recent)) { libraryRow(.history($0)) } }
             }
         }
-        if catalog.configured, !catalog.discoveryFilms.isEmpty || !catalog.discoverySeries.isEmpty {
+        if catalog.available, !catalog.discoveryFilms.isEmpty || !catalog.discoverySeries.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 SectionHeader(catalog.discoveryScope?.personalized == false ? "Popular Now" : "On Your Services")
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Layout.poster.width, maximum: Layout.poster.width + 16), spacing: 16, alignment: .top)], alignment: .leading, spacing: 20) {
@@ -128,10 +128,10 @@ struct LibrarySearch: View {
             ProgressView("Finding suggestions…").controlSize(.small)
         } else if let error = catalog.discoveryError {
             Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
-        } else if !catalog.configured {
+        } else if !catalog.available {
             catalogSetupHint
         }
-        if recent.isEmpty && !catalog.configured {
+        if recent.isEmpty && !catalog.available {
             Text("Search your viewing history and watchlist, or search inside any of your sources.")
                 .font(.callout).foregroundStyle(.secondary)
         }
@@ -152,7 +152,7 @@ struct LibrarySearch: View {
                 VStack(spacing: 2) { ForEach(libraryMatches) { libraryRow($0) } }
             }
         }
-        if catalog.configured {
+        if catalog.available {
             VStack(alignment: .leading, spacing: 12) {
                 SectionHeader(title: scope == .all ? "Films and Series" : scope.label, detail: searchesAllLanguages ? "All languages" : nil) {
                     if catalog.isLoading { ProgressView().controlSize(.small).accessibilityLabel("Searching") }
@@ -214,7 +214,7 @@ struct LibrarySearch: View {
             SectionHeader(title: "Search Inside a Source", detail: "Opens the source’s own search") { EmptyView() }
             FlowChips(services: services) { store.searchTitle(term, in: $0) }
         }
-        if !catalog.configured { catalogSetupHint }
+        if !catalog.available { catalogSetupHint }
     }
 
     private var scopeNoun: String { scope == .all ? "films or series" : scope.label.lowercased() }

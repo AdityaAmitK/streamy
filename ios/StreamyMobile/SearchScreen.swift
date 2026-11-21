@@ -59,7 +59,7 @@ struct SearchScreen: View {
             .navigationTitle("Search")
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Films, series, YouTube, your library")
             .searchScopes($scope, activation: .onSearchPresentation) {
-                if catalog.configured { ForEach(SearchScope.allCases) { Text($0.label).tag($0) } }
+                if catalog.available { ForEach(SearchScope.allCases) { Text($0.label).tag($0) } }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -71,7 +71,7 @@ struct SearchScreen: View {
             .libraryDestinations(workspace)
         }
         .catalogNotice($notice)
-        .task(id: "\(term):\(catalog.configured)") {
+        .task(id: "\(term):\(catalog.available)") {
             do { try await Task.sleep(for: .milliseconds(350)); try Task.checkCancellation(); await catalog.search(term) } catch { }
         }
         .task(id: term) {
@@ -82,7 +82,7 @@ struct SearchScreen: View {
                 if !term.isEmpty { youtube.search(term) }
             } catch { }
         }
-        .task(id: "\(catalog.configured)|\(country)|\(languageSelection)|\(visibleServices)|\(discoveryFilter)") {
+        .task(id: "\(catalog.available)|\(country)|\(languageSelection)|\(visibleServices)|\(discoveryFilter)") {
             await catalog.discover(country: country, sources: services, filter: services.first { $0.rawValue == discoveryFilter },
                                    languages: CatalogLanguage.selected(languageSelection).map(\.rawValue))
         }
@@ -112,7 +112,7 @@ struct SearchScreen: View {
                 VStack(spacing: 0) { ForEach(recent) { libraryRow(.history($0)) } }
             }
         }
-        if catalog.configured, !catalog.discoveryFilms.isEmpty || !catalog.discoverySeries.isEmpty {
+        if catalog.available, !catalog.discoveryFilms.isEmpty || !catalog.discoverySeries.isEmpty {
             let allowed = CatalogLanguage.selected(languageSelection).map(\.rawValue)
             VStack(alignment: .leading, spacing: 12) {
                 SectionHeader(catalog.discoveryScope?.personalized == false ? "Popular Now" : "On Your Services")
@@ -122,7 +122,7 @@ struct SearchScreen: View {
             ProgressView("Finding suggestions…").frame(maxWidth: .infinity)
         } else if let error = catalog.discoveryError {
             Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.secondary)
-        } else if !catalog.configured {
+        } else if !catalog.available {
             catalogSetupHint
         }
     }
@@ -143,7 +143,7 @@ struct SearchScreen: View {
                 VStack(spacing: 0) { ForEach(matches) { libraryRow($0) } }
             }
         }
-        if catalog.configured { catalogSection }
+        if catalog.available { catalogSection }
         youtubeSection
         VStack(alignment: .leading, spacing: 10) {
             SectionHeader("Search Inside a Source", detail: "Opens the app’s own search")
@@ -160,7 +160,7 @@ struct SearchScreen: View {
             .contentMargins(.horizontal, Layout.pageInset, for: .scrollContent)
             .padding(.horizontal, -Layout.pageInset)
         }
-        if !catalog.configured { catalogSetupHint }
+        if !catalog.available { catalogSetupHint }
     }
 
     private var scopeNoun: String { scope == .all ? "films or series" : scope.label.lowercased() }

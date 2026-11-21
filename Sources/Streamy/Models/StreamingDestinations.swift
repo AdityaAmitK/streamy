@@ -57,7 +57,10 @@ final class StreamingDestinationsStore {
         var blockedUntil: Date?
         var keyRejected = false
     }
+    /// A personal Movie of the Night key is saved in Settings.
     private(set) var configured = false
+    /// Direct links work: through Streamy's relay, or a personal key.
+    var available: Bool { StreamyRelay.baseURL != nil || configured }
     @ObservationIgnored private var credentialObserver: NSObjectProtocol?
     private(set) var settingsError: String?
     private(set) var revision = 0
@@ -177,15 +180,18 @@ final class StreamingDestinationsStore {
 
     private func fetch(_ id: String) async throws -> Entry {
         guard storageAvailable else { throw DestinationError(message: "Paid requests are paused because the local cache or usage file is unavailable.") }
-        guard configured, let key = readKey() else { throw DestinationError(message: "Add your Movie of the Night developer-portal key in Settings for exact provider links.") }
-        guard !state.keyRejected else { throw DestinationError(message: "The API rejected the key. Replace it in Settings before trying again.") }
+        let relay = StreamyRelay.baseURL
+        let key = relay == nil ? readKey() : nil
+        guard relay != nil || key != nil else { throw DestinationError(message: "Add your Movie of the Night developer-portal key in Settings for exact provider links.") }
+        guard relay != nil || !state.keyRejected else { throw DestinationError(message: "The API rejected the key. Replace it in Settings before trying again.") }
         if let blocked = state.blockedUntil, blocked > Date() { throw DestinationError(message: "The API rate limit was reached. New lookups are paused; cached links still work.") }
         refreshPeriod()
         guard state.attempts < monthlyCap else { throw DestinationError(message: "The local monthly request cap has been reached. Cached links still work.") }
         guard let escaped = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
-              let url = URL(string: "https://api.movieofthenight.com/v4/shows/\(escaped)?series_granularity=show") else { throw DestinationError(message: "Invalid title identifier.") }
+              let url = URL(string: relay.map { "\($0.absoluteString)/motn/shows/\(escaped)" }
+                ?? "https://api.movieofthenight.com/v4/shows/\(escaped)?series_granularity=show") else { throw DestinationError(message: "Invalid title identifier.") }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.setValue(key, forHTTPHeaderField: "X-API-Key")
+        if let key { request.setValue(key, forHTTPHeaderField: "X-API-Key") }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         // Reserve and persist every attempt before sending, including failures and timeouts.
         state.attempts += 1; attempts = state.attempts
@@ -197,7 +203,7 @@ final class StreamingDestinationsStore {
         switch http.statusCode {
         case 200: break
         case 404: return Entry(fetchedAt: Date(), notFound: true, countries: [:])
-        case 401, 403:
+        case 401 where relay == nil, 403 where relay == nil:
             state.keyRejected = true; try? persist()
             throw DestinationError(message: "The API rejected the key or its permissions. Check the developer-portal subscription and update the key in Settings.")
         case 429:

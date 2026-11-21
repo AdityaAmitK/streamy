@@ -59,7 +59,7 @@ enum CatalogWatchlist {
         let links = catalog.destinations
         var options: [StreamingDestination] = []
         var lookupError: String?
-        if links.configured {
+        if links.available {
             if links.cachedResult(title, country: country)?.stale != false {
                 onProgress(CatalogNotice(text: "Finding the provider link…", isConfirmation: false))
             }
@@ -86,7 +86,7 @@ enum CatalogWatchlist {
             favorites.add(title: title.displayTitle, service: service, url: service.searchURL(for: title.displayTitle), artwork: title.artwork)
         }
         guard added else { return CatalogNotice(text: favorites.lastError ?? "Already in your Watchlist", isConfirmation: favorites.lastError == nil) }
-        let reason = lookupError ?? (links.configured ? "No direct \(service.displayName) link is listed for this title."
+        let reason = lookupError ?? (links.available ? "No direct \(service.displayName) link is listed for this title."
                                                       : "Add a Movie of the Night key in Settings for direct links.")
         return CatalogNotice(text: "Saved with a \(service.displayName) search link. \(reason)", isConfirmation: false)
     }
