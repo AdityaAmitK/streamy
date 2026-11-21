@@ -63,11 +63,20 @@ final class DeviceDirectory {
 
     private func connected() {
         Task { await register() }
+        watchDevices()
+    }
+
+    /// Keeps the device list live. A failed subscription ends for good, so it is started again after a pause while the
+    /// account is still connected; otherwise "Play On" would lose its targets until the next launch.
+    private func watchDevices() {
         guard let client = AccountSync.shared.client else { return }
         subscription = client.subscribe(to: "devices:list", yielding: [StreamyDevice].self)
-            .replaceError(with: devices)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] list in MainActor.assumeIsolated { self?.devices = list } }
+            .sink(receiveCompletion: { [weak self] _ in
+                MainActor.assumeIsolated {
+                    AccountSync.shared.retrySoon { self?.watchDevices() }
+                }
+            }, receiveValue: { [weak self] list in MainActor.assumeIsolated { self?.devices = list } })
     }
 
     func register() async {
@@ -147,17 +156,21 @@ final class DeviceDirectory {
 
     /// Starts watching for requests sent to this device whenever an account connects.
     static func startListening() {
-        AccountSync.shared.whenConnected {
-            guard let client = AccountSync.shared.client else { return }
-            subscription = client.subscribe(to: "play:pending", with: ["deviceId": DeviceDirectory.thisDeviceID], yielding: [Request].self)
-                .replaceError(with: [])
-                .receive(on: DispatchQueue.main)
-                .sink { requests in
-                    MainActor.assumeIsolated {
-                        for request in requests { handle(id: request.id, url: URL(string: request.url)) }
-                    }
+        AccountSync.shared.whenConnected { watchRequests() }
+    }
+
+    /// Watches for requests to this device, starting again after a failure (see `DeviceDirectory.watchDevices`).
+    private static func watchRequests() {
+        guard let client = AccountSync.shared.client else { return }
+        subscription = client.subscribe(to: "play:pending", with: ["deviceId": DeviceDirectory.thisDeviceID], yielding: [Request].self)
+            .receive(on: DispatchQueue.main)
+            .sink(receiveCompletion: { _ in
+                MainActor.assumeIsolated { AccountSync.shared.retrySoon { watchRequests() } }
+            }, receiveValue: { requests in
+                MainActor.assumeIsolated {
+                    for request in requests { handle(id: request.id, url: URL(string: request.url)) }
                 }
-        }
+            })
     }
 
     /// Opens a request once and clears it from the account.

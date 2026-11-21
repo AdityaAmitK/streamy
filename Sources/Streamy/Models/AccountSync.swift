@@ -183,6 +183,17 @@ final class AccountSync {
         if account != nil { Task { [client] in await client?.logout() } }
     }
 
+    /// Runs `action` after a short pause if the same account is still connected. Live subscriptions end on their
+    /// first error, so each one restarts itself through this.
+    func retrySoon(_ action: @escaping @MainActor () -> Void) {
+        let id = account
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, self.isRunning, self.account == id else { return }
+            action()
+        }
+    }
+
     // MARK: Pulling
 
     private struct Change: Decodable {
@@ -203,8 +214,11 @@ final class AccountSync {
             .sink(receiveCompletion: { [weak self] completion in
                 guard case .failure(let error) = completion else { return }
                 MainActor.assumeIsolated {
-                    self?.status = "Sync error: \(error.localizedDescription)"
-                    self?.subscribedCursor = nil
+                    guard let self else { return }
+                    Self.log.error("Sync feed ended: \(error.localizedDescription, privacy: .public)")
+                    self.status = "Sync error: \(error.localizedDescription)"
+                    self.subscribedCursor = nil
+                    self.retrySoon { self.subscribe(after: UserDefaults.standard.double(forKey: Self.cursorKey)) }
                 }
             }, receiveValue: { [weak self] page in
                 MainActor.assumeIsolated { self?.apply(page) }
