@@ -8,10 +8,11 @@ struct ShelfRoute: Hashable {
     let titles: [CatalogTitle]
 }
 
-/// Tabs on iPhone; a sidebar-adaptable tab bar on iPad.
+/// A bottom tab bar on iPhone and iPad alike.
 struct RootView: View {
     let workspace: MobileWorkspace
     @State private var tab: AppTab = .home
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     init(workspace: MobileWorkspace) {
         self.workspace = workspace
@@ -21,28 +22,35 @@ struct RootView: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("Home", systemImage: "house", value: .home) {
-                HomeScreen(workspace: workspace, tab: $tab)
+                HomeScreen(workspace: workspace, tab: $tab).sizeClass(sizeClass)
             }
             Tab("Watchlist", systemImage: "bookmark", value: .watchlist) {
-                WatchlistScreen(workspace: workspace, tab: $tab)
+                WatchlistScreen(workspace: workspace, tab: $tab).sizeClass(sizeClass)
             }
             .badge(workspace.favorites.unwatchedCount)
             Tab("History", systemImage: "clock.arrow.circlepath", value: .history) {
-                HistoryScreen(workspace: workspace)
+                HistoryScreen(workspace: workspace).sizeClass(sizeClass)
             }
             Tab("Settings", systemImage: "gearshape", value: .settings) {
-                SettingsScreen(workspace: workspace)
+                SettingsScreen(workspace: workspace).sizeClass(sizeClass)
             }
             Tab(value: .search, role: .search) {
-                SearchScreen(workspace: workspace, tab: $tab)
+                SearchScreen(workspace: workspace, tab: $tab).sizeClass(sizeClass)
             }
         }
-        .tabViewStyle(.sidebarAdaptable)
+        .tabViewStyle(.tabBarOnly)
+        // A compact size class puts the tab bar at the bottom on iPad too, with no sidebar; each screen gets the real
+        // size class back so iPad layouts stay roomy.
+        .environment(\.horizontalSizeClass, .compact)
         .onReceive(NotificationCenter.default.publisher(for: LocalCredentials.changed)) { _ in
             // Keys arriving from the Mac through iCloud turn on discovery without a relaunch.
             workspace.catalog.refreshCredentials()
         }
     }
+}
+
+private extension View {
+    func sizeClass(_ value: UserInterfaceSizeClass?) -> some View { environment(\.horizontalSizeClass, value) }
 }
 
 /// AsyncImage loads through the shared URL cache; give it room for a library's worth of artwork.
