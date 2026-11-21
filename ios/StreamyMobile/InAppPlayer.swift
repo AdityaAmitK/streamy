@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import SwiftUI
 import UIKit
 import WebKit
@@ -44,8 +45,18 @@ final class InAppPlayer {
         guard let service, playsInStreamy(service) else { return false }
         // Film and series sound plays with the ring/silent switch on silent, as in the services' own apps.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        session = Session(url: url, service: service)
+        session = Session(url: Self.playbackURL(for: url, service: service), service: service)
         return true
+    }
+
+    /// Starts the title straight away where the service has a playback address for it (Netflix title pages need a
+    /// click on Play; /watch/<id> plays).
+    static func playbackURL(for url: URL, service: StreamingService) -> URL {
+        let parts = url.pathComponents
+        if service == .netflix, let index = parts.firstIndex(of: "title"), index + 1 < parts.count, parts[index + 1].allSatisfy(\.isNumber) {
+            return URL(string: "https://www.netflix.com/watch/\(parts[index + 1])") ?? url
+        }
+        return url
     }
 
     /// Hands the current title to the service's own app.
@@ -60,28 +71,49 @@ final class InAppPlayer {
     static let dataStore = WKWebsiteDataStore.default()
 }
 
-/// The full-screen player: the service's page with a slim bar for closing, reloading and handing off.
+/// The full-screen player. The service's page shows while the person signs in or picks what to watch; once a
+/// full-length video plays, only that video shows, full screen, under Streamy's own controls ("video mode").
+/// The service's page keeps decoding it (FairPlay through WebKit), so protected titles play as they do in Safari.
 struct InAppPlayerScreen: View {
     let session: InAppPlayer.Session
     @State private var model = PlayerPageModel()
+    @State private var controlsVisible = true
+    @State private var hideControls: Task<Void, Never>?
+    @State private var scrubbing: Double?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 0) {
-            bar
-            ZStack {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 0) {
+                if !model.videoMode { pageBar }
                 PlayerWebView(url: session.url, model: model)
-                if model.isLoading && model.progress < 0.15 {
-                    ProgressView().controlSize(.large)
-                }
+                    .ignoresSafeArea(edges: model.videoMode ? .all : [])
+            }
+            if model.videoMode {
+                // Taps anywhere show or hide the controls; the page underneath never receives them.
+                Color.clear.contentShape(.rect).ignoresSafeArea()
+                    .onTapGesture { controlsVisible ? (controlsVisible = false) : revealControls() }
+                    .accessibilityHidden(true)
+                if controlsVisible { videoControls.transition(.opacity) }
+                if model.waiting { ProgressView().controlSize(.large).tint(.white) }
+            } else if model.isLoading && model.progress < 0.15 {
+                ProgressView().controlSize(.large)
             }
         }
-        .background(.black)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controlsVisible)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: model.videoMode)
         .preferredColorScheme(.dark)
-        .statusBarHidden(model.isFullscreen)
+        .statusBarHidden(model.videoMode && !controlsVisible)
+        .persistentSystemOverlays(model.videoMode && !controlsVisible ? .hidden : .automatic)
+        .onChange(of: model.videoMode) { _, on in if on { revealControls() } }
+        .onChange(of: model.playing) { _, playing in if playing { revealControls() } else { hideControls?.cancel(); controlsVisible = true } }
     }
 
-    private var bar: some View {
+    // MARK: Page
+
+    private var pageBar: some View {
         HStack(spacing: 14) {
             Button { dismiss() } label: { Image(systemName: "xmark").font(.body.weight(.semibold)) }
                 .accessibilityLabel("Close")
@@ -91,20 +123,13 @@ struct InAppPlayerScreen: View {
                 .accessibilityLabel("Back")
             VStack(alignment: .leading, spacing: 1) {
                 Text(session.service?.displayName ?? "Streamy").font(.subheadline.weight(.semibold))
-                if !model.title.isEmpty { Text(model.title).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                Text(model.hasVideo ? "Video mode starts when the title plays" : "Sign in or choose what to watch")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
             Button { model.webView?.reload() } label: { Image(systemName: "arrow.clockwise") }
                 .accessibilityLabel("Reload")
-            if let service = session.service {
-                Button {
-                    InAppPlayer.shared.openInServiceApp(model.webView?.url ?? session.url)
-                } label: {
-                    Label("Open in \(service.displayName) App", systemImage: "arrow.up.forward.app")
-                        .labelStyle(.iconOnly)
-                }
-                .accessibilityLabel("Open in \(service.displayName) App")
-            }
+            appButton
         }
         .buttonStyle(.borderless)
         .foregroundStyle(.white)
@@ -116,17 +141,215 @@ struct InAppPlayerScreen: View {
                 .opacity(model.isLoading ? 1 : 0)
         }
     }
+
+    @ViewBuilder private var appButton: some View {
+        if let service = session.service {
+            Button {
+                InAppPlayer.shared.openInServiceApp(model.webView?.url ?? session.url)
+            } label: {
+                Image(systemName: "arrow.up.forward.app")
+            }
+            .accessibilityLabel("Open in \(service.displayName) App")
+        }
+    }
+
+    // MARK: Video mode
+
+    private var videoControls: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 18) {
+                Button { dismiss() } label: { Image(systemName: "xmark") }
+                    .accessibilityLabel("Close")
+                    .keyboardShortcut(.cancelAction)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.title.isEmpty ? (session.service?.displayName ?? "") : model.title)
+                        .font(.headline).lineLimit(1)
+                    if let service = session.service, !model.title.isEmpty {
+                        Text(service.displayName).font(.caption).foregroundStyle(.white.opacity(0.7))
+                    }
+                }
+                Spacer(minLength: 12)
+                if model.canPictureInPicture {
+                    Button { model.command("pip") } label: { Image(systemName: "pip.enter") }
+                        .accessibilityLabel("Picture in Picture")
+                }
+                AirPlayButton().frame(width: 28, height: 28)
+                Button { model.setVideoMode(false) } label: { Image(systemName: "rectangle.on.rectangle") }
+                    .accessibilityLabel("Show the Service's Page")
+                appButton
+            }
+            .font(.title3)
+            .padding(.horizontal, 24)
+            .padding(.top, 12)
+            .padding(.bottom, 40)
+            .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom))
+
+            Spacer()
+
+            HStack(spacing: 56) {
+                if !model.isLive {
+                    Button { model.command("seek", value: -10); revealControls() } label: { Image(systemName: "gobackward.10") }
+                        .accessibilityLabel("Back 10 Seconds")
+                }
+                Button { model.command("toggle"); revealControls() } label: {
+                    Image(systemName: model.playing ? "pause.fill" : "play.fill").font(.system(size: 46))
+                        .frame(width: 64, height: 64)
+                }
+                .accessibilityLabel(model.playing ? "Pause" : "Play")
+                if !model.isLive {
+                    Button { model.command("seek", value: 10); revealControls() } label: { Image(systemName: "goforward.10") }
+                        .accessibilityLabel("Forward 10 Seconds")
+                }
+            }
+            .font(.system(size: 30))
+
+            Spacer()
+
+            timeline
+                .padding(.horizontal, 24)
+                .padding(.top, 40)
+                .padding(.bottom, 16)
+                .background(LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+    }
+
+    @ViewBuilder private var timeline: some View {
+        if model.isLive {
+            HStack {
+                Label("Live", systemImage: "dot.radiowaves.left.and.right").font(.subheadline.weight(.semibold))
+                Spacer()
+                Button("Go Live") { model.command("live") }.font(.subheadline.weight(.semibold))
+            }
+        } else if model.duration > 0 {
+            VStack(spacing: 6) {
+                Slider(value: Binding(get: { scrubbing ?? model.position }, set: { scrubbing = $0 }),
+                       in: 0...max(model.duration, 1)) { editing in
+                    if editing { hideControls?.cancel() }
+                    else if let target = scrubbing { model.command("position", value: target); scrubbing = nil; revealControls() }
+                }
+                .tint(.white)
+                .accessibilityLabel("Playback Position")
+                .accessibilityValue(Self.time(scrubbing ?? model.position))
+                HStack {
+                    Text(Self.time(scrubbing ?? model.position))
+                    Spacer()
+                    Text("−" + Self.time(max(0, model.duration - (scrubbing ?? model.position))))
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.white.opacity(0.8))
+            }
+        }
+    }
+
+    private func revealControls() {
+        controlsVisible = true
+        hideControls?.cancel()
+        guard model.playing else { return }
+        hideControls = Task {
+            try? await Task.sleep(for: .seconds(3.5))
+            guard !Task.isCancelled, scrubbing == nil else { return }
+            controlsVisible = false
+        }
+    }
+
+    private static func time(_ seconds: Double) -> String {
+        Duration.seconds(seconds).formatted(.time(pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond))
+    }
 }
 
+private struct AirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = .white
+        picker.activeTintColor = .systemBlue
+        picker.prioritizesVideoDevices = true
+        return picker
+    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+/// The page and its main video, as reported by `VideoScript` running in every frame.
 @MainActor @Observable
 final class PlayerPageModel {
     var title = ""
     var progress = 0.0
     var isLoading = true
     var canGoBack = false
-    var isFullscreen = false
+
+    var hasVideo = false
+    var playing = false
+    var waiting = false
+    var position = 0.0
+    var duration = 0.0
+    var isLive = false
+    var canPictureInPicture = false
+    /// Only the video shows, under Streamy's controls.
+    private(set) var videoMode = false
+    /// The person chose to see the page: don't switch back on by itself for this video.
+    @ObservationIgnored private var pageChosenFor: String?
+    @ObservationIgnored private var videoKey = ""
+    @ObservationIgnored private var frame: WKFrameInfo?
+    @ObservationIgnored private var frameArea = 0.0
     @ObservationIgnored weak var webView: WKWebView?
     @ObservationIgnored var observations: [NSKeyValueObservation] = []
+
+    /// A state report from one frame. The frame with the largest video owns the player.
+    func receive(_ state: [String: Any], from frame: WKFrameInfo) {
+        let number = { (key: String) -> Double in
+            guard let value = state[key] as? Double, value.isFinite else { return 0 }
+            return max(0, value)
+        }
+        let hasVideo = state["hasVideo"] as? Bool ?? false
+        let area = number("area")
+        let sameFrame = self.frame.map { $0.isMainFrame == frame.isMainFrame && $0.request.url == frame.request.url } ?? true
+        guard hasVideo ? (sameFrame || area >= frameArea) : sameFrame else { return }
+        self.frame = hasVideo ? frame : nil
+        frameArea = hasVideo ? area : 0
+        self.hasVideo = hasVideo
+        playing = state["playing"] as? Bool ?? false
+        waiting = state["waiting"] as? Bool ?? false
+        position = number("position")
+        duration = number("duration")
+        isLive = state["isLive"] as? Bool ?? false
+        canPictureInPicture = state["canPictureInPicture"] as? Bool ?? false
+        if let pageTitle = state["pageTitle"] as? String, !pageTitle.isEmpty { title = pageTitle }
+
+        let key = (state["pageURL"] as? String ?? "") + "|" + String(Int(duration))
+        if key != videoKey { videoKey = key }
+        // The title itself, not a muted preview or a short trailer: playing with sound, long or live.
+        let muted = state["muted"] as? Bool ?? false
+        let feature = hasVideo && (isLive || duration >= 240) && !muted && number("coverage") > 0.2
+        if feature && playing && !videoMode && pageChosenFor != videoKey { setVideoMode(true) }
+        if !hasVideo && videoMode { setVideoMode(false) }
+    }
+
+    func setVideoMode(_ on: Bool) {
+        guard on != videoMode else { return }
+        videoMode = on
+        if !on { pageChosenFor = videoKey }
+        // Isolation hides everything on the page except the video and pins it to the whole view.
+        let config: [String: Any] = ["isolate": on, "isolatePlayer": false, "isolateFill": false, "fill": false, "active": true]
+        webView?.callAsyncJavaScript("window.__streamyVideo?.configure(config)", arguments: ["config": config],
+                                     in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    func command(_ action: String, value: Double = 0) {
+        webView?.callAsyncJavaScript("return await window.__streamyVideo?.command(action, value)",
+                                     arguments: ["action": action, "value": value],
+                                     in: frame, in: .defaultClient, completionHandler: nil)
+    }
+}
+
+private final class VideoMessages: NSObject, WKScriptMessageHandler {
+    weak var model: PlayerPageModel?
+    init(model: PlayerPageModel) { self.model = model }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], body["kind"] as? String == "state" else { return }
+        let frame = message.frameInfo
+        MainActor.assumeIsolated { model?.receive(body, from: frame) }
+    }
 }
 
 private struct PlayerWebView: UIViewRepresentable {
@@ -145,6 +368,11 @@ private struct PlayerWebView: UIViewRepresentable {
         // The services' desktop sites play in the browser; their phone sites only point to the app.
         configuration.defaultWebpagePreferences.preferredContentMode = .desktop
         configuration.preferences.isElementFullscreenEnabled = true
+        // Finds the main video in every frame, reports it, and isolates it for video mode (shared with the Mac).
+        let scriptConfig = "window.__streamyVideo?.configure({ fill: false, inlineFill: false, active: true });"
+        configuration.userContentController.addUserScript(VideoScript.userScript())
+        configuration.userContentController.addUserScript(WKUserScript(source: scriptConfig, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient))
+        configuration.userContentController.add(VideoMessages(model: model), contentWorld: .defaultClient, name: VideoScript.messageName)
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.customUserAgent = ServiceWebController.userAgent
@@ -154,13 +382,12 @@ private struct PlayerWebView: UIViewRepresentable {
         webView.uiDelegate = context.coordinator
         webView.backgroundColor = .black
         webView.isOpaque = false
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
         model.webView = webView
         model.observations = [
-            webView.observe(\.title) { view, _ in MainActor.assumeIsolated { model.title = view.title ?? "" } },
             webView.observe(\.estimatedProgress) { view, _ in MainActor.assumeIsolated { model.progress = view.estimatedProgress } },
             webView.observe(\.isLoading) { view, _ in MainActor.assumeIsolated { model.isLoading = view.isLoading } },
             webView.observe(\.canGoBack) { view, _ in MainActor.assumeIsolated { model.canGoBack = view.canGoBack } },
-            webView.observe(\.fullscreenState) { view, _ in MainActor.assumeIsolated { model.isFullscreen = view.fullscreenState != .notInFullscreen } },
         ]
         webView.load(URLRequest(url: url))
         return webView
@@ -172,11 +399,12 @@ private struct PlayerWebView: UIViewRepresentable {
         // Stop sound immediately when the player closes.
         webView.pauseAllMediaPlayback()
         webView.stopLoading()
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: VideoScript.messageName, contentWorld: .defaultClient)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         /// Links that would leave the page for an app store or another app stay out of the player; the person can
-        /// still choose "Open in … App" from the bar.
+        /// still choose "Open in … App".
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let scheme = navigationAction.request.url?.scheme?.lowercased() else { return .cancel }
             if scheme == "https" || scheme == "http" || scheme == "about" || scheme == "blob" || scheme == "data" { return .allow }
