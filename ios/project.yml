@@ -40,6 +40,10 @@ targets:
           - SyncedSettings.swift
           - YouTubeSearch.swift
           - YouTubeSubscriptions.swift
+          - Onboarding.swift
+      - path: ../Sources/Streamy/Views
+        includes:
+          - WelcomeFlow.swift
     entitlements:
       path: StreamyMobile/StreamyMobile.entitlements
       properties:

@@ -1,0 +1,543 @@
+import SwiftUI
+
+// Shared by the Mac and iOS apps (listed explicitly in ios/project.yml). `ServiceBadge` exists in both targets.
+
+/// Shows sign-in until there is a Streamy account, then first-run setup until services are chosen, then the app.
+struct AccountGate<AppContent: View>: View {
+    @ViewBuilder let content: () -> AppContent
+    private var account = StreamyAccount.shared
+    @AppStorage(Onboarding.completedKey) private var completed = false
+    // Observed so settings arriving from another device (or an older install's settings) end setup on their own.
+    @AppStorage("visibleServices") private var visible: String?
+    @AppStorage("serviceOrder") private var order: String?
+    @AppStorage("catalogCountry") private var country: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(@ViewBuilder content: @escaping () -> AppContent) { self.content = content }
+
+    private enum Stage { case welcome, setup, app }
+    private var stage: Stage {
+        // Without Streamy's backend there is nothing to sign in to, so never lock the person out.
+        if account.user == nil, StreamyRelay.baseURL != nil { return .welcome }
+        _ = (completed, visible, order, country)
+        return Onboarding.isComplete() ? .app : .setup
+    }
+
+    var body: some View {
+        ZStack {
+            switch stage {
+            case .welcome: WelcomeView().transition(.opacity)
+            case .setup: SetupView().transition(.opacity)
+            case .app: content().transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: stage)
+    }
+}
+
+// MARK: - Shared look
+
+private enum Welcome {
+    static let showcase: [StreamingService] = [.zee5, .primevideo, .netflix, .youtube, .jiohotstar, .sonyliv, .fancode]
+
+    static var background: Color {
+        #if os(macOS)
+        Color(nsColor: .windowBackgroundColor)
+        #else
+        Color(uiColor: .systemGroupedBackground)
+        #endif
+    }
+
+    static var tileBackground: Color {
+        #if os(macOS)
+        Color(nsColor: .controlBackgroundColor)
+        #else
+        Color(uiColor: .secondarySystemGroupedBackground)
+        #endif
+    }
+}
+
+/// A faint wash of the providers' own colours behind the welcome and setup screens; static, so it never competes
+/// with the content or moves for people who prefer reduced motion.
+private struct ServiceWash: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let strength = scheme == .dark ? 0.22 : 0.12
+        MeshGradient(width: 3, height: 3, points: [
+            [0, 0], [0.5, 0], [1, 0],
+            [0, 0.5], [0.55, 0.45], [1, 0.5],
+            [0, 1], [0.5, 1], [1, 1],
+        ], colors: [
+            .red.opacity(strength), .clear, .indigo.opacity(strength),
+            .clear, .clear, .clear,
+            .orange.opacity(strength * 0.7), .clear, .cyan.opacity(strength * 0.8),
+        ])
+        .background(Welcome.background)
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Sign in
+
+struct WelcomeView: View {
+    private var account = StreamyAccount.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
+    @State private var revealed = false
+
+    private var roomy: Bool {
+        #if os(macOS)
+        true
+        #else
+        sizeClass == .regular
+        #endif
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+        ScrollView {
+            VStack(spacing: roomy ? 40 : 32) {
+                BadgeFan(large: roomy)
+                    .opacity(revealed ? 1 : 0)
+                    .offset(y: revealed || reduceMotion ? 0 : 16)
+                VStack(spacing: 12) {
+                    Text("Streamy")
+                        .font(.system(roomy ? .largeTitle : .title, design: .rounded, weight: .bold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Everything you stream, in one library.")
+                        .font(roomy ? .title2 : .title3)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .opacity(revealed ? 1 : 0)
+                signIn
+                    .opacity(revealed ? 1 : 0)
+            }
+            .frame(maxWidth: 460)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 48)
+            .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        }
+        .background { ServiceWash() }
+        .onAppear {
+            if reduceMotion { revealed = true } else { withAnimation(.easeOut(duration: 0.6).delay(0.1)) { revealed = true } }
+        }
+    }
+
+    private var signIn: some View {
+        VStack(spacing: 16) {
+            Button {
+                Task { await account.signIn() }
+            } label: {
+                HStack(spacing: 10) {
+                    if account.isSigningIn { ProgressView().controlSize(.small) }
+                    Text(account.isSigningIn ? "Waiting for Sign-In…" : account.error == nil ? "Sign In or Create Account" : "Try Again")
+                }
+                .frame(maxWidth: roomy ? 300 : .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(account.isSigningIn)
+            .keyboardShortcut(.defaultAction)
+            .accessibilityHint("Opens a secure sign-in page where you can continue with Google.")
+
+            if let error = account.error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+                    .transition(.opacity)
+            }
+
+            Text("Continue with Google on a secure sign-in page. Your watchlist, history and settings follow you to every device.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 360)
+        }
+        .animation(reduceMotion ? nil : .default, value: account.error)
+    }
+}
+
+/// The providers' real badges fanned like cards on a shelf, the welcome screen's one moving element: each floats a few
+/// points on its own slow rhythm. Still for people who prefer reduced motion.
+private struct BadgeFan: View {
+    let large: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var floating = false
+
+    var body: some View {
+        let services = Welcome.showcase
+        let middle = Double(services.count - 1) / 2
+        HStack(spacing: large ? -10 : -12) {
+            ForEach(Array(services.enumerated()), id: \.element) { index, service in
+                let distance = abs(Double(index) - middle)
+                let size = (large ? 84 : 64) * (1 - distance * 0.13)
+                ServiceBadge(service: service, size: size)
+                    .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
+                    .rotationEffect(.degrees((Double(index) - middle) * 5))
+                    .offset(y: distance * distance * (large ? 4 : 3) + (floating ? -3 : 3) * (index.isMultiple(of: 2) ? 1 : -1))
+                    .zIndex(-distance)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 2.6 + Double(index) * 0.35).repeatForever(autoreverses: true), value: floating)
+            }
+        }
+        .padding(.top, 12)
+        .accessibilityHidden(true)
+        .onAppear { if !reduceMotion { floating = true } }
+    }
+}
+
+// MARK: - First-run setup
+
+struct SetupView: View {
+    private enum Step: Int { case services = 1, region = 2 }
+
+    private var account = StreamyAccount.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var step = Step.services
+    @State private var forward = true
+    @State private var chosen: Set<StreamingService> = []
+    @State private var country = UserDefaults.standard.string(forKey: "catalogCountry") ?? Onboarding.suggestedCountry
+    #if os(iOS)
+    @State private var choosingCountry = false
+    #endif
+
+    private let services = StreamingService.ordered(UserDefaults.standard.string(forKey: "serviceOrder") ?? "")
+    private var chosenInOrder: [StreamingService] { services.filter(chosen.contains) }
+
+    private var roomy: Bool {
+        #if os(macOS)
+        true
+        #else
+        sizeClass == .regular
+        #endif
+    }
+
+    var body: some View {
+        #if os(iOS)
+        NavigationStack {
+            content
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(isPresented: $choosingCountry) { CountryList(selection: $country) }
+        }
+        #else
+        content
+        #endif
+    }
+
+    private var content: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: roomy ? 32 : 24) {
+                    header
+                    Group {
+                        switch step {
+                        case .services: serviceGrid
+                        case .region: region
+                        }
+                    }
+                    .transition(stepTransition)
+                }
+                .frame(maxWidth: roomy ? 760 : nil, alignment: .leading)
+                .padding(.horizontal, roomy ? 40 : 20)
+                .padding(.top, roomy ? 56 : 24)
+                .padding(.bottom, 24)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            footer
+        }
+        .background { ServiceWash() }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: step)
+    }
+
+    private var stepTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
+                           removal: .move(edge: forward ? .leading : .trailing).combined(with: .opacity))
+    }
+
+    // MARK: Header
+
+    private var firstName: String? {
+        guard let name = account.user?.name, let first = name.split(separator: " ").first else { return nil }
+        return String(first)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                ForEach([Step.services, .region], id: \.self) { item in
+                    Capsule()
+                        .fill(item.rawValue <= step.rawValue ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
+                        .frame(width: item == step ? 28 : 14, height: 6)
+                }
+                Text("Step \(step.rawValue) of 2")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 4)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Step \(step.rawValue) of 2")
+
+            if step == .services, let firstName {
+                Text("Welcome, \(firstName)")
+                    .font(.system(roomy ? .title2 : .title3, design: .rounded, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            Text(step == .services ? "Which services do you use?" : "Where do you watch?")
+                .font(.system(roomy ? .largeTitle : .title, design: .rounded, weight: .bold))
+                .accessibilityAddTraits(.isHeader)
+
+            Text(step == .services
+                 ? "Streamy keeps them in one place and searches across all of them. Choose at least one."
+                 : "What’s on each service depends on the country. Streamy uses this to show what you can actually watch.")
+                .font(roomy ? .title3 : .body)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .id(step)
+    }
+
+    // MARK: Services
+
+    private var serviceGrid: some View {
+        let minimum: CGFloat = typeSize.isAccessibilitySize ? 280 : roomy ? 160 : 140
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: roomy ? 16 : 12)], spacing: roomy ? 16 : 12) {
+            ForEach(services) { service in
+                ServiceTile(service: service, selected: chosen.contains(service), roomy: roomy, horizontal: typeSize.isAccessibilitySize) {
+                    if chosen.contains(service) { chosen.remove(service) } else { chosen.insert(service) }
+                }
+            }
+        }
+    }
+
+    // MARK: Region
+
+    private var region: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 0) {
+                countryRow
+                Divider().padding(.leading, roomy ? 20 : 16)
+                HStack(spacing: 12) {
+                    Text("Your services")
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    HStack(spacing: 6) {
+                        ForEach(chosenInOrder.prefix(6)) { ServiceBadge(service: $0, size: 28) }
+                    }
+                    if chosenInOrder.count > 6 {
+                        Text("+\(chosenInOrder.count - 6)").font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, roomy ? 20 : 16)
+                .padding(.vertical, 14)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Your services: \(chosenInOrder.map(\.displayName).formatted(.list(type: .and)))")
+            }
+            .background(Welcome.tileBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+            Label("You can change your services and country anytime in Settings.", systemImage: "gearshape")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var countryRow: some View {
+        let label = HStack(spacing: 14) {
+            Text(Onboarding.flag(country)).font(.system(size: roomy ? 40 : 34))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Onboarding.countryName(country)).font(.title3.weight(.semibold))
+                Text(country == Onboarding.suggestedCountry ? "From this device’s region" : "Country or region")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+        }
+        #if os(macOS)
+        HStack {
+            label
+            Picker("Country or region", selection: $country) {
+                ForEach(Onboarding.countryCodes, id: \.self) { code in
+                    Text("\(Onboarding.flag(code))  \(Onboarding.countryName(code))").tag(code)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+        #else
+        Button { choosingCountry = true } label: {
+            HStack {
+                label
+                Text("Change").foregroundStyle(.tint)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, roomy ? 20 : 16)
+        .padding(.vertical, 16)
+        .accessibilityLabel("Country or region, \(Onboarding.countryName(country))")
+        .accessibilityHint("Choose a different country.")
+        #endif
+    }
+
+    // MARK: Footer
+
+    private var footer: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 12) {
+                if step == .region {
+                    Button("Back") { go(to: .services) }
+                        .controlSize(.large)
+                        .keyboardShortcut(.cancelAction)
+                } else {
+                    Text(chosen.isEmpty ? "None selected" : "\(chosen.count) selected")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .contentTransition(.numericText())
+                        .animation(reduceMotion ? nil : .default, value: chosen.count)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    if step == .services { go(to: .region) } else { Onboarding.finish(services: chosenInOrder, country: country) }
+                } label: {
+                    Text(step == .services ? "Continue" : "Start Watching")
+                        .frame(minWidth: roomy ? 140 : 120)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(chosen.isEmpty)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityHint(chosen.isEmpty ? "Choose at least one service first." : "")
+            }
+            .frame(maxWidth: roomy ? 760 : nil)
+            .padding(.horizontal, roomy ? 40 : 20)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
+        }
+        .background(.bar)
+    }
+
+    private func go(to next: Step) {
+        forward = next.rawValue > step.rawValue
+        step = next
+    }
+}
+
+/// One selectable service: the provider's badge, its name and a check. Selection tints the tile in the provider's colour.
+private struct ServiceTile: View {
+    let service: StreamingService
+    let selected: Bool
+    let roomy: Bool
+    let horizontal: Bool
+    let toggle: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: roomy ? 18 : 16, style: .continuous)
+        Button(action: toggle) {
+            Group {
+                if horizontal {
+                    HStack(spacing: 14) {
+                        ServiceBadge(service: service, size: 44)
+                        Text(service.displayName).font(.headline)
+                        Spacer(minLength: 8)
+                        check
+                    }
+                } else {
+                    VStack(spacing: 12) {
+                        ServiceBadge(service: service, size: roomy ? 60 : 52)
+                            .shadow(color: .black.opacity(selected ? 0.2 : 0.1), radius: selected ? 8 : 4, y: selected ? 4 : 2)
+                            .scaleEffect(selected && !reduceMotion ? 1.04 : 1)
+                        Text(service.displayName)
+                            .font(.headline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .topTrailing) { check.offset(x: roomy ? 6 : 4, y: roomy ? -6 : -4) }
+                }
+            }
+            .padding(roomy ? 20 : 16)
+            .frame(maxWidth: .infinity)
+            .background {
+                shape.fill(Welcome.tileBackground)
+                shape.fill(service.accentColor.opacity(selected ? 0.12 : 0))
+            }
+            .overlay {
+                shape.strokeBorder(selected ? AnyShapeStyle(service.accentColor) : AnyShapeStyle(.separator), lineWidth: selected ? 2 : 1)
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.35), value: selected)
+        .accessibilityLabel(service.displayName)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityHint(selected ? "Removes this service." : "Adds this service.")
+        #if os(iOS)
+        .sensoryFeedback(.selection, trigger: selected)
+        #endif
+    }
+
+    private var check: some View {
+        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+            .font(.title2)
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary), selected ? AnyShapeStyle(service.accentColor) : AnyShapeStyle(.clear))
+            .contentTransition(.symbolEffect(.replace))
+            .accessibilityHidden(true)
+    }
+}
+
+#if os(iOS)
+/// Every country, searchable, with the device's own region pinned first.
+private struct CountryList: View {
+    @Binding var selection: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    var body: some View {
+        let all = Onboarding.countryCodes
+        let matches = query.isEmpty ? all : all.filter { Onboarding.countryName($0).localizedStandardContains(query) || $0.localizedCaseInsensitiveContains(query) }
+        List {
+            if query.isEmpty {
+                Section("This Device") { row(Onboarding.suggestedCountry) }
+            }
+            Section(query.isEmpty ? "All Countries and Regions" : "Results") {
+                ForEach(matches, id: \.self, content: row)
+            }
+        }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+        .navigationTitle("Country or Region")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func row(_ code: String) -> some View {
+        Button {
+            selection = code
+            dismiss()
+        } label: {
+            HStack(spacing: 12) {
+                Text(Onboarding.flag(code)).accessibilityHidden(true)
+                Text(Onboarding.countryName(code)).foregroundStyle(Color.primary)
+                Spacer()
+                if code == selection { Image(systemName: "checkmark").foregroundStyle(.tint).fontWeight(.semibold) }
+            }
+        }
+        .accessibilityAddTraits(code == selection ? [.isSelected] : [])
+    }
+}
+#endif

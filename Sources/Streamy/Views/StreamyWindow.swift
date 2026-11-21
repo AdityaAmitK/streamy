@@ -103,7 +103,11 @@ struct StreamyWindow: View {
     }
 
     var body: some View {
-        ContentView(store: store, favorites: workspace.favorites, catalog: catalog, restoresSession: restoresSession)
+        AccountGate {
+            ContentView(store: store, favorites: workspace.favorites, catalog: catalog, restoresSession: restoresSession)
+        }
+            // Signing out (from Settings) swaps the library for sign-in; stop whatever was playing behind it.
+            .onChange(of: StreamyAccount.shared.user == nil) { _, signedOut in if signedOut { store.showHome() } }
             .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
             .onOpenURL { url in
                 guard let service = LinkHandoff.service(for: url, in: store.services) else { return }

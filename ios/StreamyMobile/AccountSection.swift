@@ -20,7 +20,7 @@ struct AccountSection: View {
         } header: {
             Text("Streamy Account")
         } footer: {
-            Text("Optional for now. Your account will carry your library to Streamy on other devices, including Android.")
+            Text("Your account keeps your library and settings with you on every device. Signing out returns to the sign-in screen.")
         }
     }
 }
