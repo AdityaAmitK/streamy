@@ -54,7 +54,9 @@ final class StreamyAccount {
                 URLQueryItem(name: "response_type", value: "code"),
                 URLQueryItem(name: "client_id", value: config.clientId),
                 URLQueryItem(name: "redirect_uri", value: config.redirectUri),
-                URLQueryItem(name: "provider", value: "authkit"),
+                // Straight to Google, which WorkOS asks to show its account picker (prompt=select_account) every time. Going
+                // through the AuthKit page instead reuses its last session and signs the previous account straight back in.
+                URLQueryItem(name: "provider", value: "GoogleOAuth"),
                 URLQueryItem(name: "code_challenge", value: Self.challenge(for: verifier)),
                 URLQueryItem(name: "code_challenge_method", value: "S256"),
                 URLQueryItem(name: "state", value: state),
@@ -151,14 +153,11 @@ final class StreamyAccount {
 
     /// Built outside the main actor: AuthenticationServices calls the completion on a background queue, and a
     /// main-actor closure there traps.
-    /// Ephemeral: the window shares no cookies with Safari or earlier sign-ins, so after signing out the person gets
-    /// the sign-in page and Google's account choice again instead of being signed straight back into the last account.
     nonisolated private static func makeSession(url: URL, completion: @escaping @Sendable (Result<URL, Error>) -> Void) -> ASWebAuthenticationSession {
         let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "streamy") { callback, error in
             if let callback { completion(.success(callback)) }
             else { completion(.failure(error ?? AccountError("Sign-in was interrupted. Try again."))) }
         }
-        session.prefersEphemeralWebBrowserSession = true
         return session
     }
 

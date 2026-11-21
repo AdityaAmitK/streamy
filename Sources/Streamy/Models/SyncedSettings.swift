@@ -4,7 +4,7 @@ import Foundation
 /// Window, sidebar and viewing settings stay on each device.
 @MainActor
 final class SyncedSettings: SyncSource {
-    static let stringKeys = ["catalogCountry", "catalogLanguages", "discoveryFilter", "visibleServices", "serviceOrder"]
+    static let stringKeys = ["catalogCountry", "catalogLanguages", "discoveryFilter", "visibleServices", "serviceOrder", Onboarding.accountsKey]
     static let boolKeys = ["homeShowsSubscriptions", Onboarding.completedKey]
     static let credentialKeys = ["TMDB_TOKEN", "MOTN_API_KEY"]
     private static let modifiedKey = "syncedSettingsModified"

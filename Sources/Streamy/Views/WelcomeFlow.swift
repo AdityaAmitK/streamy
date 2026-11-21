@@ -7,6 +7,7 @@ struct AccountGate<AppContent: View>: View {
     @ViewBuilder let content: () -> AppContent
     private var account = StreamyAccount.shared
     @AppStorage(Onboarding.completedKey) private var completed = false
+    @AppStorage(Onboarding.accountsKey) private var accounts = ""
     // Observed so settings arriving from another device (or an older install's settings) end setup on their own.
     @AppStorage("visibleServices") private var visible: String?
     @AppStorage("serviceOrder") private var order: String?
@@ -19,8 +20,8 @@ struct AccountGate<AppContent: View>: View {
     private var stage: Stage {
         // Without Streamy's backend there is nothing to sign in to, so never lock the person out.
         if account.user == nil, StreamyRelay.baseURL != nil { return .welcome }
-        _ = (completed, visible, order, country)
-        return Onboarding.isComplete() ? .app : .setup
+        _ = (completed, accounts, visible, order, country)
+        return Onboarding.isComplete(account: account.user?.id) ? .app : .setup
     }
 
     var body: some View {
@@ -136,7 +137,7 @@ struct WelcomeView: View {
             } label: {
                 HStack(spacing: 10) {
                     if account.isSigningIn { ProgressView().controlSize(.small) }
-                    Text(account.isSigningIn ? "Waiting for Sign-In…" : account.error == nil ? "Sign In or Create Account" : "Try Again")
+                    Text(account.isSigningIn ? "Waiting for Sign-In…" : account.error == nil ? "Continue with Google" : "Try Again")
                 }
                 .frame(maxWidth: roomy ? 300 : .infinity)
             }
@@ -144,7 +145,7 @@ struct WelcomeView: View {
             .controlSize(.large)
             .disabled(account.isSigningIn)
             .keyboardShortcut(.defaultAction)
-            .accessibilityHint("Opens a secure sign-in page where you can continue with Google.")
+            .accessibilityHint("Opens Google sign-in, where you can choose which account to use.")
 
             if let error = account.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -154,7 +155,7 @@ struct WelcomeView: View {
                     .transition(.opacity)
             }
 
-            Text("Continue with Google on a secure sign-in page. Your watchlist, history and settings follow you to every device.")
+            Text("Choose any of your Google accounts, or add another. Your watchlist, history and settings follow you to every device.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -205,7 +206,7 @@ struct SetupView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var step = Step.services
     @State private var forward = true
-    @State private var chosen: Set<StreamingService> = []
+    @State private var chosen: Set<StreamingService> = Onboarding.currentServices
     @State private var country = UserDefaults.standard.string(forKey: "catalogCountry") ?? Onboarding.suggestedCountry
     #if os(iOS)
     @State private var choosingCountry = false
@@ -412,7 +413,7 @@ struct SetupView: View {
                 }
                 Spacer(minLength: 0)
                 Button {
-                    if step == .services { go(to: .region) } else { Onboarding.finish(services: chosenInOrder, country: country) }
+                    if step == .services { go(to: .region) } else { Onboarding.finish(services: chosenInOrder, country: country, account: account.user?.id) }
                 } label: {
                     Text(step == .services ? "Continue" : "Start Watching")
                         .frame(minWidth: roomy ? 140 : 120)

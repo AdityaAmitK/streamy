@@ -11,7 +11,7 @@ struct AccountSection: View {
                 if user.name != nil { LabeledContent("Email", value: user.email) }
                 Button("Sign Out", role: .destructive) { account.signOut() }
             } else {
-                Button(account.isSigningIn ? "Signing In…" : "Sign In or Create Account") {
+                Button(account.isSigningIn ? "Signing In…" : "Continue with Google") {
                     Task { await account.signIn() }
                 }
                 .disabled(account.isSigningIn)
