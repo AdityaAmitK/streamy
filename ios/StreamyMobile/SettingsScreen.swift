@@ -17,7 +17,6 @@ struct SettingsScreen: View {
     @State private var showsYouTubeSignIn = false
     @State private var youTubeSignedIn: Bool?
     @State private var pendingRemoval: CredentialRemoval?
-    @State private var syncing = false
 
     private var catalog: CatalogStore { workspace.catalog }
     private var cloud: CloudSync { workspace.cloud }
@@ -69,16 +68,15 @@ struct SettingsScreen: View {
             }
             .accessibilityElement(children: .combine)
             Button {
-                syncing = true
-                Task { await workspace.refresh(); syncing = false }
+                Task { await cloud.syncNow() }
             } label: {
                 HStack {
                     Text("Sync Now")
                     Spacer()
-                    if syncing { ProgressView() }
+                    if cloud.isSyncingNow { ProgressView() }
                 }
             }
-            .disabled(syncing || !cloud.isRunning)
+            .disabled(cloud.isSyncingNow)
         } footer: {
             Text("Your watchlist, history, followed series, Home settings and catalog keys sync with your Mac. Streaming sign-ins stay in each device’s apps.")
         }

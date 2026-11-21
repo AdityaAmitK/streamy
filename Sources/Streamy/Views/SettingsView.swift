@@ -56,6 +56,10 @@ struct SettingsView: View {
             if let cloud = CloudSync.current {
                 Section("iCloud") {
                     LabeledContent("Sync", value: cloud.status)
+                    Button(cloud.isSyncingNow ? "Syncing…" : "Sync Now") {
+                        Task { await cloud.syncNow() }
+                    }
+                    .disabled(cloud.isSyncingNow)
                     Text("Watchlist, history, followed series, Home settings and keys sync with Streamy on your iPhone and iPad.")
                         .font(.caption).foregroundStyle(.secondary)
                 }

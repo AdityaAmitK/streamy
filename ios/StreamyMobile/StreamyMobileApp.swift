@@ -17,7 +17,7 @@ final class MobileWorkspace {
 
     /// Starts sync, lists this device as a "Play on" target and subscribes to its play requests.
     func start() async {
-        await cloud.start()
+        await cloud.refresh()
         let device = UIDevice.current
         guard let id = device.identifierForVendor?.uuidString else { return }
         devices.register(StreamyDevice(id: id, name: device.name, model: device.model, lastSeen: Date()))

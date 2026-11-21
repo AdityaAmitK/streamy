@@ -34,9 +34,13 @@ struct WebViewContainer: NSViewRepresentable {
     const target = key(element.href);
     const peers = [element, ...Array.from(document.querySelectorAll('a[href]')).filter(a => a !== element && key(a.href) === target)];
     const clean = text => (text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
-    const texts = peers.map(a => clean(a.textContent)).filter(text => text.length > 2).sort((a, b) => b.length - a.length);
-    const title = peers.map(a => clean(a.getAttribute('title'))).find(Boolean) || texts[0] || peers.map(a => clean(a.getAttribute('aria-label'))).find(Boolean) || '';
-    const image = peers.map(a => a.querySelector('img')).find(img => /^https:/.test(img?.currentSrc || img?.src || ''));
+    // A thumbnail link can hold a hover-preview player, whose controls ("Tap to unmute…") are text too, so a
+    // text-only link (the title) is trusted before any link that wraps media.
+    const longest = links => links.map(a => clean(a.textContent)).filter(text => text.length > 2).sort((a, b) => b.length - a.length)[0];
+    const media = 'img, picture, video, iframe, [class*="player"]';
+    const title = peers.map(a => clean(a.getAttribute('title'))).find(Boolean) || longest(peers.filter(a => !a.querySelector(media)))
+      || peers.map(a => clean(a.getAttribute('aria-label'))).find(Boolean) || longest(peers) || '';
+    const image = peers.flatMap(a => Array.from(a.querySelectorAll('img'))).find(img => /^https:/.test(img.currentSrc || img.src || ''));
     return { url: element.href, title, artwork: image ? (image.currentSrc || image.src) : null };
     """#
 

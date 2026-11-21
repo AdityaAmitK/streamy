@@ -42,6 +42,7 @@ final class CloudSync {
     private(set) var status = "Starting iCloud sync…" { didSet { Self.log.notice("\(self.status, privacy: .public)") } }
     private static let log = Logger(subsystem: "com.aditya.streamy", category: "sync")
     private(set) var isRunning = false
+    private(set) var isSyncingNow = false
 
     @ObservationIgnored private var sources: [String: SyncSource] = [:]
     @ObservationIgnored private var engine: CKSyncEngine?
@@ -140,10 +141,31 @@ final class CloudSync {
         SyncChanges.flush()
     }
 
-    /// Pulls changes now, for example when the app comes to the front.
+    /// Pulls changes now: at launch and whenever the app comes to the front.
     func refresh() async {
-        guard let engine else { await start(); return }
-        try? await engine.fetchChanges()
+        await start()
+        guard let engine else { return }
+        do {
+            // Ask for the zone itself first. The database-wide change feed (and the pushes that drive it) can stall on
+            // a device, which then keeps sending its own edits but never receives anyone else's.
+            try await engine.fetchChanges(.init(scope: .zoneIDs([Self.zoneID])))
+            try await engine.fetchChanges()
+        } catch {
+            status = "iCloud couldn't fetch changes: \(error.localizedDescription)"
+        }
+    }
+
+    func syncNow() async {
+        guard !isSyncingNow else { return }
+        isSyncingNow = true
+        defer { isSyncingNow = false }
+        await refresh()
+        guard let engine else { return }
+        do {
+            try await engine.sendChanges()
+        } catch {
+            status = "iCloud couldn't send changes: \(error.localizedDescription)"
+        }
     }
 
     /// Returns false when sync isn't running yet, so the change waits in SyncChanges.

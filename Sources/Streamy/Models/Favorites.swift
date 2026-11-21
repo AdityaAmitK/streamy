@@ -113,6 +113,7 @@ final class FavoritesStore {
         self.fileURL = fileURL ?? Self.defaultFileURL()
         load()
         items.forEach(fillInNetflixArtwork)
+        items.forEach(fillInYouTubeDetails)
     }
 
     static func defaultFileURL() -> URL {
@@ -154,6 +155,7 @@ final class FavoritesStore {
         guard save() else { items.removeAll { $0.id == item.id }; return false }
         SyncChanges.report(syncType, saved: [item.id.uuidString])
         fillInNetflixArtwork(item)
+        fillInYouTubeDetails(item)
         return true
     }
 
@@ -172,6 +174,29 @@ final class FavoritesStore {
             self.items[index].artwork = artwork
             if PageTitle.clean(self.items[index].title, service: .netflix) == nil, let title = details.title { self.items[index].title = title }
             self.items[index].modifiedAt = Date()
+            if self.save() { SyncChanges.report(self.syncType, saved: [item.id.uuidString]) }
+        }
+    }
+
+    /// A YouTube link saved from a page can carry the hover-preview player's control text as its title, or no
+    /// thumbnail. YouTube's public oEmbed endpoint names the video; the fix is saved and synced once.
+    private func fillInYouTubeDetails(_ item: FavoriteItem) {
+        let junkTitle = item.title.contains("Tap to unmute")
+        guard item.service == .youtube, junkTitle || item.artwork == nil,
+              let videoID = URLComponents(url: item.url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "v" })?.value,
+              !videoID.isEmpty, lookedUp.insert(item.id).inserted else { return }
+        Task { [weak self] in
+            struct OEmbed: Decodable { let title: String }
+            var components = URLComponents(string: "https://www.youtube.com/oembed")!
+            components.queryItems = [URLQueryItem(name: "format", value: "json"), URLQueryItem(name: "url", value: "https://www.youtube.com/watch?v=\(videoID)")]
+            let embed = try? await JSONDecoder().decode(OEmbed.self, from: URLSession.shared.data(from: components.url!).0)
+            guard let self, let index = self.items.firstIndex(where: { $0.id == item.id }) else { return }
+            var updated = self.items[index]
+            if junkTitle, let title = embed.flatMap({ PageTitle.clean($0.title, service: .youtube) }) { updated.title = title }
+            if updated.artwork == nil { updated.artwork = URL(string: "https://i.ytimg.com/vi/\(videoID)/hqdefault.jpg") }
+            guard updated != self.items[index] else { return }
+            updated.modifiedAt = Date()
+            self.items[index] = updated
             if self.save() { SyncChanges.report(self.syncType, saved: [item.id.uuidString]) }
         }
     }
