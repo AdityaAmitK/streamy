@@ -194,7 +194,10 @@ final class CatalogStore {
     var followed: [CatalogTitle] { followedStore.items }
     private(set) var isLoading = false
     private(set) var error: String?
+    /// A personal TMDB token is saved in Settings.
     private(set) var configured = false
+    /// Catalog discovery works: through Streamy's relay, or a personal token.
+    var available: Bool { StreamyRelay.baseURL != nil || configured }
     private(set) var upcomingError: String?
     @ObservationIgnored private var metadataCache: [String: (date: Date, details: CatalogMetadata)] = [:]
     @ObservationIgnored private var availabilityCache: [String: (date: Date, value: RegionalAvailability?)] = [:]
@@ -247,7 +250,7 @@ final class CatalogStore {
         let id = UUID(); searchID = id
         if !more { results = []; resultQuery = query; searchPage = 0; hasMoreSearch = false }
         error = nil
-        guard configured, query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 else { isLoading = false; return }
+        guard available, query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 else { isLoading = false; return }
         isLoading = true
         defer { if searchID == id { isLoading = false } }
         do {
@@ -255,7 +258,7 @@ final class CatalogStore {
             let page = searchPage + 1
             let response: Response = try await request("search/multi", query: [URLQueryItem(name: "query", value: query), URLQueryItem(name: "include_adult", value: "false"), URLQueryItem(name: "page", value: String(page))])
             try Task.checkCancellation()
-            guard searchID == id, configured else { return }
+            guard searchID == id, available else { return }
             let incoming = response.results.filter { ["movie", "tv"].contains($0.media_type ?? "") }
             var seen = Set(results.map(\.key))
             results += incoming.filter { seen.insert($0.key).inserted }
@@ -269,7 +272,7 @@ final class CatalogStore {
     /// the enabled sources, results are restricted to those provider IDs; otherwise the shelves
     /// fall back to popular titles and `discoveryScope.fallbackReason` says why.
     func discover(country: String, sources: [StreamingService], filter: StreamingService?, languages: [String] = ["en", "hi", "mr"], force: Bool = false) async {
-        guard configured else { clearDiscovery(); return }
+        guard available else { clearDiscovery(); return }
         let key = "\(country)|\(sources.map(\.rawValue).joined(separator: ","))|\(filter?.rawValue ?? "")|\(languages.sorted().joined(separator: ","))"
         let hasResults = !discoveryFilms.isEmpty || !discoverySeries.isEmpty
         if !force, genreNames.count == 2, key == discoveryKey, hasResults, Date().timeIntervalSince(discoveryFetchedAt) < 3600 { return }
@@ -311,7 +314,7 @@ final class CatalogStore {
             async let series = discoverTitles(.tv, country: country, providerIDs: providerIDs, languages: languages)
             let (filmResults, seriesResults, loadedGenres) = try await (films, series, genresLoaded)
             try Task.checkCancellation()
-            guard discoveryID == id, configured else { return }
+            guard discoveryID == id, available else { return }
             discoveryFilms = filmResults
             discoverySeries = seriesResults
             discoveryGenres = genreShelves()
@@ -444,7 +447,7 @@ final class CatalogStore {
 
     /// Warms details and availability while the pointer rests on a title, so opening it feels instant.
     func prefetch(_ title: CatalogTitle, country: String) {
-        guard configured, prefetching.count < 2, cachedMetadata(for: title) == nil || cachedAvailability(for: title, country: country) == nil,
+        guard available, prefetching.count < 2, cachedMetadata(for: title) == nil || cachedAvailability(for: title, country: country) == nil,
               prefetching.insert(title.key).inserted else { return }
         Task { [weak self] in
             _ = try? await self?.metadata(for: title)
@@ -467,7 +470,7 @@ final class CatalogStore {
     }
 
     func refreshUpcoming() async {
-        guard configured else { upcoming = []; return }
+        guard available else { upcoming = []; return }
         upcomingError = nil
         var episodes: [UpcomingEpisode] = []
         for series in followed {
@@ -481,18 +484,20 @@ final class CatalogStore {
                 }
             } catch { if !Task.isCancelled { upcomingError = "Some episode dates could not be refreshed. Dates are not regional streaming release guarantees." } }
         }
-        guard !Task.isCancelled, configured else { return }
+        guard !Task.isCancelled, available else { return }
         upcoming = episodes.filter { episode in followed.contains { $0.key == episode.series.key } }.sorted { $0.airDate < $1.airDate }
     }
 
     private func request<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
         try Task.checkCancellation()
-        guard let token = readToken() else { throw CatalogError(message: "Add a TMDB read token in Settings to enable catalog discovery.") }
-        var components = URLComponents(string: "https://api.themoviedb.org/3/\(path)")
-        components?.queryItems = query
+        let relay = StreamyRelay.baseURL
+        let token = relay == nil ? readToken() : nil
+        guard relay != nil || token != nil else { throw CatalogError(message: "Add a TMDB read token in Settings to enable catalog discovery.") }
+        var components = URLComponents(string: "\(relay?.absoluteString ?? "https://api.themoviedb.org")/\(relay == nil ? "" : "tmdb/")3/\(path)")
+        components?.queryItems = query.isEmpty ? nil : query
         guard let url = components?.url else { throw CatalogError(message: "The catalog URL is invalid.") }
         var request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy)
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let data: Data
         let response: URLResponse
@@ -501,14 +506,14 @@ final class CatalogStore {
         } catch {
             try Task.checkCancellation()
             if let error = error as? URLError, error.code == .timedOut {
-                throw CatalogError(message: "TMDB didn’t respond in time. Check your network or DNS access to api.themoviedb.org, then try again.")
+                throw CatalogError(message: "The catalog didn’t respond in time. Check your network, then try again.")
             }
             throw error
         }
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw CatalogError(message: status == 401 ? "TMDB rejected the token. Update it in Settings." : "Catalog request failed (\(status)). Try again later.")
+            throw CatalogError(message: status == 401 && relay == nil ? "TMDB rejected the token. Update it in Settings." : "Catalog request failed (\(status)). Try again later.")
         }
         guard data.count <= 2_000_000 else { throw CatalogError(message: "The catalog response was too large.") }
         return try JSONDecoder().decode(T.self, from: data)

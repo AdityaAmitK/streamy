@@ -164,6 +164,8 @@ struct SettingsView: View {
             } footer: {
                 Text("Used for availability and for matching Home discovery to your sources.").font(.subheadline).foregroundStyle(.secondary).settingsFooter()
             }
+            // With Streamy's catalog service, personal keys are not used, so they are only asked for without it.
+            if StreamyRelay.baseURL == nil {
             Section {
                 SecureField("Access token", text: $token, prompt: Text("Paste a new token"))
                 HStack {
@@ -223,6 +225,7 @@ struct SettingsView: View {
                     Text("The counter tracks attempts on this Mac in UTC calendar months, including errors. It cannot count usage elsewhere or match your billing cycle. No automatic retries or background refreshes.")
                 }
                 .font(.subheadline).foregroundStyle(.secondary).settingsFooter()
+            }
             }
         }
         .formStyle(.grouped)
