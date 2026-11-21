@@ -43,6 +43,7 @@ struct SettingsView: View {
 
     private var general: some View {
         Form {
+            AccountSection()
             Section {
                 Picker("Open on launch", selection: $defaultStartService) {
                     Text("Last session").tag("lastSession")
