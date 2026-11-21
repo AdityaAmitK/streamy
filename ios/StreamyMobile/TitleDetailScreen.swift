@@ -117,7 +117,7 @@ struct TitleDetailScreen: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if sizeClass != .regular { watchActions }
-            if let first = watchSources.first, exactLink(for: first.service) == nil, catalog.destinations.configured {
+            if let first = watchSources.first, exactLink(for: first.service) == nil, catalog.destinations.available {
                 Text("Find opens \(first.service.displayName) on its search. Get direct links below to open this title exactly.")
                     .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -244,7 +244,7 @@ struct TitleDetailScreen: View {
                 }
             }
             if let linksError { Label(linksError, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.secondary) }
-            if catalog.destinations.configured {
+            if catalog.destinations.available {
                 Button {
                     Task { await checkStreamingLinks(refresh: destinationResult != nil) }
                 } label: {
