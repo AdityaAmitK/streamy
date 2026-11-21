@@ -43,7 +43,7 @@ struct RootView: View {
         // size class back so iPad layouts stay roomy.
         .environment(\.horizontalSizeClass, .compact)
         .onReceive(NotificationCenter.default.publisher(for: LocalCredentials.changed)) { _ in
-            // Keys arriving from the Mac through iCloud turn on discovery without a relaunch.
+            // Keys entered in Settings turn on discovery without a relaunch.
             workspace.catalog.refreshCredentials()
         }
     }

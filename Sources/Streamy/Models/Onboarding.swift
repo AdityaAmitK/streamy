@@ -3,7 +3,7 @@ import Foundation
 /// First-run setup: which streaming services the person uses and where they watch.
 ///
 /// Setup runs once per Streamy account. The accounts that finished it (`onboardedAccounts`, comma-joined account IDs)
-/// travel with the other synced settings, so finishing on one device skips it on the rest once iCloud delivers them.
+/// travel with the other synced settings, so finishing on one device skips it on the rest once the account delivers them.
 /// Setup starts from the device's current services and region, so an account on an already set-up device just confirms.
 @MainActor
 enum Onboarding {

@@ -3,7 +3,7 @@ import UIKit
 import WebKit
 
 /// Sync status, Home and Search preferences, YouTube sign-in, catalog keys and synced devices.
-/// Preferences and keys are shared with the Mac through iCloud (`SyncedSettings`); YouTube sign-in stays per device.
+/// Preferences are shared through the Streamy account (`SyncedSettings`); keys and YouTube sign-in stay per device.
 struct SettingsScreen: View {
     let workspace: MobileWorkspace
     @AppStorage("catalogCountry") private var country = "IN"
@@ -19,8 +19,7 @@ struct SettingsScreen: View {
     @State private var pendingRemoval: CredentialRemoval?
 
     private var catalog: CatalogStore { workspace.catalog }
-    private var cloud: CloudSync { workspace.cloud }
-    private var thisDeviceID: String? { UIDevice.current.identifierForVendor?.uuidString }
+    private var sync: AccountSync { AccountSync.shared }
     private var visibleCount: Int { ServiceSelection.services(order: serviceOrder, visible: visible).count }
 
     var body: some View {
@@ -61,28 +60,28 @@ struct SettingsScreen: View {
     private var syncSection: some View {
         Section {
             HStack(spacing: 12) {
-                Image(systemName: cloud.isRunning ? "checkmark.icloud.fill" : "icloud.slash")
+                Image(systemName: sync.isRunning ? "arrow.triangle.2.circlepath.circle.fill" : "exclamationmark.arrow.triangle.2.circlepath")
                     .font(.title2).symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(cloud.isRunning ? Color.accentColor : .secondary)
+                    .foregroundStyle(sync.isRunning ? Color.accentColor : .secondary)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(cloud.isRunning ? "iCloud Sync On" : "iCloud Sync Off").font(.headline)
-                    Text(cloud.status).font(.footnote).foregroundStyle(.secondary)
+                    Text(sync.isRunning ? "Syncing With Your Account" : "Sync Off").font(.headline)
+                    Text(sync.status).font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .accessibilityElement(children: .combine)
             Button {
-                Task { await cloud.syncNow() }
+                Task { await sync.syncNow() }
             } label: {
                 HStack {
                     Text("Sync Now")
                     Spacer()
-                    if cloud.isSyncingNow { ProgressView() }
+                    if sync.isSyncingNow { ProgressView() }
                 }
             }
-            .disabled(cloud.isSyncingNow)
+            .disabled(sync.isSyncingNow || !sync.isRunning)
         } footer: {
-            Text("Your watchlist, history, followed series, Home settings and catalog keys sync with your Mac. Streaming sign-ins stay in each device’s apps.")
+            Text("Your watchlist, history, followed series and Home settings are saved to your Streamy account and appear on every device you sign in to. Streaming sign-ins stay in each device’s apps.")
         }
     }
 
@@ -199,17 +198,18 @@ struct SettingsScreen: View {
 
     private var devicesSection: some View {
         Section {
-            let devices = workspace.devices.devices.sorted { $0.lastSeen > $1.lastSeen }
-            if devices.isEmpty {
-                Text("No other devices yet. Open Streamy on your Mac, iPhone or iPad with the same Apple Account.")
+            let devices = workspace.devices.devices
+            if workspace.devices.others.isEmpty {
+                Text("No other devices yet. Sign in to Streamy on your Mac, iPhone or iPad with this account.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(devices) { device in
                 HStack(spacing: 12) {
-                    Image(systemName: symbol(for: device.model)).font(.title3).frame(width: 30).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Image(systemName: device.symbol).font(.title3).frame(width: 30).foregroundStyle(.secondary).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(device.name)
-                        Text(device.id == thisDeviceID ? "This device" : "Seen \(device.lastSeen.formatted(.relative(presentation: .named)))")
+                        Text(device.id == DeviceDirectory.thisDeviceID ? "This device"
+                             : "Seen \(Date(timeIntervalSince1970: device.lastSeen / 1000).formatted(.relative(presentation: .named)))")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -218,7 +218,7 @@ struct SettingsScreen: View {
         } header: {
             Text("Play-On Devices")
         } footer: {
-            Text("Your Mac can send a title to these devices. Tap the notification to open it in the streaming app.")
+            Text("Every device signed in to your account. Use Play On in a title’s menu to send it to another one: a Mac opens it in Streamy, an iPhone or iPad in the service’s app.")
         }
     }
 
@@ -234,13 +234,6 @@ struct SettingsScreen: View {
     // MARK: Helpers
 
     private func regionName(_ code: String) -> String { Locale.current.localizedString(forRegionCode: code) ?? code }
-
-    private func symbol(for model: String) -> String {
-        let model = model.lowercased()
-        if model.contains("ipad") { return "ipad" }
-        if model.contains("iphone") { return "iphone" }
-        return "laptopcomputer"
-    }
 
     private func checkYouTube() async {
         let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()

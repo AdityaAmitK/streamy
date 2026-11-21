@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Everything played on the Mac (synced through iCloud). Tapping a title opens it in that service's app.
+/// Everything played on the Mac (synced through the Streamy account). Tapping a title opens it in that service's app.
 struct HistoryScreen: View {
     let workspace: MobileWorkspace
     @State private var query = ""
@@ -96,6 +96,7 @@ struct HistoryScreen: View {
                 workspace.favorites.add(title: item.displayTitle, service: item.service, url: item.url, artwork: item.artwork)
             }
             .disabled(workspace.favorites.contains(url: item.url))
+            PlayOnDeviceMenu(title: item.displayTitle, url: item.url)
             ShareLink(item: item.url)
             Divider()
             Button("Remove from History", systemImage: "trash", role: .destructive) { withAnimation(.snappy) { history.remove(item) } }

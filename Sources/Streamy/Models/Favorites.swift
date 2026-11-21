@@ -71,7 +71,7 @@ struct FavoriteItem: Identifiable, Codable, Hashable, Sendable {
     var artwork: URL? = nil
     /// Set when the person marks the title as watched. Never inferred from playback.
     var watchedAt: Date? = nil
-    /// Last local edit, used to resolve iCloud sync conflicts. Absent in files saved before sync existed.
+    /// Last local edit, used to resolve sync conflicts between devices. Absent in files saved before sync existed.
     var modifiedAt: Date? = nil
     var lastModified: Date { modifiedAt ?? watchedAt ?? dateAdded }
     var isWatched: Bool { watchedAt != nil }
@@ -305,6 +305,12 @@ extension FavoritesStore: SyncSource {
     func applySyncedDeletion(id: String) {
         guard canPersist else { return }
         items.removeAll { $0.id.uuidString == id }
+        save()
+    }
+    func resetSynced() {
+        items.removeAll()
+        canPersist = true
+        lastError = nil
         save()
     }
 }

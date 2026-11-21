@@ -15,11 +15,28 @@ final class StreamyWorkspace {
     let followed = FollowedSeriesStore()
     let devices = DeviceDirectory.shared
     let settingsSync = SyncedSettings()
-    @ObservationIgnored lazy var cloud = CloudSync(sources: [favorites, history, followed, devices, settingsSync])
     var activeStore: WebViewStore?
     let initialWindowID = UUID()
     @ObservationIgnored private var requestedScreens: [UUID: NSScreen] = [:]
     @ObservationIgnored private var windowSessions: [UUID: StreamyWindowSession] = [:]
+
+    init() {
+        AccountSync.shared.configure(sources: [favorites, history, followed, settingsSync])
+        StreamyAccount.shared.beforeSignOut = { await AccountSync.shared.prepareForSignOut() }
+        PlayRequests.open = { [weak self] url in self?.openReceived(url) }
+        PlayRequests.startListening()
+    }
+
+    /// A title sent from another device: opens in the active window's player when Streamy handles that service,
+    /// otherwise in the default browser.
+    private func openReceived(_ url: URL) {
+        NSApp.activate()
+        if let store = activeStore ?? windowSessions.values.first?.store, let service = LinkHandoff.service(for: url, in: store.services) {
+            store.open(url, in: service)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
 
     func newWindowID() -> UUID {
         let id = UUID()
@@ -60,11 +77,9 @@ final class StreamyWorkspace {
         store.onActivate = { [weak self, weak store] in if let store { self?.activate(store) } }
         return store
     }
-    /// Starts iCloud sync once per launch; every window calls this, only the first does anything.
-    func startSync() async {
-        guard CloudSync.isEntitled else { return }
-        NSApplication.shared.registerForRemoteNotifications()
-        await cloud.start()
+    /// Follows the signed-in account; every window calls this, only an actual account change does anything.
+    func followAccount(_ id: String?) async {
+        await AccountSync.shared.follow(account: id)
     }
     func makeCatalog() -> CatalogStore { CatalogStore(destinations: destinations, followed: followed) }
     func activate(_ store: WebViewStore) {
@@ -125,10 +140,7 @@ struct StreamyWindow: View {
                 LinkHandoff.publish(store.services)
             }
             .onAppear { LinkHandoff.publish(store.services) }
-            .task { await workspace.startSync() }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                Task { await workspace.cloud.refresh() }
-            }
+            .task(id: StreamyAccount.shared.user?.id) { await workspace.followAccount(StreamyAccount.shared.user?.id) }
     }
 }
 

@@ -1,101 +1,176 @@
-import CloudKit
+import Combine
+import ConvexMobile
 import Foundation
 import Observation
+#if canImport(UIKit)
+import UIKit
+#endif
 
-/// An iPhone or iPad running Streamy, listed on the Mac as a "Play on" target. Synced like any other item.
-struct StreamyDevice: Codable, Identifiable, Hashable, Sendable {
-    let id: String
-    var name: String
-    var model: String
-    var lastSeen: Date
+/// A device signed in to the person's Streamy account: a target for "Play On".
+struct StreamyDevice: Decodable, Identifiable, Hashable, Sendable {
+    let deviceId: String
+    let name: String
+    let model: String
+    let platform: String
+    let lastSeen: Double
+    var id: String { deviceId }
+
+    /// The SF Symbol for the kind of device.
+    var symbol: String {
+        switch platform {
+        case "macos": "laptopcomputer"
+        case "ipados": "ipad"
+        case "ios": "iphone"
+        case "android": "smartphone"
+        default: "display"
+        }
+    }
 }
 
-/// The devices that can receive "Play on" requests, persisted in devices.json and synced through CloudSync.
+/// The account's devices, kept live from Convex, and this device's own entry (registered on each sign-in and launch,
+/// with its push token so a closed app can be woken).
 @MainActor @Observable
-final class DeviceDirectory: SyncSource {
+final class DeviceDirectory {
     static let shared = DeviceDirectory()
+    /// Every signed-in device, including this one, most recently seen first.
     private(set) var devices: [StreamyDevice] = []
-    @ObservationIgnored private let file = FavoritesStore.defaultFileURL().deletingLastPathComponent().appendingPathComponent("devices.json")
+    /// The other devices, the ones a title can be sent to.
+    var others: [StreamyDevice] { devices.filter { $0.deviceId != Self.thisDeviceID } }
+
+    @ObservationIgnored private var subscription: AnyCancellable?
+    @ObservationIgnored private var pushToken: String?
+
+    /// Stable for this installation; a reinstall shows up as a new device.
+    static let thisDeviceID: String = {
+        let key = "streamyDeviceID"
+        if let id = UserDefaults.standard.string(forKey: key) { return id }
+        let id = UUID().uuidString
+        UserDefaults.standard.set(id, forKey: key)
+        return id
+    }()
 
     private init() {
-        if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode([StreamyDevice].self, from: data) { devices = saved }
+        AccountSync.shared.whenConnected { [weak self] in self?.connected() }
     }
 
-    /// Lists this device (iOS) so the Mac can offer it. Called on each launch; refreshes the name and last-seen date.
-    func register(_ device: StreamyDevice) {
-        devices.removeAll { $0.id == device.id }
-        devices.append(device)
-        save()
-        SyncChanges.report(syncType, saved: [device.id])
+    /// The APNs token from the app delegate; re-registers so pushes can reach this device.
+    func setPushToken(_ token: Data) {
+        let hex = token.map { String(format: "%02x", $0) }.joined()
+        guard hex != pushToken else { return }
+        pushToken = hex
+        if AccountSync.shared.isRunning { Task { await register() } }
     }
 
-    func forget(id: String) {
-        devices.removeAll { $0.id == id }
-        save()
-        SyncChanges.report(syncType, deleted: [id])
+    private func connected() {
+        Task { await register() }
+        guard let client = AccountSync.shared.client else { return }
+        subscription = client.subscribe(to: "devices:list", yielding: [StreamyDevice].self)
+            .replaceError(with: devices)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] list in MainActor.assumeIsolated { self?.devices = list } }
     }
 
-    private func save() { try? JSONEncoder().encode(devices).write(to: file, options: .atomic) }
+    func register() async {
+        guard let client = AccountSync.shared.client else { return }
+        var device: [String: ConvexEncodable?] = ["deviceId": Self.thisDeviceID, "name": Self.name, "model": Self.model, "platform": Self.platform]
+        if let pushToken, let topic = Bundle.main.bundleIdentifier {
+            device["pushToken"] = pushToken
+            device["pushService"] = "apns"
+            device["pushTopic"] = topic
+            device["pushEnvironment"] = Self.pushEnvironment
+        }
+        do { try await client.mutation("devices:register", with: device) }
+        catch { AccountSync.log.error("Device registration failed: \(error.localizedDescription, privacy: .public)") }
+    }
 
-    var syncType: String { "Device" }
-    var syncIDs: [String] { devices.map(\.id) }
-    func syncModified(for id: String) -> Date? { devices.first { $0.id == id }?.lastSeen }
-    func syncPayload(for id: String) -> (data: Data, modified: Date)? {
-        guard let device = devices.first(where: { $0.id == id }), let data = try? JSONEncoder().encode(device) else { return nil }
-        return (data, device.lastSeen)
+    /// Takes this device off the account (signing out), so others stop offering it.
+    func unregister() async {
+        subscription = nil
+        devices = []
+        try? await AccountSync.shared.client?.mutation("devices:remove", with: ["deviceId": Self.thisDeviceID])
     }
-    func applySynced(id: String, data: Data, modified: Date) {
-        guard let device = try? JSONDecoder().decode(StreamyDevice.self, from: data) else { return }
-        devices.removeAll { $0.id == device.id }
-        devices.append(device)
-        save()
+
+    // MARK: This device
+
+    private static var platform: String {
+        #if os(macOS)
+        "macos"
+        #else
+        UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+        #endif
     }
-    func applySyncedDeletion(id: String) { devices.removeAll { $0.id == id }; save() }
+    private static var name: String {
+        #if os(macOS)
+        Host.current().localizedName ?? "Mac"
+        #else
+        UIDevice.current.name
+        #endif
+    }
+    private static var model: String {
+        #if os(macOS)
+        "Mac"
+        #else
+        UIDevice.current.model
+        #endif
+    }
+    /// Matches the aps-environment the app was signed with: Xcode debug builds use the sandbox.
+    private static var pushEnvironment: String {
+        #if DEBUG && os(iOS)
+        "development"
+        #else
+        "production"
+        #endif
+    }
 }
 
-/// Mac → iPhone/iPad hand-off. The Mac saves a PlayRequest record; the target device holds a query subscription that
-/// shows it as a notification, and tapping it opens the title in that device's own streaming app.
-enum PlayRequests {
-    static let recordType = "PlayRequest"
-    /// Requests older than this are ignored and deleted rather than opened.
-    static let lifetime: TimeInterval = 3600
-    static var database: CKDatabase { CKContainer(identifier: CloudSync.containerID).privateCloudDatabase }
+/// "Play On": one device sends a title to another through the account. The target opens it straight away when
+/// Streamy is open there; otherwise the backend pushes a notification that opens it when tapped.
+@MainActor enum PlayRequests {
+    struct Request: Decodable, Sendable {
+        let id: String
+        let title: String
+        let url: String
+        let createdAt: Double
+    }
+
+    /// How this device opens a title it receives; set by each app.
+    static var open: ((URL) -> Void)?
+    private static var subscription: AnyCancellable?
+    /// Requests already opened here, so a notification tap and the live subscription never open one twice.
+    private static var handled: Set<String> = []
 
     static func send(title: String, url: URL, to device: StreamyDevice) async throws {
-        let record = CKRecord(recordType: recordType)
-        record["deviceID"] = device.id
-        record["title"] = title
-        record["url"] = url.absoluteString
-        record["createdAt"] = Date()
-        _ = try await database.save(record)
+        guard let client = AccountSync.shared.client else { return }
+        try await client.mutation("play:send", with: ["targetDeviceId": device.deviceId, "fromDeviceId": DeviceDirectory.thisDeviceID,
+                                                      "title": title, "url": url.absoluteString])
     }
 
-    static func subscriptionID(for deviceID: String) -> String { "play-\(deviceID)" }
-
-    /// Installs (once per device) the subscription that turns a new PlayRequest for this device into an alert.
-    static func subscribe(deviceID: String) async throws {
-        let id = subscriptionID(for: deviceID)
-        if (try? await database.subscription(for: id)) != nil { return }
-        let subscription = CKQuerySubscription(recordType: recordType, predicate: NSPredicate(format: "deviceID == %@", deviceID),
-                                               subscriptionID: id, options: [.firesOnRecordCreation])
-        let info = CKSubscription.NotificationInfo()
-        info.titleLocalizationKey = "Play on this device"
-        info.alertLocalizationKey = "%1$@"
-        info.alertLocalizationArgs = ["title"]
-        info.desiredKeys = ["title", "url", "createdAt"]
-        info.soundName = "default"
-        subscription.notificationInfo = info
-        _ = try await database.save(subscription)
+    /// Starts watching for requests sent to this device whenever an account connects.
+    static func startListening() {
+        AccountSync.shared.whenConnected {
+            guard let client = AccountSync.shared.client else { return }
+            subscription = client.subscribe(to: "play:pending", with: ["deviceId": DeviceDirectory.thisDeviceID], yielding: [Request].self)
+                .replaceError(with: [])
+                .receive(on: DispatchQueue.main)
+                .sink { requests in
+                    MainActor.assumeIsolated {
+                        for request in requests { handle(id: request.id, url: URL(string: request.url)) }
+                    }
+                }
+        }
     }
 
-    /// Reads a tapped notification. Returns the link to open, or nil when it is not a PlayRequest or has expired.
-    /// The request record is deleted either way.
-    static func link(fromNotification userInfo: [AnyHashable: Any]) async -> URL? {
-        guard let notification = CKQueryNotification(fromRemoteNotificationDictionary: userInfo),
-              let recordID = notification.recordID else { return nil }
-        _ = try? await database.deleteRecord(withID: recordID)
-        let fields = notification.recordFields ?? [:]
-        if let created = fields["createdAt"] as? Date, Date().timeIntervalSince(created) > lifetime { return nil }
-        return (fields["url"] as? String).flatMap(URL.init(string:))
+    /// Opens a request once and clears it from the account.
+    static func handle(id: String, url: URL?) {
+        guard !handled.contains(id) else { return }
+        handled.insert(id)
+        if let url { open?(url) }
+        Task { try? await AccountSync.shared.client?.mutation("play:done", with: ["id": id]) }
+    }
+
+    /// Reads a tapped push notification sent by the backend.
+    static func handleNotification(_ userInfo: [AnyHashable: Any]) {
+        guard let id = userInfo["playRequestId"] as? String else { return }
+        handle(id: id, url: (userInfo["url"] as? String).flatMap(URL.init(string:)))
     }
 }

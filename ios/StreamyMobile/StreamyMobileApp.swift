@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
-/// Library data shared by every screen. The same model files as the Mac app, synced through iCloud.
+/// Library data shared by every screen. The same model files as the Mac app, synced through the Streamy account.
 @MainActor @Observable
 final class MobileWorkspace {
     let favorites = FavoritesStore()
@@ -13,18 +13,19 @@ final class MobileWorkspace {
     let devices = DeviceDirectory.shared
     let settingsSync = SyncedSettings()
     @ObservationIgnored lazy var catalog = CatalogStore(destinations: destinations, followed: followed)
-    @ObservationIgnored lazy var cloud = CloudSync(sources: [favorites, history, followed, devices, settingsSync])
 
-    /// Starts sync, lists this device as a "Play on" target and subscribes to its play requests.
-    func start() async {
-        await cloud.refresh()
-        let device = UIDevice.current
-        guard let id = device.identifierForVendor?.uuidString else { return }
-        devices.register(StreamyDevice(id: id, name: device.name, model: device.model, lastSeen: Date()))
-        try? await PlayRequests.subscribe(deviceID: id)
+    init() {
+        AccountSync.shared.configure(sources: [favorites, history, followed, settingsSync])
+        StreamyAccount.shared.beforeSignOut = { await AccountSync.shared.prepareForSignOut() }
+        PlayRequests.open = { NativePlayback.open($0) }
+        PlayRequests.startListening()
     }
 
-    func refresh() async { await cloud.refresh() }
+    /// Follows the signed-in account: its data syncs live, and this device is listed as a "Play On" target.
+    func follow(account id: String?) async { await AccountSync.shared.follow(account: id) }
+
+    /// Pull to refresh: sends anything waiting and re-reads the account (it also updates live on its own).
+    func refresh() async { await AccountSync.shared.syncNow() }
 }
 
 /// Opens a title in the streaming app installed on this device. Links the app claims (universal links) open it on the
@@ -45,21 +46,22 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         return true
     }
 
-    /// Tapping a "Play on this device" notification from the Mac opens the title in its streaming app.
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
-                                            withCompletionHandler completionHandler: @escaping () -> Void) {
-        let info = response.notification.request.content.userInfo
-        nonisolated(unsafe) let payload = info
-        completionHandler()
-        Task { @MainActor in
-            if let url = await PlayRequests.link(fromNotification: payload) { NativePlayback.open(url) }
-        }
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        MainActor.assumeIsolated { DeviceDirectory.shared.setPushToken(deviceToken) }
     }
 
-    /// Shows the request as a banner even when Streamy is open.
+    /// Tapping a "Play On" notification from another device opens the title in its streaming app.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+        nonisolated(unsafe) let payload = response.notification.request.content.userInfo
+        completionHandler()
+        Task { @MainActor in PlayRequests.handleNotification(payload) }
+    }
+
+    /// While Streamy is open the live request already opened the title, so the banner is not shown.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .sound])
+        completionHandler([])
     }
 }
 
@@ -67,15 +69,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 struct StreamyMobileApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var workspace = MobileWorkspace()
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             AccountGate { RootView(workspace: workspace) }
-                .task { await workspace.start() }
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { Task { await workspace.refresh() } }
-                }
+                .task(id: StreamyAccount.shared.user?.id) { await workspace.follow(account: StreamyAccount.shared.user?.id) }
         }
     }
 }

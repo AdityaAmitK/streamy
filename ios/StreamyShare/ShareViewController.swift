@@ -1,10 +1,8 @@
-import CloudKit
-import CryptoKit
 import UIKit
 import UniformTypeIdentifiers
 
-/// Share → Streamy from YouTube (or Safari on a YouTube page) saves the video to the iCloud watchlist directly, so it
-/// appears in Streamy on every device without opening the app. Records match CloudSync's WatchlistItem format.
+/// Share → Streamy from YouTube (or Safari on a YouTube page) saves the video to the account's watchlist directly, so
+/// it appears in Streamy on every device without opening the app. Items match the app's WatchlistItem sync format.
 final class ShareViewController: UIViewController {
     private let label = UILabel()
 
@@ -97,12 +95,20 @@ private struct SharedVideo {
         if let artwork { item["artwork"] = artwork.absoluteString }
         let payload = try JSONSerialization.data(withJSONObject: item, options: [.sortedKeys])
 
-        let zone = CKRecordZone.ID(zoneName: "Streamy", ownerName: CKCurrentUserDefaultName)
-        let digest = SHA256.hash(data: Data("WatchlistItem|\(id.uuidString)".utf8)).map { String(format: "%02x", $0) }.joined()
-        let record = CKRecord(recordType: "WatchlistItem", recordID: CKRecord.ID(recordName: "WatchlistItem-\(digest.prefix(40))", zoneID: zone))
-        record["id"] = id.uuidString
-        record["payload"] = payload
-        record["modified"] = now
-        _ = try await CKContainer(identifier: "iCloud.com.aditya.streamy").privateCloudDatabase.save(record)
+        // The app's own session, shared through the keychain.
+        guard let api = StreamyRelay.apiURL, let token = await StreamyAccount.shared.validAccessToken() else {
+            throw ShareError("Open Streamy and sign in first.")
+        }
+        let edit: [String: Any] = ["type": "WatchlistItem", "itemId": id.uuidString, "data": String(decoding: payload, as: UTF8.self),
+                                   "deleted": false, "modified": now.timeIntervalSince1970 * 1000]
+        var request = URLRequest(url: api.appendingPathComponent("api/mutation"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["path": "sync:push", "args": ["items": [edit]], "format": "json"])
+        struct Reply: Decodable { let status: String; let errorMessage: String? }
+        let (data, _) = try await URLSession.shared.data(for: request)
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
+        if reply.status != "success" { throw ShareError(reply.errorMessage ?? "Couldn't save to your watchlist.") }
     }
 }
