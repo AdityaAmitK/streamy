@@ -15,7 +15,8 @@ export const send = mutation({
     if (!target || target.subject !== subject) throw new Error("That device is no longer signed in.");
     const id = await ctx.db.insert("playRequests", { subject, ...request, createdAt: Date.now() });
     await ctx.scheduler.runAfter(0, internal.push.play, { requestId: id });
-    return id;
+    // Void for the apps, which call this without reading a reply (any value fails to decode there).
+    return null;
   },
 });
 
