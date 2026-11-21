@@ -59,14 +59,49 @@ struct ServiceBadge: View {
     }
 }
 
+/// Downloads and keeps decoded artwork. A download belongs to the cache, not to the view that asked for it, so a
+/// card that is rebuilt or scrolled away mid-load (which leaves AsyncImage stuck on its placeholder) still gets its image.
+@MainActor
+final class ArtworkCache {
+    static let shared = ArtworkCache()
+    private let images = NSCache<NSURL, UIImage>()
+    private var inFlight: [URL: Task<UIImage?, Never>] = [:]
+
+    private init() { images.totalCostLimit = 128 << 20 }
+
+    func cached(_ url: URL) -> UIImage? { images.object(forKey: url as NSURL) }
+
+    func image(for url: URL) async -> UIImage? {
+        if let image = cached(url) { return image }
+        if let task = inFlight[url] { return await task.value }
+        let task = Task<UIImage?, Never> {
+            guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+            return await Task.detached(priority: .userInitiated) { await UIImage(data: data)?.byPreparingForDisplay() }.value
+        }
+        inFlight[url] = task
+        let image = await task.value
+        inFlight[url] = nil
+        if let image { images.setObject(image, forKey: url as NSURL, cost: Int(image.size.width * image.size.height * image.scale * image.scale * 4)) }
+        return image
+    }
+}
+
 /// Artwork with a quiet fallback. Fills exactly the frame offered.
 struct ContentArtwork: View {
     let url: URL?
     let service: StreamingService?
+    @State private var loaded: (url: URL, image: UIImage)?
+
+    private var image: UIImage? {
+        guard let url else { return nil }
+        if let loaded, loaded.url == url { return loaded.image }
+        return ArtworkCache.shared.cached(url)
+    }
+
     var body: some View {
-        AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
-            if let image = phase.image {
-                image.resizable().aspectRatio(contentMode: .fill)
+        ZStack {
+            if let image {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: .fill).transition(.opacity)
             } else {
                 placeholder
             }
@@ -74,6 +109,12 @@ struct ContentArtwork: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .accessibilityHidden(true)
+        .task(id: url) {
+            guard let url, ArtworkCache.shared.cached(url) == nil else { return }
+            if let image = await ArtworkCache.shared.image(for: url), !Task.isCancelled {
+                withAnimation(.easeOut(duration: 0.2)) { loaded = (url, image) }
+            }
+        }
     }
 
     @ViewBuilder private var placeholder: some View {
