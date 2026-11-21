@@ -151,11 +151,15 @@ final class StreamyAccount {
 
     /// Built outside the main actor: AuthenticationServices calls the completion on a background queue, and a
     /// main-actor closure there traps.
+    /// Ephemeral: the window shares no cookies with Safari or earlier sign-ins, so after signing out the person gets
+    /// the sign-in page and Google's account choice again instead of being signed straight back into the last account.
     nonisolated private static func makeSession(url: URL, completion: @escaping @Sendable (Result<URL, Error>) -> Void) -> ASWebAuthenticationSession {
-        ASWebAuthenticationSession(url: url, callbackURLScheme: "streamy") { callback, error in
+        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "streamy") { callback, error in
             if let callback { completion(.success(callback)) }
             else { completion(.failure(error ?? AccountError("Sign-in was interrupted. Try again."))) }
         }
+        session.prefersEphemeralWebBrowserSession = true
+        return session
     }
 
     private final class Presenter: NSObject, ASWebAuthenticationPresentationContextProviding {
