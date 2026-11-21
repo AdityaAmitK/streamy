@@ -16,10 +16,12 @@ struct AccountGate<AppContent: View>: View {
 
     init(@ViewBuilder content: @escaping () -> AppContent) { self.content = content }
 
-    private enum Stage { case welcome, setup, app }
+    private enum Stage { case welcome, loading, setup, app }
     private var stage: Stage {
         // Without Streamy's backend there is nothing to sign in to, so never lock the person out.
         if account.user == nil, StreamyRelay.baseURL != nil { return .welcome }
+        // The account's settings decide whether setup is needed, so wait for them to arrive.
+        if account.user != nil, AccountSync.shared.isLoading, !Onboarding.isComplete(account: account.user?.id) { return .loading }
         _ = (completed, accounts, visible, order, country)
         return Onboarding.isComplete(account: account.user?.id) ? .app : .setup
     }
@@ -28,6 +30,7 @@ struct AccountGate<AppContent: View>: View {
         ZStack {
             switch stage {
             case .welcome: WelcomeView().transition(.opacity)
+            case .loading: LoadingAccountView().transition(.opacity)
             case .setup: SetupView().transition(.opacity)
             case .app: content().transition(.opacity)
             }
@@ -76,6 +79,21 @@ private struct ServiceWash: View {
         .background(Welcome.background)
         .ignoresSafeArea()
         .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Loading
+
+/// Shown briefly after sign-in while the account's library and settings arrive.
+private struct LoadingAccountView: View {
+    var body: some View {
+        VStack(spacing: 14) {
+            ProgressView().controlSize(.large)
+            Text("Loading your library…").font(.headline).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { ServiceWash() }
+        .accessibilityElement(children: .combine)
     }
 }
 

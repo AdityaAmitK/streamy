@@ -77,7 +77,15 @@ final class StreamyAccount {
         }
     }
 
-    func signOut() {
+    /// Runs before the session is cleared, while the account can still be reached (to take this device off it).
+    @ObservationIgnored var beforeSignOut: (@MainActor () async -> Void)?
+
+    func signOut() async {
+        if let beforeSignOut { await beforeSignOut() }
+        clearSession()
+    }
+
+    private func clearSession() {
         Keychain.delete()
         accessToken = nil
         user = nil
@@ -106,7 +114,8 @@ final class StreamyAccount {
             save(session)
             return session.accessToken
         } catch let failure as AccountError where failure.status == 401 {
-            signOut()
+            // The session is gone on the server too, so there is nothing left to tidy up there.
+            clearSession()
             error = "Your session ended. Sign in again."
             return nil
         } catch {
@@ -164,7 +173,9 @@ final class StreamyAccount {
     private final class Presenter: NSObject, ASWebAuthenticationPresentationContextProviding {
         func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
             MainActor.assumeIsolated {
-                #if os(macOS)
+                #if APP_EXTENSION
+                ASPresentationAnchor()
+                #elseif os(macOS)
                 NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible } ?? ASPresentationAnchor()
                 #else
                 UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -240,11 +251,18 @@ final class StreamyAccount {
         return Date(timeIntervalSince1970: exp).timeIntervalSinceNow < 60
     }
 
-    /// The session, kept only on this device.
+    /// The session, kept only on this device. On iPhone and iPad it is shared with the share extension, which saves to
+    /// the watchlist directly.
     private enum Keychain {
-        static var query: [String: Any] { [kSecClass as String: kSecClassGenericPassword,
-                                           kSecAttrService as String: "com.aditya.streamy.account",
-                                           kSecAttrAccount as String: "session"] }
+        static var query: [String: Any] {
+            var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                        kSecAttrService as String: "com.aditya.streamy.account",
+                                        kSecAttrAccount as String: "session"]
+            #if os(iOS)
+            query[kSecAttrAccessGroup as String] = "M9K2GT5S6F.com.aditya.streamy.shared"
+            #endif
+            return query
+        }
 
         static func read() -> Data? {
             var result: AnyObject?

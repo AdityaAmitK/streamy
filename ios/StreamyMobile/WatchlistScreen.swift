@@ -195,6 +195,7 @@ struct WatchlistScreen: View {
         Button(item.isWatched ? "Mark as To Watch" : "Mark as Watched", systemImage: item.isWatched ? "arrow.uturn.backward.circle" : "checkmark.circle") {
             withAnimation(.snappy) { favorites.setWatched(!item.isWatched, id: item.id) }
         }
+        PlayOnDeviceMenu(title: item.displayTitle, url: item.url)
         ShareLink(item: item.url)
         Divider()
         Button("Remove from Watchlist", systemImage: "trash", role: .destructive) { withAnimation(.snappy) { favorites.remove(id: item.id) } }

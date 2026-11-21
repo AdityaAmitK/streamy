@@ -1,5 +1,5 @@
 # Generate with `xcodegen` in this folder. The iOS app shares the Mac app's model files directly (no library module),
-# so both apps keep one copy of the watchlist, history, catalog and sync code.
+# so both apps keep one copy of the watchlist, history, catalog and account sync code.
 name: StreamyMobile
 options:
   bundleIdPrefix: com.aditya
@@ -13,6 +13,10 @@ settings:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
+packages:
+  ConvexMobile:
+    url: https://github.com/get-convex/convex-swift
+    exactVersion: 0.8.2
 targets:
   StreamyMobile:
     type: application
@@ -26,7 +30,7 @@ targets:
         includes:
           - CatalogMetadata.swift
           - CatalogStore.swift
-          - CloudSync.swift
+          - AccountSync.swift
           - Favorites.swift
           - FollowedSeriesStore.swift
           - LocalCredentials.swift
@@ -44,14 +48,13 @@ targets:
       - path: ../Sources/Streamy/Views
         includes:
           - WelcomeFlow.swift
+          - PlayOnDeviceMenu.swift
     entitlements:
       path: StreamyMobile/StreamyMobile.entitlements
       properties:
         aps-environment: development
-        com.apple.developer.icloud-container-identifiers: [iCloud.com.aditya.streamy]
-        com.apple.developer.icloud-services: [CloudKit]
-        # Every build, including ones installed from Xcode, uses the same iCloud data as the Mac and TestFlight.
-        com.apple.developer.icloud-container-environment: Production
+        # Shares the account session with the share extension.
+        keychain-access-groups: [$(AppIdentifierPrefix)com.aditya.streamy.shared]
     info:
       path: StreamyMobile/Info.plist
       properties:
@@ -71,17 +74,21 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
       - target: StreamyShare
-  # Share → Streamy: saves a shared YouTube video to the iCloud watchlist without opening the app.
+      - package: ConvexMobile
+  # Share → Streamy: saves a shared YouTube video to the account's watchlist without opening the app.
   StreamyShare:
     type: app-extension
     platform: iOS
-    sources: [StreamyShare]
+    sources:
+      - StreamyShare
+      - path: ../Sources/Streamy/Models
+        includes:
+          - StreamyAccount.swift
+          - StreamyRelay.swift
     entitlements:
       path: StreamyShare/StreamyShare.entitlements
       properties:
-        com.apple.developer.icloud-container-identifiers: [iCloud.com.aditya.streamy]
-        com.apple.developer.icloud-services: [CloudKit]
-        com.apple.developer.icloud-container-environment: Production
+        keychain-access-groups: [$(AppIdentifierPrefix)com.aditya.streamy.shared]
     info:
       path: StreamyShare/Info.plist
       properties:
@@ -99,6 +106,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aditya.streamy.mobile.share
         TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) APP_EXTENSION
   # Never shipped. Building it once lets Xcode register com.aditya.streamy with iCloud and push, and download the
   # provisioning profile that scripts/build-app.sh embeds in the real (SwiftPM-built) Mac app.
   MacSigning:

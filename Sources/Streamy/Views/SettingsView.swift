@@ -54,14 +54,15 @@ struct SettingsView: View {
             if let error = store.sessions.error {
                 Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
             }
-            if let cloud = CloudSync.current {
-                Section("iCloud") {
-                    LabeledContent("Sync", value: cloud.status)
-                    Button(cloud.isSyncingNow ? "Syncing…" : "Sync Now") {
-                        Task { await cloud.syncNow() }
+            if StreamyAccount.shared.user != nil {
+                let sync = AccountSync.shared
+                Section("Sync") {
+                    LabeledContent("Status", value: sync.status)
+                    Button(sync.isSyncingNow ? "Syncing…" : "Sync Now") {
+                        Task { await sync.syncNow() }
                     }
-                    .disabled(cloud.isSyncingNow)
-                    Text("Watchlist, history, followed series, Home settings and keys sync with Streamy on your iPhone and iPad.")
+                    .disabled(sync.isSyncingNow || !sync.isRunning)
+                    Text("Your watchlist, history, followed series and Home settings are saved to your Streamy account and appear on every device you sign in to.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

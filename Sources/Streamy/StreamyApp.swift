@@ -1,7 +1,9 @@
 import SwiftUI
+import UserNotifications
 
 @main
 struct StreamyApp: App {
+    @NSApplicationDelegateAdaptor(StreamyAppDelegate.self) private var appDelegate
     @State private var workspace = StreamyWorkspace()
 
     init() {
@@ -168,5 +170,31 @@ struct StreamyCommands: Commands {
             .keyboardShortcut("z", modifiers: [.command, .control])
             .disabled(store.activeAbilities?.hasVideo != true)
         }
+    }
+}
+
+/// Registers for push so another device's "Play On" can reach this Mac, and shows those notifications.
+final class StreamyAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        NSApplication.shared.registerForRemoteNotifications()
+    }
+
+    func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        MainActor.assumeIsolated { DeviceDirectory.shared.setPushToken(deviceToken) }
+    }
+
+    /// While Streamy is open the live request already opened the title, so the banner is not shown.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([])
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+        nonisolated(unsafe) let info = response.notification.request.content.userInfo
+        completionHandler()
+        Task { @MainActor in PlayRequests.handleNotification(info) }
     }
 }

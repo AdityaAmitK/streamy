@@ -189,6 +189,11 @@ extension PlaybackHistory: SyncSource {
         items.removeAll { $0.id == id }
         save()
     }
+    func resetSynced() {
+        items.removeAll()
+        canPersist = true
+        save()
+    }
 }
 
 extension PlaybackItem {

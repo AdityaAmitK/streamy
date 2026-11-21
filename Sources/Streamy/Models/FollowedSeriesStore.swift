@@ -48,6 +48,10 @@ extension FollowedSeriesStore: SyncSource {
         guard canPersist, items.contains(where: { $0.key == id }) else { return }
         write(items.filter { $0.key != id })
     }
+    func resetSynced() {
+        canPersist = true
+        write([])
+    }
     private func write(_ updated: [CatalogTitle]) {
         guard (try? JSONEncoder().encode(updated).write(to: file, options: .atomic)) != nil else { return }
         items = updated

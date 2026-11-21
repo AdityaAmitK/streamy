@@ -9,7 +9,7 @@ struct AccountSection: View {
             if let user = account.user {
                 LabeledContent("Signed in as", value: user.displayName)
                 if user.name != nil { LabeledContent("Email", value: user.email) }
-                Button("Sign Out", role: .destructive) { account.signOut() }
+                Button("Sign Out", role: .destructive) { Task { await account.signOut() } }
             } else {
                 Button(account.isSigningIn ? "Signing In…" : "Continue with Google") {
                     Task { await account.signIn() }

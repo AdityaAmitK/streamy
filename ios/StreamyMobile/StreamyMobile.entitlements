@@ -4,15 +4,9 @@
 <dict>
 	<key>aps-environment</key>
 	<string>development</string>
-	<key>com.apple.developer.icloud-container-environment</key>
-	<string>Production</string>
-	<key>com.apple.developer.icloud-container-identifiers</key>
+	<key>keychain-access-groups</key>
 	<array>
-		<string>iCloud.com.aditya.streamy</string>
-	</array>
-	<key>com.apple.developer.icloud-services</key>
-	<array>
-		<string>CloudKit</string>
+		<string>$(AppIdentifierPrefix)com.aditya.streamy.shared</string>
 	</array>
 </dict>
 </plist>

@@ -7,9 +7,9 @@
 #   STREAMY_EVS_SIGN          1 for a castLabs EVS production VMP signature on the player (owner's EVS account).
 #   STREAMY_VMP_PYTHON        python3 with `cryptography` and `macholib`, for the VMP integrity check.
 #   STREAMY_WITHOUT_PLAYER    1 to build without Streamy Player (every source then uses WebKit).
-#   STREAMY_PROVISIONING_PROFILE  provisioning profile for com.aditya.streamy with iCloud (CloudKit) and push. When set,
-#                             it is embedded and the app is signed with Resources/Streamy.entitlements so iCloud sync
-#                             works; it needs STREAMY_SIGNING_IDENTITY from the same team. Without it, sync stays off.
+#   STREAMY_PROVISIONING_PROFILE  provisioning profile for com.aditya.streamy with push. When set, it is embedded and the
+#                             app is signed with Resources/Streamy.entitlements so "Play On" pushes reach this Mac; it
+#                             needs STREAMY_SIGNING_IDENTITY from the same team. Without it, pushes stay off.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

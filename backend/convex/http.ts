@@ -4,11 +4,11 @@ import { httpAction } from "./_generated/server";
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
-// A Convex document holds at most 1 MiB; larger responses are relayed but not cached.
+// A Convex document holds at most 1 MiB; larger Movie of the Night responses are relayed but not cached.
 const MAX_CACHED_BODY = 900_000;
 const MAX_QUERY = 1_000;
 
-/** The TMDB v3 paths Streamy calls, with how long each response stays fresh. Anything else is refused. */
+/** The TMDB v3 paths Streamy calls, with how long apps may cache each response. Anything else is refused. */
 const TMDB_ROUTES: [RegExp, number][] = [
   [/^search\/multi$/, 6 * HOUR],
   [/^genre\/(movie|tv)\/list$/, 7 * DAY],
@@ -35,17 +35,13 @@ function canonicalQuery(url: URL, drop: string[] = []): string {
   return new URLSearchParams(params).toString();
 }
 
-const tmdb = httpAction(async (ctx, request) => {
+const tmdb = httpAction(async (_ctx, request) => {
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/tmdb\/3\//, "");
   const ttl = TMDB_ROUTES.find(([pattern]) => pattern.test(path))?.[1];
   if (ttl === undefined) return failure("Unsupported catalog path.", 404);
   const query = canonicalQuery(url, ["api_key"]);
   if (query.length > MAX_QUERY) return failure("Query too long.", 414);
-
-  const key = `tmdb:${path}?${query}`;
-  const hit = await ctx.runQuery(internal.relayStore.cached, { key });
-  if (hit) return json(hit.body, hit.status, { "X-Streamy-Cache": "hit" });
 
   const token = process.env.TMDB_TOKEN;
   if (!token) return failure("The catalog relay is not configured.", 503);
@@ -55,8 +51,8 @@ const tmdb = httpAction(async (ctx, request) => {
   const body = await upstream.text();
   // Only successful responses are shared; errors pass through uncached so a retry can succeed.
   if (upstream.status !== 200) return failure("Catalog request failed.", upstream.status === 404 ? 404 : 502);
-  if (body.length <= MAX_CACHED_BODY) await ctx.runMutation(internal.relayStore.store, { key, status: 200, body, ttlMs: ttl });
-  return json(body, 200, { "X-Streamy-Cache": "miss" });
+  // Not stored here (TMDB is free); the freshness window goes to the apps' own HTTP caches instead.
+  return json(body, 200, { "Cache-Control": `public, max-age=${Math.floor(ttl / 1000)}` });
 });
 
 const motn = httpAction(async (ctx, request) => {

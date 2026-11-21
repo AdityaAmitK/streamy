@@ -2,7 +2,7 @@ import Foundation
 
 @MainActor
 enum LocalCredentials {
-    /// Posted after a credential is saved or removed, so iCloud sync can carry it to other devices.
+    /// Posted after a credential is saved or removed, so the catalog can pick it up.
     static let changed = Notification.Name("StreamyLocalCredentialsChanged")
 
     private static var file: URL {
