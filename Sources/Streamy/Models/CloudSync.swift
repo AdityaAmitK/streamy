@@ -150,6 +150,8 @@ final class CloudSync {
             // a device, which then keeps sending its own edits but never receives anyone else's.
             try await engine.fetchChanges(.init(scope: .zoneIDs([Self.zoneID])))
             try await engine.fetchChanges()
+        } catch is CancellationError {
+            // A newer fetch (launch and foreground can overlap) replaced this one; it is not a failure.
         } catch {
             status = "iCloud couldn't fetch changes: \(error.localizedDescription)"
         }
