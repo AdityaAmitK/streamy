@@ -49,10 +49,6 @@ targets:
         includes:
           - WelcomeFlow.swift
           - PlayOnDeviceMenu.swift
-      # The page script that finds, reports and isolates the main video (video mode in the in-app player).
-      - path: ../Sources/Streamy/Web
-        includes:
-          - VideoScript.swift
     entitlements:
       path: StreamyMobile/StreamyMobile.entitlements
       properties:
