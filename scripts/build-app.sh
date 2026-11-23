@@ -10,6 +10,8 @@
 #   STREAMY_PROVISIONING_PROFILE  provisioning profile for com.aditya.streamy with push. When set, it is embedded and the
 #                             app is signed with Resources/Streamy.entitlements so "Play On" pushes reach this Mac; it
 #                             needs STREAMY_SIGNING_IDENTITY from the same team. Without it, pushes stay off.
+#   STREAMY_BUILD_NUMBER      CFBundleVersion; defaults to the build time (yyyymmddHHMM), so every build is newer for
+#                             Sparkle updates.
 #   STREAMY_HARDENED_RUNTIME  1 to sign both bundles with the hardened runtime and a secure timestamp, as notarization
 #                             (sharing the app with other Macs) requires.
 set -euo pipefail
@@ -20,6 +22,12 @@ cd "$ROOT"
 APP_NAME="Streamy"
 BUNDLE_ID="com.aditya.streamy"
 APP_DIR="$ROOT/build/$APP_NAME.app"
+BUILD_NUMBER="${STREAMY_BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
+SHORT_VERSION="$(date +%Y.%-m.%-d)"
+# Sparkle update feed on the owner's VPS, and the public half of the update-signing key (private half: login keychain,
+# account "streamy"; see scripts/release-mac.sh).
+UPDATE_FEED="https://streamy.adityakinjawadekar.com/appcast.xml"
+UPDATE_PUBLIC_KEY="kyd7YeAK3eYxYc3m7fxIoWazclb9R0SM8raCJwBMuqk="
 PLAYER_DIR="$ROOT/player-host"
 PLAYER_APP="$PLAYER_DIR/build/app/Streamy Player.app"
 VMP_PYTHON="${STREAMY_VMP_PYTHON:-python3}"
@@ -44,6 +52,8 @@ BIN_DIR="$(swift build -c release --show-bin-path)"
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_DIR/$APP_NAME" "$APP_DIR/Contents/MacOS/$APP_NAME"
+mkdir -p "$APP_DIR/Contents/Frameworks"
+ditto "$BIN_DIR/Sparkle.framework" "$APP_DIR/Contents/Frameworks/Sparkle.framework"
 cp "$ROOT/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 cp -R "$ROOT/Resources/ServiceIcons" "$APP_DIR/Contents/Resources/"
 cp -R "$ROOT/Resources/SonyLIV" "$APP_DIR/Contents/Resources/"
@@ -75,9 +85,15 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
+    <string>$SHORT_VERSION</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>$BUILD_NUMBER</string>
+    <key>SUFeedURL</key>
+    <string>$UPDATE_FEED</string>
+    <key>SUPublicEDKey</key>
+    <string>$UPDATE_PUBLIC_KEY</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>CFBundleURLTypes</key>
@@ -98,12 +114,21 @@ printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 
 # Sign Streamy itself only. The nested player is already signed inside out after its VMP signing;
 # --deep would re-sign the castLabs binaries, which is never needed here and could disturb the VMP setup.
+# Sparkle's helpers are signed inside out first, as Sparkle's documentation describes for Developer ID apps.
+NOTARIZABLE=()
+[[ "${STREAMY_HARDENED_RUNTIME:-0}" == "1" ]] && NOTARIZABLE=(--timestamp --options runtime)
+SPARKLE="$APP_DIR/Contents/Frameworks/Sparkle.framework"
+SPARKLE_SIGN=(codesign --force ${NOTARIZABLE[@]+"${NOTARIZABLE[@]}"} -s "${STREAMY_SIGNING_IDENTITY:--}")
+"${SPARKLE_SIGN[@]}" "$SPARKLE/Versions/B/XPCServices/Installer.xpc"
+"${SPARKLE_SIGN[@]}" --preserve-metadata=entitlements "$SPARKLE/Versions/B/XPCServices/Downloader.xpc"
+"${SPARKLE_SIGN[@]}" "$SPARKLE/Versions/B/Autoupdate"
+"${SPARKLE_SIGN[@]}" "$SPARKLE/Versions/B/Updater.app"
+"${SPARKLE_SIGN[@]}" "$SPARKLE"
+
 if [[ -n "${STREAMY_PROVISIONING_PROFILE:-}" ]]; then
   [[ -n "${STREAMY_SIGNING_IDENTITY:-}" ]] || { echo "STREAMY_PROVISIONING_PROFILE needs STREAMY_SIGNING_IDENTITY." >&2; exit 1; }
   cp "$STREAMY_PROVISIONING_PROFILE" "$APP_DIR/Contents/embedded.provisionprofile"
-  NOTARIZABLE=()
-  [[ "${STREAMY_HARDENED_RUNTIME:-0}" == "1" ]] && NOTARIZABLE=(--timestamp --options runtime)
-  codesign --force "${NOTARIZABLE[@]}" --entitlements "$ROOT/Resources/Streamy.entitlements" -s "$STREAMY_SIGNING_IDENTITY" "$APP_DIR"
+  codesign --force ${NOTARIZABLE[@]+"${NOTARIZABLE[@]}"} --entitlements "$ROOT/Resources/Streamy.entitlements" -s "$STREAMY_SIGNING_IDENTITY" "$APP_DIR"
 else
   codesign --force -s "${STREAMY_SIGNING_IDENTITY:--}" "$APP_DIR"
 fi

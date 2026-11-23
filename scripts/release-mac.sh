@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Publishes a Mac release that friends can download and that installed copies update to through Sparkle.
+#
+# Builds the signed app with the hardened runtime, notarizes and staples it, packs a notarized Streamy.dmg, adds it to
+# the Sparkle feed (signed with the update key in the login keychain, account "streamy"), and uploads both to
+# https://streamy.adityakinjawadekar.com on the owner's VPS. Also installs the release on this Mac.
+#
+# Needs: the Developer ID identity and provisioning profile below, the notarytool keychain profile "streamy-notary",
+# the castLabs EVS account (player VMP signing), and SSH access to the VPS with ~/hostinger_vps.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+IDENTITY="${STREAMY_SIGNING_IDENTITY:-37EE408F84DB1C5C3366B9EA89F80ED0CD6FD884}"
+PROFILE="${STREAMY_PROVISIONING_PROFILE:-$HOME/.config/streamy/Streamy_DeveloperID.provisionprofile}"
+NOTARY_PROFILE="streamy-notary"
+VPS="root@187.127.129.8"
+VPS_KEY="$HOME/hostinger_vps"
+VPS_DIR="/var/www/streamy"
+SITE="https://streamy.adityakinjawadekar.com"
+RELEASES="$ROOT/build/releases"
+SPARKLE_BIN="$ROOT/.build/artifacts/sparkle/Sparkle/bin"
+
+STREAMY_HARDENED_RUNTIME=1 STREAMY_EVS_SIGN=1 \
+  STREAMY_VMP_PYTHON="$ROOT/player-host/build/evs-venv/bin/python" \
+  STREAMY_SIGNING_IDENTITY="$IDENTITY" STREAMY_PROVISIONING_PROFILE="$PROFILE" \
+  bash scripts/build-app.sh
+
+APP="$ROOT/build/Streamy.app"
+BUILD_NUMBER="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Contents/Info.plist")"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+echo "Notarizing the app…"
+ditto -c -k --keepParent "$APP" "$WORK/Streamy.zip"
+xcrun notarytool submit "$WORK/Streamy.zip" --keychain-profile "$NOTARY_PROFILE" --wait
+xcrun stapler staple "$APP"
+
+echo "Packing and notarizing the disk image…"
+mkdir -p "$RELEASES"
+DMG="$RELEASES/Streamy-$BUILD_NUMBER.dmg"
+hdiutil create -volname Streamy -srcfolder "$APP" -ov -format UDZO "$DMG" -quiet
+codesign --timestamp -s "$IDENTITY" "$DMG"
+xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+xcrun stapler staple "$DMG"
+spctl -a -t open --context context:primary-signature "$DMG"
+
+echo "Updating the feed…"
+# Older releases stay out of the feed directory so the feed always offers just the newest build.
+FEED="$WORK/feed"
+mkdir -p "$FEED"
+cp "$DMG" "$FEED/"
+ssh -i "$VPS_KEY" -o BatchMode=yes "$VPS" "cat $VPS_DIR/appcast.xml 2>/dev/null || true" > "$FEED/appcast.xml"
+[[ -s "$FEED/appcast.xml" ]] || rm "$FEED/appcast.xml"
+"$SPARKLE_BIN/generate_appcast" --account streamy --download-url-prefix "$SITE/" --maximum-versions 1 "$FEED"
+
+echo "Uploading…"
+cp "$DMG" "$FEED/Streamy.dmg"
+scp -i "$VPS_KEY" -q "$FEED/Streamy-$BUILD_NUMBER.dmg" "$FEED/Streamy.dmg" "$VPS:$VPS_DIR/"
+scp -i "$VPS_KEY" -q "$FEED/appcast.xml" "$VPS:$VPS_DIR/appcast.xml"
+
+osascript -e 'quit app "Streamy"' 2>/dev/null || true
+ditto "$APP" /Applications/Streamy.app
+open /Applications/Streamy.app
+
+echo "Released Streamy $BUILD_NUMBER: $SITE/Streamy.dmg"

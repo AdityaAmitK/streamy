@@ -23,6 +23,7 @@ struct StreamyApp: App {
         .defaultSize(width: 1280, height: 800)
         .commands {
             StreamyWindowCommands(workspace: workspace)
+            UpdateCommands()
         }
 
         Settings {
@@ -179,6 +180,7 @@ final class StreamyAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         UNUserNotificationCenter.current().delegate = self
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         NSApplication.shared.registerForRemoteNotifications()
+        _ = AppUpdates.shared
     }
 
     func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
