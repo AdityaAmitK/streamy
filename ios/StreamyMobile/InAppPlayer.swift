@@ -23,19 +23,19 @@ final class InAppPlayer {
     /// The title playing in Streamy, shown full screen over the app.
     var session: Session?
 
-    private static let disabledKey = "appOnlyServices"
+    private static let enabledKey = "inStreamyServices"
 
-    /// Services the person chose to open in their own app instead.
-    private(set) var appOnly: Set<String> = Set((UserDefaults.standard.string(forKey: disabledKey) ?? "").split(separator: ",").map(String.init)) {
-        didSet { UserDefaults.standard.set(appOnly.sorted().joined(separator: ","), forKey: Self.disabledKey) }
+    /// Services the person chose to play inside Streamy. Off by default: titles open in each service's own app.
+    private(set) var inStreamy: Set<String> = Set((UserDefaults.standard.string(forKey: enabledKey) ?? "").split(separator: ",").map(String.init)) {
+        didSet { UserDefaults.standard.set(inStreamy.sorted().joined(separator: ","), forKey: Self.enabledKey) }
     }
 
-    func playsInStreamy(_ service: StreamingService) -> Bool { !appOnly.contains(service.rawValue) }
+    func playsInStreamy(_ service: StreamingService) -> Bool { inStreamy.contains(service.rawValue) }
 
     func setPlaysInStreamy(_ on: Bool, for service: StreamingService) {
-        var services = appOnly
-        if on { services.remove(service.rawValue) } else { services.insert(service.rawValue) }
-        appOnly = services
+        var services = inStreamy
+        if on { services.insert(service.rawValue) } else { services.remove(service.rawValue) }
+        inStreamy = services
     }
 
     /// Opens the link in Streamy when it belongs to a service set to play here; returns false otherwise.

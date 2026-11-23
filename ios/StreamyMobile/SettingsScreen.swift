@@ -120,7 +120,7 @@ struct SettingsScreen: View {
         } header: {
             Text("Play Inside Streamy")
         } footer: {
-            Text("Titles from these services play on the service's website inside Streamy, signed in with your own account. Sign in once inside Streamy. Turn a service off to open its titles in its own app; the player also has an Open in App button.")
+            Text("Off: titles open in the service's own app. On: they play on the service's website inside Streamy, showing just the video, after you sign in once inside Streamy. Passkeys don't work there; use a password or a sign-in code.")
         }
     }
 
