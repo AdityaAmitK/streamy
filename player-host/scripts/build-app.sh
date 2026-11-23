@@ -93,7 +93,8 @@ node -e '
 # 5. Code signing, inside out: loose Mach-O files, then nested bundles (deepest first), then the app.
 SIGN=(codesign --force --sign "$IDENTITY" --timestamp=none)
 if [[ "${STREAMY_HARDENED_RUNTIME:-0}" == "1" ]]; then
-  SIGN+=(--options runtime --entitlements "$HOST/resources/entitlements.plist")
+  # Notarization also needs Apple's secure timestamp on every signature.
+  SIGN=(codesign --force --sign "$IDENTITY" --timestamp --options runtime --entitlements "$HOST/resources/entitlements.plist")
 fi
 while IFS= read -r -d '' file; do
   if file -b "$file" | grep -q 'Mach-O'; then "${SIGN[@]}" "$file"; fi

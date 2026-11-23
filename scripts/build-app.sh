@@ -10,6 +10,8 @@
 #   STREAMY_PROVISIONING_PROFILE  provisioning profile for com.aditya.streamy with push. When set, it is embedded and the
 #                             app is signed with Resources/Streamy.entitlements so "Play On" pushes reach this Mac; it
 #                             needs STREAMY_SIGNING_IDENTITY from the same team. Without it, pushes stay off.
+#   STREAMY_HARDENED_RUNTIME  1 to sign both bundles with the hardened runtime and a secure timestamp, as notarization
+#                             (sharing the app with other Macs) requires.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -99,7 +101,9 @@ printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 if [[ -n "${STREAMY_PROVISIONING_PROFILE:-}" ]]; then
   [[ -n "${STREAMY_SIGNING_IDENTITY:-}" ]] || { echo "STREAMY_PROVISIONING_PROFILE needs STREAMY_SIGNING_IDENTITY." >&2; exit 1; }
   cp "$STREAMY_PROVISIONING_PROFILE" "$APP_DIR/Contents/embedded.provisionprofile"
-  codesign --force --entitlements "$ROOT/Resources/Streamy.entitlements" -s "$STREAMY_SIGNING_IDENTITY" "$APP_DIR"
+  NOTARIZABLE=()
+  [[ "${STREAMY_HARDENED_RUNTIME:-0}" == "1" ]] && NOTARIZABLE=(--timestamp --options runtime)
+  codesign --force "${NOTARIZABLE[@]}" --entitlements "$ROOT/Resources/Streamy.entitlements" -s "$STREAMY_SIGNING_IDENTITY" "$APP_DIR"
 else
   codesign --force -s "${STREAMY_SIGNING_IDENTITY:--}" "$APP_DIR"
 fi
