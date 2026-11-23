@@ -3,7 +3,8 @@
 #
 # Builds the signed app with the hardened runtime, notarizes and staples it, packs a notarized Streamy.dmg, adds it to
 # the Sparkle feed (signed with the update key in the login keychain, account "streamy"), and uploads both to
-# https://streamy.adityakinjawadekar.com on the owner's VPS. Also installs the release on this Mac.
+# https://streamy.adityakinjawadekar.com on the owner's VPS. Installed copies, this Mac's included, pick it up
+# through Streamy → Check for Updates… or the daily check.
 #
 # Needs: the Developer ID identity and provisioning profile below, the notarytool keychain profile "streamy-notary",
 # the castLabs EVS account (player VMP signing), and SSH access to the VPS with ~/hostinger_vps.
@@ -40,7 +41,34 @@ xcrun stapler staple "$APP"
 echo "Packing and notarizing the disk image…"
 mkdir -p "$RELEASES"
 DMG="$RELEASES/Streamy-$BUILD_NUMBER.dmg"
-hdiutil create -volname Streamy -srcfolder "$APP" -ov -format UDZO "$DMG" -quiet
+# The disk image opens to Streamy beside an Applications shortcut, so installing is one drag.
+STAGE="$WORK/dmg"
+mkdir -p "$STAGE"
+ditto "$APP" "$STAGE/Streamy.app"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -volname Streamy -srcfolder "$STAGE" -ov -format UDRW "$WORK/rw.dmg" -quiet
+MOUNT="$(hdiutil attach "$WORK/rw.dmg" -nobrowse -noautoopen | awk -F'\t' '/\/Volumes\// { print $NF }')"
+osascript <<APPLESCRIPT || echo "note: couldn't arrange the disk image window; it still has the Applications shortcut"
+tell application "Finder"
+  tell disk (do shell script "basename " & quoted form of "$MOUNT")
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set bounds of container window to {200, 120, 760, 460}
+    set viewOptions to icon view options of container window
+    set arrangement of viewOptions to not arranged
+    set icon size of viewOptions to 128
+    set position of item "Streamy.app" of container window to {140, 160}
+    set position of item "Applications" of container window to {420, 160}
+    update without registering applications
+    close
+  end tell
+end tell
+APPLESCRIPT
+sync
+hdiutil detach "$MOUNT" -quiet
+hdiutil convert "$WORK/rw.dmg" -format UDZO -o "$DMG" -ov -quiet
 codesign --timestamp -s "$IDENTITY" "$DMG"
 xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
 xcrun stapler staple "$DMG"
@@ -60,8 +88,7 @@ cp "$DMG" "$FEED/Streamy.dmg"
 scp -i "$VPS_KEY" -q "$FEED/Streamy-$BUILD_NUMBER.dmg" "$FEED/Streamy.dmg" "$VPS:$VPS_DIR/"
 scp -i "$VPS_KEY" -q "$FEED/appcast.xml" "$VPS:$VPS_DIR/appcast.xml"
 
-osascript -e 'quit app "Streamy"' 2>/dev/null || true
-ditto "$APP" /Applications/Streamy.app
-open /Applications/Streamy.app
+# This Mac updates through Sparkle like any other: macOS's App Management protection refuses to let Terminal overwrite
+# the notarized app in /Applications.
 
 echo "Released Streamy $BUILD_NUMBER: $SITE/Streamy.dmg"
