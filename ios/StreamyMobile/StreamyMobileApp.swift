@@ -32,8 +32,6 @@ final class MobileWorkspace {
 /// title; anything else opens in Safari.
 @MainActor enum NativePlayback {
     static func open(_ url: URL) {
-        // Services set to play in Streamy open in the in-app player; everything else goes to the service's app.
-        if InAppPlayer.shared.open(url) { return }
         UIApplication.shared.open(url, options: [.universalLinksOnly: true]) { opened in
             if !opened { UIApplication.shared.open(url) }
         }
