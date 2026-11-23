@@ -39,6 +39,7 @@ struct RootView: View {
             }
         }
         .tabViewStyle(.tabBarOnly)
+        .fullScreenCover(item: Bindable(InAppPlayer.shared).session) { InAppPlayerScreen(session: $0) }
         // A compact size class puts the tab bar at the bottom on iPad too, with no sidebar; each screen gets the real
         // size class back so iPad layouts stay roomy.
         .environment(\.horizontalSizeClass, .compact)

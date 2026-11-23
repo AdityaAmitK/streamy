@@ -28,6 +28,7 @@ struct SettingsScreen: View {
                 AccountSection()
                 syncSection
                 homeSection
+                playbackSection
                 youtubeSection
                 // With Streamy's catalog service, personal keys are not used.
                 if StreamyRelay.baseURL == nil {
@@ -105,6 +106,21 @@ struct SettingsScreen: View {
                 LabeledContent("Services", value: "\(visibleCount) shown")
             }
             Toggle("YouTube Subscriptions on Home", isOn: $showsSubscriptions)
+        }
+    }
+
+    private var playbackSection: some View {
+        let player = InAppPlayer.shared
+        return Section {
+            ForEach(StreamingService.allCases) { service in
+                Toggle(isOn: Binding(get: { player.playsInStreamy(service) }, set: { player.setPlaysInStreamy($0, for: service) })) {
+                    Label { Text(service.displayName) } icon: { ServiceBadge(service: service, size: 24) }
+                }
+            }
+        } header: {
+            Text("Play Inside Streamy")
+        } footer: {
+            Text("Off: titles open in the service's own app. On: they play on the service's website inside Streamy, showing just the video, after you sign in once inside Streamy. Passkeys don't work there; use a password or a sign-in code.")
         }
     }
 
