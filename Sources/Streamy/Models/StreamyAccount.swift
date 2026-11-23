@@ -171,17 +171,22 @@ final class StreamyAccount {
     }
 
     private final class Presenter: NSObject, ASWebAuthenticationPresentationContextProviding {
+        /// AuthenticationServices may ask from a background queue, notably when the default browser isn't Safari;
+        /// `MainActor.assumeIsolated` would crash there, so the window is looked up on the main thread.
         func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-            MainActor.assumeIsolated {
-                #if APP_EXTENSION
-                ASPresentationAnchor()
-                #elseif os(macOS)
-                NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible } ?? ASPresentationAnchor()
-                #else
-                UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                    .flatMap(\.windows).first { $0.isKeyWindow } ?? ASPresentationAnchor()
-                #endif
-            }
+            if Thread.isMainThread { return MainActor.assumeIsolated { Self.anchor() } }
+            return DispatchQueue.main.sync { MainActor.assumeIsolated { Self.anchor() } }
+        }
+
+        @MainActor private static func anchor() -> ASPresentationAnchor {
+            #if APP_EXTENSION
+            return ASPresentationAnchor()
+            #elseif os(macOS)
+            return NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible } ?? ASPresentationAnchor()
+            #else
+            return UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows).first { $0.isKeyWindow } ?? ASPresentationAnchor()
+            #endif
         }
     }
 
