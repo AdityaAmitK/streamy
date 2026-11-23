@@ -19,7 +19,10 @@ function apnsJWT(): string | null {
   if (cachedJWT && now - cachedJWT.issuedAt < 40 * 60) return cachedJWT.token;
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const unsigned = `${encode({ alg: "ES256", kid: keyId })}.${encode({ iss: teamId, iat: now })}`;
-  const signature = createSign("SHA256").update(unsigned).sign({ key: key.replace(/\\n/g, "\n"), dsaEncoding: "ieee-p1363" });
+  // Dashboards often flatten the .p8 file's line breaks into spaces or "\n", so the key is rebuilt from its base64 body.
+  const body = key.replace(/-----[A-Z ]+-----|\\n|\s/g, "").match(/.{1,64}/g)?.join("\n");
+  const pem = `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----\n`;
+  const signature = createSign("SHA256").update(unsigned).sign({ key: pem, dsaEncoding: "ieee-p1363" });
   cachedJWT = { token: `${unsigned}.${signature.toString("base64url")}`, issuedAt: now };
   return cachedJWT.token;
 }
