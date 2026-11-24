@@ -19,6 +19,7 @@ final class StreamyWorkspace {
     let initialWindowID = UUID()
     @ObservationIgnored private var requestedScreens: [UUID: NSScreen] = [:]
     @ObservationIgnored private var windowSessions: [UUID: StreamyWindowSession] = [:]
+    @ObservationIgnored private var pendingPlayURL: URL?
 
     init() {
         AccountSync.shared.configure(sources: [favorites, history, followed, settingsSync])
@@ -28,13 +29,22 @@ final class StreamyWorkspace {
     }
 
     /// A title sent from another device: opens in the active window's player when Streamy handles that service,
-    /// otherwise in the default browser.
+    /// otherwise in the default browser. Defers until a window is attached if the app just launched.
     private func openReceived(_ url: URL) {
         NSApp.activate()
-        if let store = activeStore ?? windowSessions.values.first?.store, let service = LinkHandoff.service(for: url, in: store.services) {
-            store.open(url, in: service)
+        if let store = activeStore ?? windowSessions.values.first?.store {
+            if store.mainWindow == nil {
+                pendingPlayURL = url
+                return
+            }
+            if let service = LinkHandoff.service(for: url, in: store.services) {
+                store.mainWindow?.makeKeyAndOrderFront(nil)
+                store.open(url, in: service)
+            } else {
+                NSWorkspace.shared.open(url)
+            }
         } else {
-            NSWorkspace.shared.open(url)
+            pendingPlayURL = url
         }
     }
 
@@ -60,6 +70,10 @@ final class StreamyWorkspace {
                       !window.styleMask.contains(.fullScreen), NSScreen.screens.contains(requested) else { return }
                 window.setFrame(frame, display: true)
             }
+        }
+        if let pending = pendingPlayURL {
+            pendingPlayURL = nil
+            Task { @MainActor [weak self] in self?.openReceived(pending) }
         }
     }
 

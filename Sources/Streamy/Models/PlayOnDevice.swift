@@ -99,6 +99,12 @@ final class DeviceDirectory {
         try? await AccountSync.shared.client?.mutation("devices:remove", with: ["deviceId": Self.thisDeviceID])
     }
 
+    /// Removes another (e.g. uninstalled or old) device from the account.
+    func remove(_ device: StreamyDevice) async {
+        guard device.deviceId != Self.thisDeviceID else { return }
+        try? await AccountSync.shared.client?.mutation("devices:remove", with: ["deviceId": device.deviceId])
+    }
+
     // MARK: This device
 
     private static var platform: String {

@@ -165,11 +165,14 @@ struct WebViewContainer: NSViewRepresentable {
             if webView.superview !== self {
                 // Once another host takes the player, this host must never take it back.
                 guard !hasAttached else { return }
+                webView.translatesAutoresizingMaskIntoConstraints = true
+                webView.frame = bounds
                 webView.autoresizingMask = [.width, .height]
                 addSubview(webView)
                 hasAttached = true
+            } else if webView.frame != bounds {
+                webView.frame = bounds
             }
-            if webView.frame != bounds { webView.frame = bounds }
         }
     }
 }

@@ -230,6 +230,13 @@ struct SettingsScreen: View {
                     }
                 }
                 .accessibilityElement(children: .combine)
+                .swipeActions(edge: .trailing) {
+                    if device.id != DeviceDirectory.thisDeviceID {
+                        Button("Remove", role: .destructive) {
+                            Task { await workspace.devices.remove(device) }
+                        }
+                    }
+                }
             }
         } header: {
             Text("Play-On Devices")

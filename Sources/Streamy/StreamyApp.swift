@@ -187,6 +187,10 @@ final class StreamyAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificat
         MainActor.assumeIsolated { DeviceDirectory.shared.setPushToken(deviceToken) }
     }
 
+    func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        AccountSync.log.error("Mac push registration failed: \(error.localizedDescription, privacy: .public)")
+    }
+
     /// While Streamy is open the live request already opened the title, so the banner is not shown.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {

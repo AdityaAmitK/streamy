@@ -161,6 +161,12 @@ final class AccountSync {
             for source in sources.values { enqueue(type: source.syncType, saved: source.syncIDs, deleted: []) }
             defaults.set(true, forKey: uploadedKey)
         }
+        // If local data files were wiped (e.g. macOS reinstall where UserDefaults survived), reset the cursor
+        // so the full library is pulled down from the account instead of only future changes.
+        let hasLocalItems = sources.values.contains { $0.syncType != "Settings" && !$0.syncIDs.isEmpty }
+        if !hasLocalItems && defaults.double(forKey: Self.cursorKey) > 0 {
+            defaults.set(0.0, forKey: Self.cursorKey)
+        }
         subscribe(after: defaults.double(forKey: Self.cursorKey))
         schedulePush(after: .zero)
         for action in onConnected { action() }
@@ -325,13 +331,15 @@ final class AccountSync {
 
     // MARK: Settings controls
 
-    /// Sends anything waiting and re-reads the account.
+    /// Sends all local items and re-reads the entire account from the beginning so missing items are recovered.
     func syncNow() async {
         guard isRunning else { return }
         isSyncingNow = true
         defer { isSyncingNow = false }
+        for source in sources.values { enqueue(type: source.syncType, saved: source.syncIDs, deleted: []) }
         await pushNow()
+        UserDefaults.standard.set(0.0, forKey: Self.cursorKey)
         subscribedCursor = nil
-        subscribe(after: UserDefaults.standard.double(forKey: Self.cursorKey))
+        subscribe(after: 0)
     }
 }
