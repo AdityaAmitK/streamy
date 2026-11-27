@@ -6,9 +6,15 @@ struct SettingsView: View {
     let store: WebViewStore
     @AppStorage("automaticViewingMode") private var automaticViewing = true
     @AppStorage("homeShowsSubscriptions") private var showsSubscriptions = true
+    @AppStorage(LiveSportsStore.enabledKey) private var showsLiveSports = true
+    @AppStorage(LiveSportsStore.menuBarKey) private var menuBarSports = true
+    @AppStorage(LiveSportsStore.favoriteTeamsKey) private var favoriteTeamsRaw = ""
     @AppStorage("unloadIdleServices") private var unloadIdle = false
     @AppStorage("catalogCountry") private var country = "IN"
     @State private var managesSources = false
+    @State private var managesTeams = false
+    @State private var cricketKey = ""
+    @State private var hasCricketKey = LiveSportsStore.shared.hasCricketAPIKey
     @State private var token = ""
     @State private var tmdbAPIKey = ""
     @State private var hasTMDBAPIKey = LocalCredentials.get("TMDB_API_KEY") != nil
@@ -33,6 +39,27 @@ struct SettingsView: View {
         }
         .frame(width: 600)
         .sheet(isPresented: $managesSources) { SourcesView(store: store) }
+        .sheet(isPresented: $managesTeams) {
+            NavigationStack {
+                FavoriteTeamsPicker(
+                    selection: Binding(
+                        get: { LiveSportsStore.loadFavoriteTeams() },
+                        set: {
+                            LiveSportsStore.saveFavoriteTeams($0)
+                            Task { await LiveSportsStore.shared.refresh(force: true) }
+                        }
+                    )
+                )
+                .padding()
+                .navigationTitle("Favorite Teams")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { managesTeams = false }
+                    }
+                }
+            }
+            .frame(minWidth: 520, minHeight: 460)
+        }
         .confirmationDialog("Clear website data?", isPresented: Binding(get: { pendingClear != nil }, set: { if !$0 { pendingClear = nil } }), titleVisibility: .visible, presenting: pendingClear) { service in
             Button("Clear \(service.displayName) Data", role: .destructive) { clearWebsiteData(for: service) }
             Button("Cancel", role: .cancel) { }
@@ -71,6 +98,46 @@ struct SettingsView: View {
                     Text("Show new videos from YouTube subscriptions")
                     Text("Uses your YouTube sign-in in Streamy. The list refreshes in the background at most every ten minutes.")
                 }
+            }
+            Section("Live Sports") {
+                Toggle(isOn: $showsLiveSports) {
+                    Text("Show live & upcoming matches on Home")
+                    Text("Optional — shows live Football & Cricket scores for your favorite teams with one click to watch.")
+                }
+                Toggle(isOn: $menuBarSports) {
+                    Text("Show live score in Menu Bar")
+                    Text("Displays the top live match ticker in the macOS menu bar when your favorite teams are playing.")
+                }
+                let teamsCount = LiveSportsStore.loadFavoriteTeams().count
+                LabeledContent("Favorite Teams", value: teamsCount == 0 ? "None" : "\(teamsCount) selected")
+                Button("Choose Favorite Teams…") { managesTeams = true }
+                if hasCricketKey {
+                    LabeledContent("CricketData.org Key", value: "Saved")
+                    Button("Remove Cricket Key", role: .destructive) {
+                        LiveSportsStore.shared.removeCricketAPIKey()
+                        hasCricketKey = false
+                    }
+                } else {
+                    HStack {
+                        SecureField("Optional CricketData.org API key (for live cricket)", text: $cricketKey)
+                        Button("Save") {
+                            if LiveSportsStore.shared.saveCricketAPIKey(cricketKey) {
+                                cricketKey = ""
+                                hasCricketKey = true
+                                Task { await LiveSportsStore.shared.refresh(force: true) }
+                            }
+                        }
+                        .disabled(cricketKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            Section("Setup") {
+                Button("Retake Onboarding…") {
+                    Onboarding.reset(account: StreamyAccount.shared.user?.id)
+                    NSApp.keyWindow?.close()
+                }
+                Text("Re-opens the first-run setup flow for services, region, and favorite teams.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Viewing") {
                 Toggle(isOn: $automaticViewing) {

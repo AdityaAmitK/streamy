@@ -483,6 +483,32 @@ struct ContentView: View {
                 controller.showMessage(added ? "Saved to Watchlist" : (favorites.lastError ?? "Already in your Watchlist"))
             }
         }
+        let otherDevices = DeviceDirectory.shared.others
+        if !otherDevices.isEmpty {
+            let playOn = NSMenu(title: "Play On")
+            playOn.autoenablesItems = false
+            for device in otherDevices {
+                let deviceItem = PlaybackMenuItem(title: device.name) {
+                    Task { @MainActor in
+                        do {
+                            try await PlayRequests.send(title: title, url: targetURL, to: device)
+                            controller.showMessage("Sent to \(device.name)")
+                        } catch {
+                            let alert = NSAlert()
+                            alert.messageText = "Couldn’t send to \(device.name)"
+                            alert.informativeText = error.localizedDescription
+                            alert.runModal()
+                        }
+                    }
+                }
+                deviceItem.image = NSImage(systemSymbolName: device.symbol, accessibilityDescription: nil)
+                playOn.addItem(deviceItem)
+            }
+            let playOnItem = NSMenuItem(title: "Play On", action: nil, keyEquivalent: "")
+            playOnItem.image = NSImage(systemSymbolName: "arrow.up.forward.app", accessibilityDescription: nil)
+            playOnItem.submenu = playOn
+            menu.addItem(playOnItem)
+        }
         menu.addItem(.separator())
         add(video.playing ? "Pause" : "Play", enabled: video.hasVideo) { store.playbackCommand("toggle") }
         add("Back 10 Seconds", enabled: video.hasVideo) { store.playbackCommand("seek", value: -10) }

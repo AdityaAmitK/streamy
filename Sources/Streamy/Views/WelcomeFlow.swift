@@ -214,7 +214,7 @@ private struct BadgeFan: View {
 // MARK: - First-run setup
 
 struct SetupView: View {
-    private enum Step: Int { case services = 1, region = 2 }
+    private enum Step: Int, CaseIterable { case services = 1, region = 2, teams = 3 }
 
     private var account = StreamyAccount.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -226,6 +226,7 @@ struct SetupView: View {
     @State private var forward = true
     @State private var chosen: Set<StreamingService> = Onboarding.currentServices
     @State private var country = UserDefaults.standard.string(forKey: "catalogCountry") ?? Onboarding.suggestedCountry
+    @State private var favoriteTeams: [FavoriteTeam] = LiveSportsStore.loadFavoriteTeams()
     #if os(iOS)
     @State private var choosingCountry = false
     #endif
@@ -262,6 +263,7 @@ struct SetupView: View {
                         switch step {
                         case .services: serviceGrid
                         case .region: region
+                        case .teams: FavoriteTeamsPicker(selection: $favoriteTeams)
                         }
                     }
                     .transition(stepTransition)
@@ -295,36 +297,50 @@ struct SetupView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                ForEach([Step.services, .region], id: \.self) { item in
+                ForEach(Step.allCases, id: \.self) { item in
                     Capsule()
                         .fill(item.rawValue <= step.rawValue ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
                         .frame(width: item == step ? 28 : 14, height: 6)
                 }
-                Text("Step \(step.rawValue) of 2")
+                Text("Step \(step.rawValue) of \(Step.allCases.count)")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.secondary)
                     .padding(.leading, 4)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Step \(step.rawValue) of 2")
+            .accessibilityLabel("Step \(step.rawValue) of \(Step.allCases.count)")
 
             if step == .services, let firstName {
                 Text("Welcome, \(firstName)")
                     .font(.system(roomy ? .title2 : .title3, design: .rounded, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            Text(step == .services ? "Which services do you use?" : "Where do you watch?")
+            Text(title)
                 .font(.system(roomy ? .largeTitle : .title, design: .rounded, weight: .bold))
                 .accessibilityAddTraits(.isHeader)
 
-            Text(step == .services
-                 ? "Streamy keeps them in one place and searches across all of them. Choose at least one."
-                 : "What’s on each service depends on the country. Streamy uses this to show what you can actually watch.")
+            Text(subtitle)
                 .font(roomy ? .title3 : .body)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .id(step)
+    }
+
+    private var title: String {
+        switch step {
+        case .services: "Which services do you use?"
+        case .region: "Where do you watch?"
+        case .teams: "Favorite teams"
+        }
+    }
+
+    private var subtitle: String {
+        switch step {
+        case .services: "Streamy keeps them in one place and searches across all of them. Choose at least one."
+        case .region: "What’s on each service depends on the country. Streamy uses this to show what you can actually watch."
+        case .teams: "Optional — show live Football & Cricket scores on Home with one tap to watch."
+        }
     }
 
     // MARK: Services
@@ -417,35 +433,72 @@ struct SetupView: View {
     private var footer: some View {
         VStack(spacing: 0) {
             Divider()
-            HStack(spacing: 12) {
-                if step == .region {
-                    Button("Back") { go(to: .services) }
+            if !roomy && step == .teams {
+                VStack(spacing: 10) {
+                    Button {
+                        Onboarding.finish(services: chosenInOrder, country: country, favoriteTeams: favoriteTeams, account: account.user?.id)
+                    } label: {
+                        Text("Start Watching").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(chosen.isEmpty)
+                    .keyboardShortcut(.defaultAction)
+
+                    HStack {
+                        Button("Back") { go(to: .region) }
+                            .keyboardShortcut(.cancelAction)
+                        Spacer()
+                        Button("Choose Later") {
+                            Onboarding.finish(services: chosenInOrder, country: country, favoriteTeams: nil, account: account.user?.id)
+                        }
+                    }
+                    .font(.callout)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity)
+            } else {
+                HStack(spacing: 12) {
+                    if step == .region || step == .teams {
+                        Button("Back") { go(to: step == .teams ? .region : .services) }
+                            .controlSize(.large)
+                            .keyboardShortcut(.cancelAction)
+                    } else {
+                        Text(chosen.isEmpty ? "None selected" : "\(chosen.count) selected")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                            .animation(reduceMotion ? nil : .default, value: chosen.count)
+                    }
+                    Spacer(minLength: 0)
+                    if step == .teams {
+                        Button("Choose Later") {
+                            Onboarding.finish(services: chosenInOrder, country: country, favoriteTeams: nil, account: account.user?.id)
+                        }
                         .controlSize(.large)
-                        .keyboardShortcut(.cancelAction)
-                } else {
-                    Text(chosen.isEmpty ? "None selected" : "\(chosen.count) selected")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
-                        .animation(reduceMotion ? nil : .default, value: chosen.count)
+                    }
+                    Button {
+                        switch step {
+                        case .services: go(to: .region)
+                        case .region: go(to: .teams)
+                        case .teams: Onboarding.finish(services: chosenInOrder, country: country, favoriteTeams: favoriteTeams, account: account.user?.id)
+                        }
+                    } label: {
+                        Text(step == .teams ? "Start Watching" : "Continue")
+                            .frame(minWidth: roomy ? 140 : 120)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(chosen.isEmpty)
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityHint(chosen.isEmpty ? "Choose at least one service first." : "")
                 }
-                Spacer(minLength: 0)
-                Button {
-                    if step == .services { go(to: .region) } else { Onboarding.finish(services: chosenInOrder, country: country, account: account.user?.id) }
-                } label: {
-                    Text(step == .services ? "Continue" : "Start Watching")
-                        .frame(minWidth: roomy ? 140 : 120)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(chosen.isEmpty)
-                .keyboardShortcut(.defaultAction)
-                .accessibilityHint(chosen.isEmpty ? "Choose at least one service first." : "")
+                .frame(maxWidth: roomy ? 760 : nil)
+                .padding(.horizontal, roomy ? 40 : 20)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: roomy ? 760 : nil)
-            .padding(.horizontal, roomy ? 40 : 20)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity)
         }
         .background(.bar)
     }

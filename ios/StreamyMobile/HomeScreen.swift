@@ -12,6 +12,8 @@ struct HomeScreen: View {
     @AppStorage("discoveryFilter") private var discoveryFilter = ""
     @AppStorage("catalogLanguages") private var languageSelection = "en,hi,mr"
     @AppStorage("homeShowsSubscriptions") private var showsSubscriptions = true
+    @AppStorage(LiveSportsStore.enabledKey) private var showsLiveSports = true
+    @AppStorage(LiveSportsStore.favoriteTeamsKey) private var favoriteTeamsRaw = ""
     @State private var notice: CatalogNotice?
 
     private var catalog: CatalogStore { workspace.catalog }
@@ -30,6 +32,7 @@ struct HomeScreen: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Layout.sectionSpacing) {
+                    LiveSportsTray(sports: LiveSportsStore.shared) { url, _ in NativePlayback.open(url) }
                     if showsYouTubeFeed { subscriptions }
                     if !upNext.isEmpty { watchlist }
                     if catalog.available { discovery }
@@ -51,15 +54,25 @@ struct HomeScreen: View {
             .refreshable {
                 await workspace.refresh()
                 async let feedRefresh: Void = showsYouTubeFeed ? feed.refresh(force: true) : ()
+                async let sportsRefresh: Void = (showsLiveSports && !favoriteTeamsRaw.isEmpty) ? LiveSportsStore.shared.refresh(force: true) : ()
                 await catalog.discover(country: country, sources: services, filter: filterService, languages: languages, force: true)
                 await catalog.refreshUpcoming()
                 await feedRefresh
+                await sportsRefresh
             }
             .libraryDestinations(workspace)
         }
         .catalogNotice($notice)
         .task(id: discoveryTask) { await catalog.discover(country: country, sources: services, filter: filterService, languages: languages) }
         .task(id: "\(catalog.available):\(catalog.followed.map(\.key).joined(separator: ","))") { await catalog.refreshUpcoming() }
+        .task(id: "\(showsLiveSports):\(favoriteTeamsRaw)") {
+            guard showsLiveSports && !favoriteTeamsRaw.isEmpty else { return }
+            while !Task.isCancelled {
+                await LiveSportsStore.shared.refresh()
+                let interval = LiveSportsStore.shared.liveMatches.isEmpty ? 300 : 60
+                try? await Task.sleep(for: .seconds(interval))
+            }
+        }
         .task(id: showsYouTubeFeed) {
             // Cached videos show at once; the list refreshes in the background, then every ten minutes while Home is open.
             guard showsYouTubeFeed else { return }

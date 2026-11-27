@@ -33,6 +33,7 @@ targets:
           - AccountSync.swift
           - Favorites.swift
           - FollowedSeriesStore.swift
+          - LiveSports.swift
           - LocalCredentials.swift
           - PageTitle.swift
           - PlayOnDevice.swift
@@ -49,6 +50,7 @@ targets:
         includes:
           - WelcomeFlow.swift
           - PlayOnDeviceMenu.swift
+          - LiveSportsViews.swift
       # The page script that finds, reports and isolates the main video (video mode in the in-app player).
       - path: ../Sources/Streamy/Web
         includes:
@@ -67,7 +69,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         UILaunchScreen: {}
-        UIBackgroundModes: [remote-notification]
+        UIBackgroundModes: [remote-notification, audio]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false

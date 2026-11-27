@@ -14,6 +14,8 @@ struct LibraryHome: View {
     @State private var selectedTitle: CatalogTitle?
     @AppStorage("homeTipsDismissed") private var tipsDismissed = false
     @AppStorage("homeShowsSubscriptions") private var showsSubscriptions = true
+    @AppStorage(LiveSportsStore.enabledKey) private var showsLiveSports = true
+    @AppStorage(LiveSportsStore.favoriteTeamsKey) private var favoriteTeamsRaw = ""
     @State private var expandedShelf: GenreShelf?
     @State private var notice: CatalogNotice?
     @State private var pageWidth: CGFloat = 0
@@ -33,6 +35,7 @@ struct LibraryHome: View {
             VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                 header.reveal(0)
                 if !tipsDismissed { tips.transition(.opacity.combined(with: .move(edge: .top))) }
+                LiveSportsTray(sports: LiveSportsStore.shared) { url, service in store.open(url, in: service) }.reveal(1)
                 if showsYouTubeFeed { SubscriptionsShelf(store: store, favorites: favorites).reveal(1) }
                 if showsSourceShortcuts { sources.reveal(2) }
                 if !upNext.isEmpty { watchlist.reveal(4) }
@@ -53,6 +56,14 @@ struct LibraryHome: View {
         .catalogNotice($notice)
         .task(id: discoveryTask) { await catalog.discover(country: country, sources: services, filter: filterService, languages: CatalogLanguage.selected(languageSelection).map(\.rawValue)) }
         .task(id: "\(catalog.available):\(catalog.followed.map(\.key).joined(separator: ","))") { await catalog.refreshUpcoming() }
+        .task(id: "\(showsLiveSports):\(favoriteTeamsRaw)") {
+            guard showsLiveSports && !favoriteTeamsRaw.isEmpty else { return }
+            while !Task.isCancelled {
+                await LiveSportsStore.shared.refresh()
+                let interval = LiveSportsStore.shared.liveMatches.isEmpty ? 300 : 60
+                try? await Task.sleep(for: .seconds(interval))
+            }
+        }
         .task(id: showsYouTubeFeed) {
             // Cached videos show at once; the list refreshes in the background, then every ten minutes while Home is open.
             guard showsYouTubeFeed else { return }

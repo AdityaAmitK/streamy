@@ -9,11 +9,15 @@ struct SettingsScreen: View {
     @AppStorage("catalogCountry") private var country = "IN"
     @AppStorage("catalogLanguages") private var languageSelection = "en,hi,mr"
     @AppStorage("homeShowsSubscriptions") private var showsSubscriptions = true
+    @AppStorage(LiveSportsStore.enabledKey) private var showsLiveSports = true
+    @AppStorage(LiveSportsStore.favoriteTeamsKey) private var favoriteTeamsRaw = ""
     @AppStorage("visibleServices") private var visible = ServiceSelection.defaultVisible
     @AppStorage("serviceOrder") private var serviceOrder = ""
     @AppStorage("destinationMonthlyCap") private var destinationCap = StreamingDestinationsStore.defaultMonthlyCap
     @State private var token = ""
     @State private var destinationKey = ""
+    @State private var cricketKey = ""
+    @State private var hasCricketKey = LiveSportsStore.shared.hasCricketAPIKey
     @State private var showsYouTubeSignIn = false
     @State private var youTubeSignedIn: Bool?
     @State private var pendingRemoval: CredentialRemoval?
@@ -28,6 +32,7 @@ struct SettingsScreen: View {
                 AccountSection()
                 syncSection
                 homeSection
+                sportsSection
                 playbackSection
                 youtubeSection
                 // With Streamy's catalog service, personal keys are not used.
@@ -36,6 +41,7 @@ struct SettingsScreen: View {
                     linksSection
                 }
                 devicesSection
+                setupSection
                 creditsSection
             }
             .navigationTitle("Settings")
@@ -109,6 +115,66 @@ struct SettingsScreen: View {
         }
     }
 
+    private var sportsSection: some View {
+        let count = LiveSportsStore.loadFavoriteTeams().count
+        return Section {
+            Toggle("Live Matches on Home", isOn: $showsLiveSports)
+            NavigationLink {
+                ScrollView {
+                    FavoriteTeamsPicker(
+                        selection: Binding(
+                            get: { LiveSportsStore.loadFavoriteTeams() },
+                            set: {
+                                LiveSportsStore.saveFavoriteTeams($0)
+                                Task { await LiveSportsStore.shared.refresh(force: true) }
+                            }
+                        )
+                    )
+                    .padding()
+                }
+                .navigationTitle("Favorite Teams")
+                .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                LabeledContent("Favorite Teams", value: count == 0 ? "None" : "\(count) selected")
+            }
+            if hasCricketKey {
+                LabeledContent("CricketData.org Key", value: "Saved")
+                Button("Remove Cricket Key", role: .destructive) {
+                    LiveSportsStore.shared.removeCricketAPIKey()
+                    hasCricketKey = false
+                }
+            } else {
+                SecureField("Optional CricketData.org API key", text: $cricketKey)
+                    .textContentType(.password).autocorrectionDisabled().textInputAutocapitalization(.never)
+                if !cricketKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button("Save Cricket Key") {
+                        if LiveSportsStore.shared.saveCricketAPIKey(cricketKey) {
+                            cricketKey = ""
+                            hasCricketKey = true
+                            Task { await LiveSportsStore.shared.refresh(force: true) }
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("Live Sports")
+        } footer: {
+            Text("Optional. Football scores work automatically via ESPN; add a free CricketData.org key for live cricket scores. Favorite teams sync across your devices.")
+        }
+    }
+
+    private var setupSection: some View {
+        Section {
+            Button("Retake Onboarding") {
+                Onboarding.reset(account: StreamyAccount.shared.user?.id)
+            }
+        } header: {
+            Text("Setup")
+        } footer: {
+            Text("Re-runs the first-run setup flow for your streaming services, region, and favorite teams.")
+        }
+    }
+
     private var playbackSection: some View {
         let player = InAppPlayer.shared
         return Section {
@@ -120,7 +186,7 @@ struct SettingsScreen: View {
         } header: {
             Text("Play Inside Streamy")
         } footer: {
-            Text("Off: titles open in the service's own app. On: they play on the service's website inside Streamy, showing just the video, after you sign in once inside Streamy. Passkeys don't work there; use a password or a sign-in code.")
+            Text("Off: titles open in the service's own app. On: YouTube plays natively in AVPlayer; other services attempt native FairPlay handoff and fall back to Streamy's built-in video player after you sign in once.")
         }
     }
 

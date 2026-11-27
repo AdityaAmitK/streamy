@@ -5,6 +5,8 @@ import UserNotifications
 struct StreamyApp: App {
     @NSApplicationDelegateAdaptor(StreamyAppDelegate.self) private var appDelegate
     @State private var workspace = StreamyWorkspace()
+    @AppStorage(LiveSportsStore.menuBarKey) private var menuBarSports = true
+    @AppStorage(LiveSportsStore.favoriteTeamsKey) private var favoriteTeamsRaw = ""
 
     init() {
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -29,6 +31,32 @@ struct StreamyApp: App {
         Settings {
             SettingsView(catalog: workspace.settingsCatalog, store: workspace.activeStore ?? workspace.settingsStore)
         }
+
+        MenuBarExtra(
+            isInserted: Binding(
+                get: { menuBarSports && !favoriteTeamsRaw.isEmpty },
+                set: { menuBarSports = $0 }
+            )
+        ) {
+            LiveSportsMenuBarContent(
+                sports: LiveSportsStore.shared,
+                onOpen: { url, service in
+                    NSApp.activate(ignoringOtherApps: true)
+                    (workspace.activeStore ?? workspace.settingsStore).open(url, in: service)
+                },
+                onOpenStreamy: {
+                    NSApp.activate(ignoringOtherApps: true)
+                    NSApp.windows.first { $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
+                }
+            )
+        } label: {
+            if let live = LiveSportsStore.shared.liveMatches.first {
+                Label(live.tickerText, systemImage: live.sport.symbolName)
+            } else {
+                Image(systemName: "sportscourt")
+            }
+        }
+        .menuBarExtraStyle(.window)
     }
 }
 

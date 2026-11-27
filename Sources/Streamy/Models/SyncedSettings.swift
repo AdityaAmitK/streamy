@@ -4,8 +4,11 @@ import Foundation
 /// and personal API keys stay on each device.
 @MainActor
 final class SyncedSettings: SyncSource {
-    static let stringKeys = ["catalogCountry", "catalogLanguages", "discoveryFilter", "visibleServices", "serviceOrder", Onboarding.accountsKey]
-    static let boolKeys = ["homeShowsSubscriptions", Onboarding.completedKey]
+    static let stringKeys = [
+        "catalogCountry", "catalogLanguages", "discoveryFilter", "visibleServices", "serviceOrder",
+        Onboarding.accountsKey, LiveSportsStore.favoriteTeamsKey,
+    ]
+    static let boolKeys = ["homeShowsSubscriptions", Onboarding.completedKey, LiveSportsStore.enabledKey]
     private static let modifiedKey = "syncedSettingsModified"
     private static let snapshotKey = "syncedSettingsSnapshot"
 

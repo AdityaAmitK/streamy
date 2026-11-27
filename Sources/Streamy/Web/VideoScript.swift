@@ -374,6 +374,7 @@ enum VideoScript {
               break;
             case 'volume': primary.volume = Math.min(1, Math.max(0, value)); primary.muted = false; break;
             case 'mute': primary.muted = !primary.muted; break;
+            case 'rate': primary.playbackRate = Math.min(2, Math.max(0.5, value || 1)); break;
             case 'captions': {
               const tracks = Array.from(primary.textTracks).filter(t => ['captions', 'subtitles'].includes(t.kind));
               if (!tracks.length) return 'Captions are controlled by this service’s player.';

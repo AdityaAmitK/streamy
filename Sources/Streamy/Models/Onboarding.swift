@@ -48,17 +48,36 @@ enum Onboarding {
 
     /// Writes the choices into the settings the rest of the app already reads. Chosen services move to the front of
     /// the sidebar order, keeping their relative order; unchosen ones stay available to turn on later.
-    static func finish(services chosen: [StreamingService], country: String, account: String?, defaults: UserDefaults = .standard) {
+    static func finish(
+        services chosen: [StreamingService],
+        country: String,
+        favoriteTeams: [FavoriteTeam]? = nil,
+        account: String?,
+        defaults: UserDefaults = .standard
+    ) {
         guard !chosen.isEmpty else { return }
         let all = StreamingService.ordered(defaults.string(forKey: "serviceOrder") ?? "")
         let order = chosen + all.filter { !chosen.contains($0) }
         defaults.set(order.map(\.rawValue).joined(separator: ","), forKey: "serviceOrder")
         defaults.set(chosen.map(\.rawValue).joined(separator: ","), forKey: "visibleServices")
         defaults.set(country, forKey: "catalogCountry")
+        if let favoriteTeams {
+            LiveSportsStore.saveFavoriteTeams(favoriteTeams, defaults)
+            defaults.set(!favoriteTeams.isEmpty, forKey: LiveSportsStore.enabledKey)
+        }
         if let account {
             let accounts = onboardedAccounts(defaults)
             if !accounts.contains(account) { defaults.set((accounts + [account]).joined(separator: ","), forKey: accountsKey) }
         }
         defaults.set(true, forKey: completedKey)
+    }
+
+    /// Re-opens first-run onboarding for the active account so setup choices can be reviewed or tested.
+    static func reset(account: String?, defaults: UserDefaults = .standard) {
+        if let account {
+            let remaining = onboardedAccounts(defaults).filter { $0 != account }
+            defaults.set(remaining.joined(separator: ","), forKey: accountsKey)
+        }
+        defaults.set(false, forKey: completedKey)
     }
 }

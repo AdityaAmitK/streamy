@@ -62,6 +62,7 @@ struct SubscriptionsShelf: View {
             _ = favorites.add(title: video.title, service: .youtube, url: video.url, artwork: video.artwork)
         }
         .disabled(favorites.contains(url: video.url))
+        PlayOnDeviceMenu(title: video.title, url: video.url)
         Button("Copy Link", systemImage: "doc.on.doc") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(video.url.absoluteString, forType: .string)

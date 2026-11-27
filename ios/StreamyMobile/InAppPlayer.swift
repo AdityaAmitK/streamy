@@ -77,38 +77,81 @@ final class InAppPlayer {
 struct InAppPlayerScreen: View {
     let session: InAppPlayer.Session
     @State private var model = PlayerPageModel()
+    @State private var hotstarFPS = HotstarFairPlayController()
+    @State private var forceWebPlayer = false
     @State private var controlsVisible = true
     @State private var hideControls: Task<Void, Never>?
     @State private var scrubbing: Double?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var usesNativeYouTube: Bool {
+        !forceWebPlayer && session.service == .youtube && YouTubeStreamResolver.videoID(from: session.url) != nil
+    }
+
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            VStack(spacing: 0) {
-                if !model.videoMode { pageBar }
-                PlayerWebView(url: session.url, model: model)
-                    .ignoresSafeArea(edges: model.videoMode ? .all : [])
+        Group {
+            if usesNativeYouTube {
+                YouTubeNativePlayerScreen(url: session.url) { forceWebPlayer = true }
+            } else {
+                webAndFairPlayBody
             }
-            if model.videoMode {
-                // Taps anywhere show or hide the controls; the page underneath never receives them.
-                Color.clear.contentShape(.rect).ignoresSafeArea()
-                    .onTapGesture { controlsVisible ? (controlsVisible = false) : revealControls() }
-                    .accessibilityHidden(true)
-                if controlsVisible { videoControls.transition(.opacity) }
-                if model.waiting { ProgressView().controlSize(.large).tint(.white) }
-            } else if model.isLoading && model.progress < 0.15 {
-                ProgressView().controlSize(.large)
+        }
+        .preferredColorScheme(.dark)
+        .onDisappear { hotstarFPS.stopNative() }
+    }
+
+    private var webAndFairPlayBody: some View {
+        GeometryReader { geo in
+            let isLandscape = geo.size.width > geo.size.height
+            ZStack {
+                Color.black.ignoresSafeArea()
+                VStack(spacing: 0) {
+                    if !model.videoMode && hotstarFPS.nativePlayer == nil { pageBar }
+                    PlayerWebView(
+                        url: session.url,
+                        model: model,
+                        hotstarFPS: session.service != .youtube ? hotstarFPS : nil
+                    )
+                    .ignoresSafeArea(edges: model.videoMode ? .all : [])
+                    .opacity(hotstarFPS.nativePlayer == nil ? 1 : 0)
+                }
+                if let nativePlayer = hotstarFPS.nativePlayer {
+                    NativeAVPlayerView(player: nativePlayer) {
+                        hotstarFPS.stopNative()
+                        dismiss()
+                    }
+                    .ignoresSafeArea()
+                } else if model.videoMode {
+                    // Taps anywhere show or hide the controls; the page underneath never receives them.
+                    Color.clear.contentShape(.rect).ignoresSafeArea()
+                        .onTapGesture { controlsVisible ? (controlsVisible = false) : revealControls() }
+                        .accessibilityHidden(true)
+                    if controlsVisible { videoControls.transition(.opacity) }
+                    if model.waiting { ProgressView().controlSize(.large).tint(.white) }
+                } else if model.isLoading && model.progress < 0.15 {
+                    ProgressView().controlSize(.large)
+                }
+            }
+            .onAppear {
+                hotstarFPS.serviceHostSuffixes = session.service?.allowedHostSuffixes ?? []
+                model.setLandscape(isLandscape)
+            }
+            .onChange(of: isLandscape) { _, landscape in
+                model.setLandscape(landscape)
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controlsVisible)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: model.videoMode)
-        .preferredColorScheme(.dark)
-        .statusBarHidden(model.videoMode && !controlsVisible)
-        .persistentSystemOverlays(model.videoMode && !controlsVisible ? .hidden : .automatic)
+        .statusBarHidden((model.videoMode && !controlsVisible) || hotstarFPS.nativePlayer != nil)
+        .persistentSystemOverlays((model.videoMode && !controlsVisible) || hotstarFPS.nativePlayer != nil ? .hidden : .automatic)
         .onChange(of: model.videoMode) { _, on in if on { revealControls() } }
         .onChange(of: model.playing) { _, playing in if playing { revealControls() } else { hideControls?.cancel(); controlsVisible = true } }
+        .onChange(of: hotstarFPS.state) { _, newState in
+            if case .playingNative = newState {
+                model.webView?.pauseAllMediaPlayback()
+            }
+        }
     }
 
     // MARK: Page
@@ -123,10 +166,14 @@ struct InAppPlayerScreen: View {
                 .accessibilityLabel("Back")
             VStack(alignment: .leading, spacing: 1) {
                 Text(session.service?.displayName ?? "Streamy").font(.subheadline.weight(.semibold))
-                Text(model.hasVideo ? "Video mode starts when the title plays" : "Sign in or choose what to watch")
+                Text(hotstarFPS.diagnostic ?? (model.hasVideo ? "Video mode starts when the title plays" : "Sign in or choose what to watch"))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
+            Button { model.toggleDesktopFit() } label: {
+                Image(systemName: model.desktopFit ? "plus.magnifyingglass" : "minus.magnifyingglass")
+            }
+            .accessibilityLabel(model.desktopFit ? "Zoom In" : "Zoom Out to Fit")
             Button { model.webView?.reload() } label: { Image(systemName: "arrow.clockwise") }
                 .accessibilityLabel("Reload")
             appButton
@@ -157,32 +204,78 @@ struct InAppPlayerScreen: View {
 
     private var videoControls: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 18) {
-                Button { dismiss() } label: { Image(systemName: "xmark") }
-                    .accessibilityLabel("Close")
-                    .keyboardShortcut(.cancelAction)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.title.isEmpty ? (session.service?.displayName ?? "") : model.title)
-                        .font(.headline).lineLimit(1)
-                    if let service = session.service, !model.title.isEmpty {
-                        Text(service.displayName).font(.caption).foregroundStyle(.white.opacity(0.7))
-                    }
+            HStack(spacing: 12) {
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 36, height: 36)
+                        .background(.ultraThinMaterial, in: Circle())
                 }
-                Spacer(minLength: 12)
+                .accessibilityLabel("Close")
+                .keyboardShortcut(.cancelAction)
+
                 if model.canPictureInPicture {
-                    Button { model.command("pip") } label: { Image(systemName: "pip.enter") }
-                        .accessibilityLabel("Picture in Picture")
+                    Button { model.command("pip") } label: {
+                        Image(systemName: "pip.enter")
+                            .font(.body)
+                            .frame(width: 36, height: 36)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .accessibilityLabel("Picture in Picture")
                 }
-                AirPlayButton().frame(width: 28, height: 28)
-                Button { model.setVideoMode(false) } label: { Image(systemName: "rectangle.on.rectangle") }
-                    .accessibilityLabel("Show the Service's Page")
-                appButton
+
+                AirPlayButton()
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
+
+                Spacer(minLength: 12)
+
+                if model.hasCaptions {
+                    Button {
+                        model.command("captions")
+                        revealControls()
+                    } label: {
+                        Image(systemName: model.captionsEnabled ? "captions.bubble.fill" : "captions.bubble")
+                            .font(.body)
+                            .frame(width: 36, height: 36)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .accessibilityLabel(model.captionsEnabled ? "Turn Off Subtitles" : "Turn On Subtitles")
+                }
+
+                Menu {
+                    Menu("Playback Speed") {
+                        ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                            Button {
+                                model.setPlaybackRate(rate)
+                                revealControls()
+                            } label: {
+                                if abs(model.playbackRate - rate) < 0.01 {
+                                    Label("\(rate.formatted())×", systemImage: "checkmark")
+                                } else {
+                                    Text("\(rate.formatted())×")
+                                }
+                            }
+                        }
+                    }
+                    Button("Show Service Page", systemImage: "rectangle.on.rectangle") { model.setVideoMode(false) }
+                    if let service = session.service {
+                        Button("Open in \(service.displayName) App", systemImage: "arrow.up.forward.app") {
+                            InAppPlayer.shared.openInServiceApp(model.webView?.url ?? session.url)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 36, height: 36)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .accessibilityLabel("More Options")
             }
-            .font(.title3)
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 20)
             .padding(.top, 12)
-            .padding(.bottom, 40)
-            .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom))
+            .padding(.bottom, 32)
+            .background(LinearGradient(colors: [.black.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom))
 
             Spacer()
 
@@ -209,7 +302,7 @@ struct InAppPlayerScreen: View {
                 .padding(.horizontal, 24)
                 .padding(.top, 40)
                 .padding(.bottom, 16)
-                .background(LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom))
+                .background(LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom))
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
@@ -285,10 +378,19 @@ final class PlayerPageModel {
     var duration = 0.0
     var isLive = false
     var canPictureInPicture = false
+    var hasCaptions = false
+    var captionsEnabled = false
+    var playbackRate = 1.0
     /// Only the video shows, under Streamy's controls.
     private(set) var videoMode = false
+    /// Zooms a desktop site out to fit an iPhone screen so login modals and sidebars stay reachable.
+    private(set) var desktopFit = false
+    /// Fill edge-to-edge across the notch only in landscape.
+    private var isLandscape = false
     /// The person chose to see the page: don't switch back on by itself for this video.
     @ObservationIgnored private var pageChosenFor: String?
+    /// Tracks which video already had default subtitles enabled so user toggles are respected.
+    @ObservationIgnored private var captionsAutoEnabledFor: String?
     @ObservationIgnored private var videoKey = ""
     @ObservationIgnored private var frame: WKFrameInfo?
     @ObservationIgnored private var frameArea = 0.0
@@ -314,6 +416,8 @@ final class PlayerPageModel {
         duration = number("duration")
         isLive = state["isLive"] as? Bool ?? false
         canPictureInPicture = state["canPictureInPicture"] as? Bool ?? false
+        hasCaptions = state["hasCaptions"] as? Bool ?? false
+        captionsEnabled = state["captionsEnabled"] as? Bool ?? false
         if let pageTitle = state["pageTitle"] as? String, !pageTitle.isEmpty { title = pageTitle }
 
         let key = (state["pageURL"] as? String ?? "") + "|" + String(Int(duration))
@@ -323,16 +427,55 @@ final class PlayerPageModel {
         let feature = hasVideo && (isLive || duration >= 240) && !muted && number("coverage") > 0.2
         if feature && playing && !videoMode && pageChosenFor != videoKey { setVideoMode(true) }
         if !hasVideo && videoMode { setVideoMode(false) }
+        if videoMode && hasCaptions && !captionsEnabled && captionsAutoEnabledFor != videoKey {
+            captionsAutoEnabledFor = videoKey
+            command("captions")
+        }
+    }
+
+    func setLandscape(_ landscape: Bool) {
+        guard landscape != isLandscape else { return }
+        isLandscape = landscape
+        if videoMode { applyVideoScriptConfig() }
+    }
+
+    func setPlaybackRate(_ rate: Double) {
+        playbackRate = rate
+        command("rate", value: rate)
     }
 
     func setVideoMode(_ on: Bool) {
         guard on != videoMode else { return }
         videoMode = on
         if !on { pageChosenFor = videoKey }
-        // Isolation hides everything on the page except the video and pins it to the whole view.
-        let config: [String: Any] = ["isolate": on, "isolatePlayer": false, "isolateFill": false, "fill": false, "active": true]
+        webView?.scrollView.contentInsetAdjustmentBehavior = on ? .never : .automatic
+        applyVideoScriptConfig()
+    }
+
+    private func applyVideoScriptConfig() {
+        let shouldFill = videoMode && isLandscape
+        let config: [String: Any] = ["isolate": videoMode, "isolatePlayer": false, "isolateFill": shouldFill, "fill": shouldFill, "active": true]
         webView?.callAsyncJavaScript("window.__streamyVideo?.configure(config)", arguments: ["config": config],
                                      in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    func toggleDesktopFit() {
+        desktopFit.toggle()
+        applyDesktopFit()
+    }
+
+    func applyDesktopFit() {
+        let content = desktopFit
+            ? "width=1024, initial-scale=0.38, minimum-scale=0.25, maximum-scale=3.0, user-scalable=yes"
+            : "width=device-width, initial-scale=1.0, minimum-scale=0.25, maximum-scale=3.0, user-scalable=yes"
+        let js = """
+        (() => {
+          let meta = document.querySelector('meta[name="viewport"]');
+          if (!meta) { meta = document.createElement('meta'); meta.name = 'viewport'; document.head.appendChild(meta); }
+          meta.setAttribute('content', content);
+        })();
+        """
+        webView?.callAsyncJavaScript(js, arguments: ["content": content], in: nil, in: .page, completionHandler: nil)
     }
 
     func command(_ action: String, value: Double = 0) {
@@ -352,9 +495,19 @@ private final class VideoMessages: NSObject, WKScriptMessageHandler {
     }
 }
 
+private final class HotstarFairPlayMessages: NSObject, WKScriptMessageHandler {
+    weak var controller: HotstarFairPlayController?
+    init(controller: HotstarFairPlayController) { self.controller = controller }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any] else { return }
+        MainActor.assumeIsolated { self.controller?.receive(body) }
+    }
+}
+
 private struct PlayerWebView: UIViewRepresentable {
     let url: URL
     let model: PlayerPageModel
+    let hotstarFPS: HotstarFairPlayController?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -365,6 +518,8 @@ private struct PlayerWebView: UIViewRepresentable {
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.allowsPictureInPictureMediaPlayback = true
         configuration.allowsAirPlayForMediaPlayback = true
+        // Allow pinch-to-zoom even when desktop sites set user-scalable=no (essential for login/OTP modals on iPhone).
+        configuration.ignoresViewportScaleLimits = true
         // The services' desktop sites play in the browser; their phone sites only point to the app.
         configuration.defaultWebpagePreferences.preferredContentMode = .desktop
         configuration.preferences.isElementFullscreenEnabled = true
@@ -373,6 +528,10 @@ private struct PlayerWebView: UIViewRepresentable {
         configuration.userContentController.addUserScript(VideoScript.userScript())
         configuration.userContentController.addUserScript(WKUserScript(source: scriptConfig, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient))
         configuration.userContentController.add(VideoMessages(model: model), contentWorld: .defaultClient, name: VideoScript.messageName)
+        if let hotstarFPS {
+            configuration.userContentController.addUserScript(HotstarFairPlayProbe.userScript())
+            configuration.userContentController.add(HotstarFairPlayMessages(controller: hotstarFPS), contentWorld: .page, name: HotstarFairPlayProbe.messageName)
+        }
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.customUserAgent = ServiceWebController.userAgent
@@ -382,7 +541,7 @@ private struct PlayerWebView: UIViewRepresentable {
         webView.uiDelegate = context.coordinator
         webView.backgroundColor = .black
         webView.isOpaque = false
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
         model.webView = webView
         model.observations = [
             webView.observe(\.estimatedProgress) { view, _ in MainActor.assumeIsolated { model.progress = view.estimatedProgress } },
@@ -400,6 +559,7 @@ private struct PlayerWebView: UIViewRepresentable {
         webView.pauseAllMediaPlayback()
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: VideoScript.messageName, contentWorld: .defaultClient)
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: HotstarFairPlayProbe.messageName, contentWorld: .page)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
