@@ -160,8 +160,8 @@ struct FavoriteTeamsPicker: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(selection) { team in
-                    HStack(spacing: 5) {
-                        Image(systemName: team.sport.symbolName).font(.caption2)
+                    HStack(spacing: 6) {
+                        TeamLogoView(url: team.logoURL, fallbackSymbol: team.sport.symbolName, size: 16)
                         Text(team.name).font(.callout.weight(.medium)).lineLimit(1)
                         Button { remove(team) } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -197,6 +197,36 @@ struct FavoriteTeamsPicker: View {
     }
 }
 
+private struct TeamLogoView: View {
+    let url: URL?
+    let fallbackSymbol: String
+    let size: CGFloat
+
+    var body: some View {
+        Group {
+            if let url {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFit()
+                    } else {
+                        fallbackIcon
+                    }
+                }
+            } else {
+                fallbackIcon
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    private var fallbackIcon: some View {
+        Image(systemName: fallbackSymbol)
+            .font(.system(size: size * 0.55, weight: .semibold))
+            .foregroundStyle(Color.accentColor)
+    }
+}
+
 private struct TeamTile: View {
     let team: FavoriteTeam
     let selected: Bool
@@ -206,11 +236,9 @@ private struct TeamTile: View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         Button(action: toggle) {
             HStack(spacing: 10) {
-                Image(systemName: team.sport.symbolName)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(selected ? Color.white : Color.accentColor)
-                    .frame(width: 30, height: 30)
-                    .background(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color.accentColor.opacity(0.12)), in: Circle())
+                TeamLogoView(url: team.logoURL, fallbackSymbol: team.sport.symbolName, size: 28)
+                    .padding(3)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(team.name).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
                     Text(team.leagueHint).font(.caption).foregroundStyle(.secondary).lineLimit(1)

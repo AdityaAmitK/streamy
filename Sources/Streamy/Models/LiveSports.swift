@@ -27,14 +27,16 @@ struct FavoriteTeam: Identifiable, Hashable, Codable, Sendable {
     let sport: SportKind
     let leagueHint: String
     let aliases: [String]
+    let logoURL: URL?
 
-    init(id: String, name: String, shortName: String, sport: SportKind, leagueHint: String, aliases: [String] = []) {
+    init(id: String, name: String, shortName: String, sport: SportKind, leagueHint: String, aliases: [String] = [], logo: String? = nil) {
         self.id = id
         self.name = name
         self.shortName = shortName
         self.sport = sport
         self.leagueHint = leagueHint
         self.aliases = aliases
+        self.logoURL = logo.flatMap(URL.init(string:))
     }
 
     static func custom(name: String, sport: SportKind) -> FavoriteTeam {
@@ -77,63 +79,63 @@ struct FavoriteTeam: Identifiable, Hashable, Codable, Sendable {
 
     static let catalog: [FavoriteTeam] = [
         // Premier League
-        FavoriteTeam(id: "arsenal", name: "Arsenal", shortName: "ARS", sport: .football, leagueHint: "Premier League", aliases: ["Arsenal FC"]),
-        FavoriteTeam(id: "chelsea", name: "Chelsea", shortName: "CHE", sport: .football, leagueHint: "Premier League", aliases: ["Chelsea FC"]),
-        FavoriteTeam(id: "liverpool", name: "Liverpool", shortName: "LIV", sport: .football, leagueHint: "Premier League", aliases: ["Liverpool FC"]),
-        FavoriteTeam(id: "man-city", name: "Manchester City", shortName: "MCI", sport: .football, leagueHint: "Premier League", aliases: ["Man City", "Manchester City FC"]),
-        FavoriteTeam(id: "man-utd", name: "Manchester United", shortName: "MUN", sport: .football, leagueHint: "Premier League", aliases: ["Man United", "Man Utd", "Manchester Utd"]),
-        FavoriteTeam(id: "tottenham", name: "Tottenham Hotspur", shortName: "TOT", sport: .football, leagueHint: "Premier League", aliases: ["Tottenham", "Spurs"]),
-        FavoriteTeam(id: "newcastle", name: "Newcastle United", shortName: "NEW", sport: .football, leagueHint: "Premier League", aliases: ["Newcastle"]),
-        FavoriteTeam(id: "aston-villa", name: "Aston Villa", shortName: "AVL", sport: .football, leagueHint: "Premier League"),
+        FavoriteTeam(id: "arsenal", name: "Arsenal", shortName: "ARS", sport: .football, leagueHint: "Premier League", aliases: ["Arsenal FC"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/359.png"),
+        FavoriteTeam(id: "chelsea", name: "Chelsea", shortName: "CHE", sport: .football, leagueHint: "Premier League", aliases: ["Chelsea FC"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/363.png"),
+        FavoriteTeam(id: "liverpool", name: "Liverpool", shortName: "LIV", sport: .football, leagueHint: "Premier League", aliases: ["Liverpool FC"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/364.png"),
+        FavoriteTeam(id: "man-city", name: "Manchester City", shortName: "MCI", sport: .football, leagueHint: "Premier League", aliases: ["Man City", "Manchester City FC"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/382.png"),
+        FavoriteTeam(id: "man-utd", name: "Manchester United", shortName: "MUN", sport: .football, leagueHint: "Premier League", aliases: ["Man United", "Man Utd", "Manchester Utd"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/360.png"),
+        FavoriteTeam(id: "tottenham", name: "Tottenham Hotspur", shortName: "TOT", sport: .football, leagueHint: "Premier League", aliases: ["Tottenham", "Spurs"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/367.png"),
+        FavoriteTeam(id: "newcastle", name: "Newcastle United", shortName: "NEW", sport: .football, leagueHint: "Premier League", aliases: ["Newcastle"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/361.png"),
+        FavoriteTeam(id: "aston-villa", name: "Aston Villa", shortName: "AVL", sport: .football, leagueHint: "Premier League", logo: "https://a.espncdn.com/i/teamlogos/soccer/500/362.png"),
         // La Liga & Europe
-        FavoriteTeam(id: "real-madrid", name: "Real Madrid", shortName: "RMA", sport: .football, leagueHint: "La Liga", aliases: ["Real Madrid CF"]),
-        FavoriteTeam(id: "barcelona", name: "Barcelona", shortName: "BAR", sport: .football, leagueHint: "La Liga", aliases: ["FC Barcelona", "Barca"]),
-        FavoriteTeam(id: "atletico", name: "Atlético Madrid", shortName: "ATM", sport: .football, leagueHint: "La Liga", aliases: ["Atletico Madrid", "Atletico de Madrid"]),
-        FavoriteTeam(id: "bayern", name: "Bayern Munich", shortName: "BAY", sport: .football, leagueHint: "Bundesliga", aliases: ["FC Bayern Munich", "Bayern München", "FC Bayern München"]),
-        FavoriteTeam(id: "dortmund", name: "Borussia Dortmund", shortName: "BVB", sport: .football, leagueHint: "Bundesliga", aliases: ["Dortmund"]),
-        FavoriteTeam(id: "leverkusen", name: "Bayer Leverkusen", shortName: "B04", sport: .football, leagueHint: "Bundesliga", aliases: ["Leverkusen"]),
-        FavoriteTeam(id: "psg", name: "Paris Saint-Germain", shortName: "PSG", sport: .football, leagueHint: "Ligue 1", aliases: ["PSG", "Paris SG"]),
-        FavoriteTeam(id: "inter-milan", name: "Inter Milan", shortName: "INT", sport: .football, leagueHint: "Serie A", aliases: ["Internazionale", "FC Internazionale Milano", "Inter"]),
-        FavoriteTeam(id: "ac-milan", name: "AC Milan", shortName: "ACM", sport: .football, leagueHint: "Serie A", aliases: ["Milan"]),
-        FavoriteTeam(id: "juventus", name: "Juventus", shortName: "JUV", sport: .football, leagueHint: "Serie A"),
-        FavoriteTeam(id: "napoli", name: "Napoli", shortName: "NAP", sport: .football, leagueHint: "Serie A", aliases: ["SSC Napoli"]),
-        FavoriteTeam(id: "inter-miami", name: "Inter Miami", shortName: "MIA", sport: .football, leagueHint: "MLS", aliases: ["Inter Miami CF"]),
-        FavoriteTeam(id: "al-nassr", name: "Al Nassr", shortName: "NAS", sport: .football, leagueHint: "Saudi Pro League", aliases: ["Al-Nassr"]),
+        FavoriteTeam(id: "real-madrid", name: "Real Madrid", shortName: "RMA", sport: .football, leagueHint: "La Liga", aliases: ["Real Madrid CF"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/86.png"),
+        FavoriteTeam(id: "barcelona", name: "Barcelona", shortName: "BAR", sport: .football, leagueHint: "La Liga", aliases: ["FC Barcelona", "Barca"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/83.png"),
+        FavoriteTeam(id: "atletico", name: "Atlético Madrid", shortName: "ATM", sport: .football, leagueHint: "La Liga", aliases: ["Atletico Madrid", "Atletico de Madrid"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/1068.png"),
+        FavoriteTeam(id: "bayern", name: "Bayern Munich", shortName: "BAY", sport: .football, leagueHint: "Bundesliga", aliases: ["FC Bayern Munich", "Bayern München", "FC Bayern München"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/132.png"),
+        FavoriteTeam(id: "dortmund", name: "Borussia Dortmund", shortName: "BVB", sport: .football, leagueHint: "Bundesliga", aliases: ["Dortmund"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/124.png"),
+        FavoriteTeam(id: "leverkusen", name: "Bayer Leverkusen", shortName: "B04", sport: .football, leagueHint: "Bundesliga", aliases: ["Leverkusen"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/131.png"),
+        FavoriteTeam(id: "psg", name: "Paris Saint-Germain", shortName: "PSG", sport: .football, leagueHint: "Ligue 1", aliases: ["PSG", "Paris SG"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/160.png"),
+        FavoriteTeam(id: "inter-milan", name: "Inter Milan", shortName: "INT", sport: .football, leagueHint: "Serie A", aliases: ["Internazionale", "FC Internazionale Milano", "Inter"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/110.png"),
+        FavoriteTeam(id: "ac-milan", name: "AC Milan", shortName: "ACM", sport: .football, leagueHint: "Serie A", aliases: ["Milan"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/103.png"),
+        FavoriteTeam(id: "juventus", name: "Juventus", shortName: "JUV", sport: .football, leagueHint: "Serie A", logo: "https://a.espncdn.com/i/teamlogos/soccer/500/111.png"),
+        FavoriteTeam(id: "napoli", name: "Napoli", shortName: "NAP", sport: .football, leagueHint: "Serie A", aliases: ["SSC Napoli"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/114.png"),
+        FavoriteTeam(id: "inter-miami", name: "Inter Miami", shortName: "MIA", sport: .football, leagueHint: "MLS", aliases: ["Inter Miami CF"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/20232.png"),
+        FavoriteTeam(id: "al-nassr", name: "Al Nassr", shortName: "NAS", sport: .football, leagueHint: "Saudi Pro League", aliases: ["Al-Nassr"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/817.png"),
         // ISL & Football National Teams
-        FavoriteTeam(id: "mohun-bagan", name: "Mohun Bagan SG", shortName: "MBSG", sport: .football, leagueHint: "ISL", aliases: ["Mohun Bagan", "Mohun Bagan Super Giant"]),
-        FavoriteTeam(id: "mumbai-city", name: "Mumbai City", shortName: "MCFC", sport: .football, leagueHint: "ISL", aliases: ["Mumbai City FC"]),
-        FavoriteTeam(id: "bengaluru-fc", name: "Bengaluru FC", shortName: "BFC", sport: .football, leagueHint: "ISL", aliases: ["Bengaluru"]),
-        FavoriteTeam(id: "kerala-blasters", name: "Kerala Blasters", shortName: "KBFC", sport: .football, leagueHint: "ISL"),
-        FavoriteTeam(id: "india-football", name: "India", shortName: "IND", sport: .football, leagueHint: "International"),
-        FavoriteTeam(id: "argentina-football", name: "Argentina", shortName: "ARG", sport: .football, leagueHint: "International"),
-        FavoriteTeam(id: "brazil-football", name: "Brazil", shortName: "BRA", sport: .football, leagueHint: "International"),
-        FavoriteTeam(id: "england-football", name: "England", shortName: "ENG", sport: .football, leagueHint: "International"),
-        FavoriteTeam(id: "spain-football", name: "Spain", shortName: "ESP", sport: .football, leagueHint: "International"),
-        FavoriteTeam(id: "france-football", name: "France", shortName: "FRA", sport: .football, leagueHint: "International"),
-        FavoriteTeam(id: "portugal-football", name: "Portugal", shortName: "POR", sport: .football, leagueHint: "International"),
-        FavoriteTeam(id: "germany-football", name: "Germany", shortName: "GER", sport: .football, leagueHint: "International"),
+        FavoriteTeam(id: "mohun-bagan", name: "Mohun Bagan SG", shortName: "MBSG", sport: .football, leagueHint: "ISL", aliases: ["Mohun Bagan", "Mohun Bagan Super Giant"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/20774.png"),
+        FavoriteTeam(id: "mumbai-city", name: "Mumbai City", shortName: "MCFC", sport: .football, leagueHint: "ISL", aliases: ["Mumbai City FC"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/18002.png"),
+        FavoriteTeam(id: "bengaluru-fc", name: "Bengaluru FC", shortName: "BFC", sport: .football, leagueHint: "ISL", aliases: ["Bengaluru"], logo: "https://a.espncdn.com/i/teamlogos/soccer/500/18851.png"),
+        FavoriteTeam(id: "kerala-blasters", name: "Kerala Blasters", shortName: "KBFC", sport: .football, leagueHint: "ISL", logo: "https://a.espncdn.com/i/teamlogos/soccer/500/17997.png"),
+        FavoriteTeam(id: "india-football", name: "India", shortName: "IND", sport: .football, leagueHint: "International", logo: "https://a.espncdn.com/i/teamlogos/countries/500/ind.png"),
+        FavoriteTeam(id: "argentina-football", name: "Argentina", shortName: "ARG", sport: .football, leagueHint: "International", logo: "https://a.espncdn.com/i/teamlogos/countries/500/arg.png"),
+        FavoriteTeam(id: "brazil-football", name: "Brazil", shortName: "BRA", sport: .football, leagueHint: "International", logo: "https://a.espncdn.com/i/teamlogos/countries/500/bra.png"),
+        FavoriteTeam(id: "england-football", name: "England", shortName: "ENG", sport: .football, leagueHint: "International", logo: "https://a.espncdn.com/i/teamlogos/countries/500/eng.png"),
+        FavoriteTeam(id: "spain-football", name: "Spain", shortName: "ESP", sport: .football, leagueHint: "International", logo: "https://a.espncdn.com/i/teamlogos/countries/500/esp.png"),
+        FavoriteTeam(id: "france-football", name: "France", shortName: "FRA", sport: .football, leagueHint: "International", logo: "https://a.espncdn.com/i/teamlogos/countries/500/fra.png"),
+        FavoriteTeam(id: "portugal-football", name: "Portugal", shortName: "POR", sport: .football, leagueHint: "International", logo: "https://a.espncdn.com/i/teamlogos/countries/500/por.png"),
+        FavoriteTeam(id: "germany-football", name: "Germany", shortName: "GER", sport: .football, leagueHint: "International", logo: "https://a.espncdn.com/i/teamlogos/countries/500/ger.png"),
 
         // Cricket International
-        FavoriteTeam(id: "india-cricket", name: "India", shortName: "IND", sport: .cricket, leagueHint: "International", aliases: ["India", "IND", "India Women"]),
-        FavoriteTeam(id: "australia-cricket", name: "Australia", shortName: "AUS", sport: .cricket, leagueHint: "International", aliases: ["Australia", "AUS"]),
-        FavoriteTeam(id: "england-cricket", name: "England", shortName: "ENG", sport: .cricket, leagueHint: "International", aliases: ["England", "ENG"]),
-        FavoriteTeam(id: "south-africa-cricket", name: "South Africa", shortName: "SA", sport: .cricket, leagueHint: "International", aliases: ["South Africa", "RSA"]),
-        FavoriteTeam(id: "new-zealand-cricket", name: "New Zealand", shortName: "NZ", sport: .cricket, leagueHint: "International", aliases: ["New Zealand", "NZ"]),
-        FavoriteTeam(id: "pakistan-cricket", name: "Pakistan", shortName: "PAK", sport: .cricket, leagueHint: "International", aliases: ["Pakistan", "PAK"]),
-        FavoriteTeam(id: "sri-lanka-cricket", name: "Sri Lanka", shortName: "SL", sport: .cricket, leagueHint: "International", aliases: ["Sri Lanka", "SL"]),
-        FavoriteTeam(id: "west-indies-cricket", name: "West Indies", shortName: "WI", sport: .cricket, leagueHint: "International", aliases: ["West Indies", "WI"]),
-        FavoriteTeam(id: "afghanistan-cricket", name: "Afghanistan", shortName: "AFG", sport: .cricket, leagueHint: "International", aliases: ["Afghanistan", "AFG"]),
+        FavoriteTeam(id: "india-cricket", name: "India", shortName: "IND", sport: .cricket, leagueHint: "International", aliases: ["India", "IND", "India Women"], logo: "https://a.espncdn.com/i/teamlogos/countries/500/ind.png"),
+        FavoriteTeam(id: "australia-cricket", name: "Australia", shortName: "AUS", sport: .cricket, leagueHint: "International", aliases: ["Australia", "AUS"], logo: "https://a.espncdn.com/i/teamlogos/countries/500/aus.png"),
+        FavoriteTeam(id: "england-cricket", name: "England", shortName: "ENG", sport: .cricket, leagueHint: "International", aliases: ["England", "ENG"], logo: "https://a.espncdn.com/i/teamlogos/countries/500/eng.png"),
+        FavoriteTeam(id: "south-africa-cricket", name: "South Africa", shortName: "SA", sport: .cricket, leagueHint: "International", aliases: ["South Africa", "RSA"], logo: "https://a.espncdn.com/i/teamlogos/countries/500/rsa.png"),
+        FavoriteTeam(id: "new-zealand-cricket", name: "New Zealand", shortName: "NZ", sport: .cricket, leagueHint: "International", aliases: ["New Zealand", "NZ"], logo: "https://a.espncdn.com/i/teamlogos/countries/500/nzl.png"),
+        FavoriteTeam(id: "pakistan-cricket", name: "Pakistan", shortName: "PAK", sport: .cricket, leagueHint: "International", aliases: ["Pakistan", "PAK"], logo: "https://a.espncdn.com/i/teamlogos/countries/500/pak.png"),
+        FavoriteTeam(id: "sri-lanka-cricket", name: "Sri Lanka", shortName: "SL", sport: .cricket, leagueHint: "International", aliases: ["Sri Lanka", "SL"], logo: "https://a.espncdn.com/i/teamlogos/countries/500/sri.png"),
+        FavoriteTeam(id: "west-indies-cricket", name: "West Indies", shortName: "WI", sport: .cricket, leagueHint: "International", aliases: ["West Indies", "WI"], logo: "https://a.espncdn.com/i/teamlogos/cricket/500/4.png"),
+        FavoriteTeam(id: "afghanistan-cricket", name: "Afghanistan", shortName: "AFG", sport: .cricket, leagueHint: "International", aliases: ["Afghanistan", "AFG"], logo: "https://a.espncdn.com/i/teamlogos/countries/500/afg.png"),
         // IPL
-        FavoriteTeam(id: "mi", name: "Mumbai Indians", shortName: "MI", sport: .cricket, leagueHint: "IPL", aliases: ["Mumbai Indians", "MI"]),
-        FavoriteTeam(id: "csk", name: "Chennai Super Kings", shortName: "CSK", sport: .cricket, leagueHint: "IPL", aliases: ["Chennai Super Kings", "CSK"]),
-        FavoriteTeam(id: "rcb", name: "Royal Challengers Bengaluru", shortName: "RCB", sport: .cricket, leagueHint: "IPL", aliases: ["Royal Challengers Bangalore", "Royal Challengers Bengaluru", "RCB"]),
-        FavoriteTeam(id: "kkr", name: "Kolkata Knight Riders", shortName: "KKR", sport: .cricket, leagueHint: "IPL", aliases: ["Kolkata Knight Riders", "KKR"]),
-        FavoriteTeam(id: "srh", name: "Sunrisers Hyderabad", shortName: "SRH", sport: .cricket, leagueHint: "IPL", aliases: ["Sunrisers Hyderabad", "SRH"]),
-        FavoriteTeam(id: "rr", name: "Rajasthan Royals", shortName: "RR", sport: .cricket, leagueHint: "IPL", aliases: ["Rajasthan Royals", "RR"]),
-        FavoriteTeam(id: "dc", name: "Delhi Capitals", shortName: "DC", sport: .cricket, leagueHint: "IPL", aliases: ["Delhi Capitals", "DC"]),
-        FavoriteTeam(id: "pbks", name: "Punjab Kings", shortName: "PBKS", sport: .cricket, leagueHint: "IPL", aliases: ["Punjab Kings", "PBKS"]),
-        FavoriteTeam(id: "gt", name: "Gujarat Titans", shortName: "GT", sport: .cricket, leagueHint: "IPL", aliases: ["Gujarat Titans", "GT"]),
-        FavoriteTeam(id: "lsg", name: "Lucknow Super Giants", shortName: "LSG", sport: .cricket, leagueHint: "IPL", aliases: ["Lucknow Super Giants", "LSG"]),
+        FavoriteTeam(id: "mi", name: "Mumbai Indians", shortName: "MI", sport: .cricket, leagueHint: "IPL", aliases: ["Mumbai Indians", "MI"], logo: "https://scores.iplt20.com/ipl/teamlogos/MI.png"),
+        FavoriteTeam(id: "csk", name: "Chennai Super Kings", shortName: "CSK", sport: .cricket, leagueHint: "IPL", aliases: ["Chennai Super Kings", "CSK"], logo: "https://scores.iplt20.com/ipl/teamlogos/CSK.png"),
+        FavoriteTeam(id: "rcb", name: "Royal Challengers Bengaluru", shortName: "RCB", sport: .cricket, leagueHint: "IPL", aliases: ["Royal Challengers Bangalore", "Royal Challengers Bengaluru", "RCB"], logo: "https://scores.iplt20.com/ipl/teamlogos/RCB.png"),
+        FavoriteTeam(id: "kkr", name: "Kolkata Knight Riders", shortName: "KKR", sport: .cricket, leagueHint: "IPL", aliases: ["Kolkata Knight Riders", "KKR"], logo: "https://scores.iplt20.com/ipl/teamlogos/KKR.png"),
+        FavoriteTeam(id: "srh", name: "Sunrisers Hyderabad", shortName: "SRH", sport: .cricket, leagueHint: "IPL", aliases: ["Sunrisers Hyderabad", "SRH"], logo: "https://scores.iplt20.com/ipl/teamlogos/SRH.png"),
+        FavoriteTeam(id: "rr", name: "Rajasthan Royals", shortName: "RR", sport: .cricket, leagueHint: "IPL", aliases: ["Rajasthan Royals", "RR"], logo: "https://scores.iplt20.com/ipl/teamlogos/RR.png"),
+        FavoriteTeam(id: "dc", name: "Delhi Capitals", shortName: "DC", sport: .cricket, leagueHint: "IPL", aliases: ["Delhi Capitals", "DC"], logo: "https://scores.iplt20.com/ipl/teamlogos/DC.png"),
+        FavoriteTeam(id: "pbks", name: "Punjab Kings", shortName: "PBKS", sport: .cricket, leagueHint: "IPL", aliases: ["Punjab Kings", "PBKS"], logo: "https://scores.iplt20.com/ipl/teamlogos/PBKS.png"),
+        FavoriteTeam(id: "gt", name: "Gujarat Titans", shortName: "GT", sport: .cricket, leagueHint: "IPL", aliases: ["Gujarat Titans", "GT"], logo: "https://scores.iplt20.com/ipl/teamlogos/GT.png"),
+        FavoriteTeam(id: "lsg", name: "Lucknow Super Giants", shortName: "LSG", sport: .cricket, leagueHint: "IPL", aliases: ["Lucknow Super Giants", "LSG"], logo: "https://scores.iplt20.com/ipl/teamlogos/LSG.png"),
     ]
 
     static func byID(_ id: String) -> FavoriteTeam? {
@@ -188,15 +190,22 @@ struct LiveSportsMatch: Identifiable, Hashable, Codable, Sendable {
         let comp = competition.lowercased()
 
         // Football rights in India
-        if slug.hasPrefix("eng.1") || comp.contains("premier league") { return .jiohotstar }
-        if slug.hasPrefix("uefa.") || comp.contains("champions league") || comp.contains("europa league") || comp.contains("conference league") { return .sonyliv }
-        if slug.hasPrefix("ger.") || comp.contains("bundesliga") { return .sonyliv }
-        if slug.hasPrefix("eng.fa") || comp.contains("fa cup") { return .sonyliv }
-        if slug.hasPrefix("esp.") || comp.contains("la liga") || comp.contains("laliga") || comp.contains("copa del rey") { return .fancode }
-        if slug.hasPrefix("eng.league_cup") || slug.hasPrefix("eng.2") || comp.contains("carabao") || comp.contains("efl") { return .fancode }
-        if slug.hasPrefix("ind.") || comp.contains("indian super league") || comp.contains("isl") { return .jiohotstar }
-        if slug.hasPrefix("ita.") || comp.contains("serie a") { return .fancode }
-        if slug.hasPrefix("fra.") || comp.contains("ligue 1") { return .fancode }
+        if slug.contains("premier-league") || slug.hasPrefix("eng.1") || comp.contains("premier league") { return .jiohotstar }
+        if slug.contains("uefa") || slug.contains("champions-league") || slug.contains("europa-league") || slug.contains("conference-league")
+            || comp.contains("champions league") || comp.contains("europa league") || comp.contains("conference league") { return .sonyliv }
+        if slug.contains("bundesliga") || slug.hasPrefix("ger.") || comp.contains("bundesliga") { return .sonyliv }
+        if slug.contains("fa-cup") || slug.hasPrefix("eng.fa") || comp.contains("fa cup") { return .sonyliv }
+        if slug.contains("laliga") || slug.contains("la-liga") || slug.contains("copa-del-rey") || slug.hasPrefix("esp.")
+            || comp.contains("la liga") || comp.contains("laliga") || comp.contains("copa del rey") { return .fancode }
+        if slug.contains("carabao") || slug.contains("efl") || slug.hasPrefix("eng.league_cup") || slug.hasPrefix("eng.2")
+            || comp.contains("carabao") || comp.contains("efl") { return .fancode }
+        if slug.contains("indian-super-league") || slug.hasPrefix("ind.") || comp.contains("indian super league") || comp.contains("isl") { return .jiohotstar }
+        if slug.contains("serie-a") || slug.hasPrefix("ita.") || comp.contains("serie a") { return .fancode }
+        if slug.contains("ligue-1") || slug.hasPrefix("fra.") || comp.contains("ligue 1") { return .fancode }
+        if slug.contains("nations-league") || slug.contains("euro") || slug.contains("friendly") || slug.contains("friendlies")
+            || comp.contains("nations league") || comp.contains("friendly") { return .sonyliv }
+        if slug.contains("saudi") || comp.contains("saudi") { return .sonyliv }
+        if slug.contains("mls") || comp.contains("mls") { return .fancode }
 
         // Cricket rights in India
         if sport == .cricket {
@@ -411,6 +420,9 @@ final class LiveSportsStore {
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let isoFallback = ISO8601DateFormatter()
+        let espnShortDate = DateFormatter()
+        espnShortDate.locale = Locale(identifier: "en_US_POSIX")
+        espnShortDate.dateFormat = "yyyy-MM-dd'T'HH:mmX"
         let timeFmt = DateFormatter()
         timeFmt.dateStyle = .none
         timeFmt.timeStyle = .short
@@ -442,7 +454,7 @@ final class LiveSportsStore {
             let state: LiveSportsMatch.MatchState = rawState == "in" ? .live : (rawState == "post" ? .finished : .upcoming)
 
             let dateStr = (event["date"] as? String) ?? ""
-            let startDate = iso.date(from: dateStr) ?? isoFallback.date(from: dateStr)
+            let startDate = iso.date(from: dateStr) ?? isoFallback.date(from: dateStr) ?? espnShortDate.date(from: dateStr)
             // Keep finished matches only if they ended recently (within 6 hours).
             if state == .finished, let startDate, now.timeIntervalSince(startDate) > 6 * 3600 { continue }
 
@@ -466,7 +478,10 @@ final class LiveSportsStore {
             let league = (event["league"] as? [String: Any]) ?? [:]
             let seasonSlug = (event["season"] as? [String: Any])?["slug"] as? String ?? ""
             let competitionSlug = (league["slug"] as? String) ?? (comp["league"] as? [String: Any])?["slug"] as? String ?? seasonSlug
-            let competitionName = (league["name"] as? String) ?? (league["abbreviation"] as? String) ?? (event["shortName"] as? String) ?? "Football"
+            let competitionName = (league["name"] as? String)
+                ?? (league["abbreviation"] as? String)
+                ?? Self.displayCompetitionName(fromSlug: competitionSlug)
+                ?? "Football"
 
             let homeShort = (homeTeamDict["abbreviation"] as? String) ?? String(homeName.prefix(3)).uppercased()
             let awayShort = (awayTeamDict["abbreviation"] as? String) ?? String(awayName.prefix(3)).uppercased()
@@ -493,6 +508,27 @@ final class LiveSportsStore {
             ))
         }
         return results
+    }
+
+    private nonisolated static func displayCompetitionName(fromSlug slug: String) -> String? {
+        let lower = slug.lowercased()
+        guard !lower.isEmpty else { return nil }
+        if lower.contains("premier-league") { return "Premier League" }
+        if lower.contains("laliga") || lower.contains("la-liga") { return "La Liga" }
+        if lower.contains("champions-league") { return "UEFA Champions League" }
+        if lower.contains("europa-league") { return "UEFA Europa League" }
+        if lower.contains("conference-league") { return "UEFA Conference League" }
+        if lower.contains("bundesliga") { return "Bundesliga" }
+        if lower.contains("serie-a") { return "Serie A" }
+        if lower.contains("ligue-1") { return "Ligue 1" }
+        if lower.contains("fa-cup") { return "FA Cup" }
+        if lower.contains("carabao") { return "Carabao Cup" }
+        if lower.contains("indian-super-league") { return "ISL" }
+        if lower.contains("friendly") || lower.contains("friendlies") { return "International Friendly" }
+        // Strip leading season year prefix like "2026-27-" or "2026-"
+        let stripped = slug.replacingOccurrences(of: #"^\d{4}(-\d{2,4})?-"#, with: "", options: .regularExpression)
+        let cleaned = stripped.replacingOccurrences(of: "-", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned.capitalized
     }
 
     // MARK: - CricketData.org (Optional API Key)
