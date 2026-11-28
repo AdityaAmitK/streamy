@@ -53,6 +53,7 @@ node -e '
   process.stdout.write(JSON.stringify({ name: p.name, productName: p.productName, version: p.version, main: p.main, private: true }, null, 2) + "\n");
 ' "$HOST/package.json" > "$RES/package.json"
 cp -R "$REPO/Resources/SonyLIV" "$RES/vendor/SonyLIV"
+cp -R "$REPO/Resources/AdGuard" "$RES/vendor/AdGuard"
 cp "$HOST/build/native/streamy-display-cover" "$APP/Contents/MacOS/streamy-display-cover"
 cp "$REPO/Resources/AppIcon.icns" "$APP/Contents/Resources/electron.icns"
 

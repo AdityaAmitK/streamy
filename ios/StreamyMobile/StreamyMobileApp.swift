@@ -19,6 +19,7 @@ final class MobileWorkspace {
         StreamyAccount.shared.beforeSignOut = { await AccountSync.shared.prepareForSignOut() }
         PlayRequests.open = { NativePlayback.open($0) }
         PlayRequests.startListening()
+        AdGuardBlocker.shared.warmUp()
     }
 
     /// Follows the signed-in account: its data syncs live, and this device is listed as a "Play On" target.

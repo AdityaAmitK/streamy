@@ -14,6 +14,7 @@ struct StreamyApp: App {
         var equivalents = UserDefaults.standard.dictionary(forKey: "NSUserKeyEquivalents") as? [String: String] ?? [:]
         for title in ["Enter Full Screen", "Exit Full Screen"] where equivalents[title] == "@~^f" { equivalents.removeValue(forKey: title) }
         UserDefaults.standard.set(equivalents, forKey: "NSUserKeyEquivalents")
+        AdGuardBlocker.shared.warmUp()
     }
 
     var body: some Scene {

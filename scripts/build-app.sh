@@ -57,6 +57,7 @@ ditto "$BIN_DIR/Sparkle.framework" "$APP_DIR/Contents/Frameworks/Sparkle.framewo
 cp "$ROOT/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 cp -R "$ROOT/Resources/ServiceIcons" "$APP_DIR/Contents/Resources/"
 cp -R "$ROOT/Resources/SonyLIV" "$APP_DIR/Contents/Resources/"
+cp -R "$ROOT/Resources/AdGuard" "$APP_DIR/Contents/Resources/"
 if [[ "$WITH_PLAYER" == "1" ]]; then
   # ditto keeps the player's signatures, symlinks, and castLabs .sig files exactly as signed.
   mkdir -p "$APP_DIR/Contents/Helpers"

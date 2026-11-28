@@ -427,6 +427,65 @@ enum VideoScript {
       document.addEventListener('scroll', scheduleScan, { capture: true, passive: true });
       new MutationObserver(scheduleScan).observe(root, { childList: true, subtree: true });
 
+      // ZEE5's web player drops or double-handles keyboard shortcuts in WebKit when focus leaves its player wrapper.
+      // Handle standard playback keys reliably in capture phase whenever a video is active and focus isn't in a text field.
+      const host = (location.hostname || '').toLowerCase();
+      if (host === 'zee5.com' || host.endsWith('.zee5.com')) {
+        window.addEventListener('keydown', event => {
+          if (!primary || event.metaKey || event.ctrlKey || event.altKey) return;
+          const target = event.target;
+          if (target instanceof HTMLElement) {
+            const tag = target.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
+          }
+          const key = event.key;
+          const lower = key.length === 1 ? key.toLowerCase() : key;
+          let handled = true;
+          switch (lower) {
+            case ' ':
+            case 'k':
+              void command('toggle');
+              break;
+            case 'ArrowLeft':
+            case 'j':
+              void command('seek', -10);
+              break;
+            case 'ArrowRight':
+            case 'l':
+              void command('seek', 10);
+              break;
+            case 'ArrowUp':
+              void command('volume', Math.min(1, (primary.muted ? 0 : primary.volume) + 0.1));
+              break;
+            case 'ArrowDown':
+              void command('volume', Math.max(0, primary.volume - 0.1));
+              break;
+            case 'm':
+              void command('mute');
+              break;
+            case 'c':
+              void command('captions');
+              break;
+            case 'f':
+              if (window.webkit?.messageHandlers?.streamyFullscreen) {
+                window.webkit.messageHandlers.streamyFullscreen.postMessage('toggle').then(
+                  reply => { if (reply !== 'handled') void command('fullscreen'); },
+                  () => { void command('fullscreen'); }
+                );
+              } else {
+                void command('fullscreen');
+              }
+              break;
+            default:
+              handled = false;
+          }
+          if (handled) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }
+        }, true);
+      }
+
       window.__streamyVideo = { configure, command };
       post({ kind: 'ready' });
       scan();

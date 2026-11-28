@@ -74,19 +74,30 @@ xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
 xcrun stapler staple "$DMG"
 spctl -a -t open --context context:primary-signature "$DMG"
 
-echo "Updating the feed…"
-# Older releases stay out of the feed directory so the feed always offers just the newest build.
+echo "Updating the feed (with binary deltas)…"
+# Stage the current DMG plus up to 2 previous DMGs so generate_appcast produces small binary .delta patches
+# (typically a few MB instead of the full ~141 MB DMG), while keeping only the latest item in appcast.xml.
 FEED="$WORK/feed"
 mkdir -p "$FEED"
-cp "$DMG" "$FEED/"
+while IFS= read -r prev; do
+  cp -c "$prev" "$FEED/" 2>/dev/null || cp "$prev" "$FEED/"
+done < <(ls -1t "$RELEASES"/Streamy-*.dmg 2>/dev/null | head -n 3)
 ssh -i "$VPS_KEY" -o BatchMode=yes "$VPS" "cat $VPS_DIR/appcast.xml 2>/dev/null || true" > "$FEED/appcast.xml"
 [[ -s "$FEED/appcast.xml" ]] || rm "$FEED/appcast.xml"
-"$SPARKLE_BIN/generate_appcast" --account streamy --download-url-prefix "$SITE/" --maximum-versions 1 "$FEED"
+"$SPARKLE_BIN/generate_appcast" --account streamy --download-url-prefix "$SITE/" --maximum-versions 1 --maximum-deltas 2 "$FEED"
 
 echo "Uploading…"
-cp "$DMG" "$FEED/Streamy.dmg"
-scp -i "$VPS_KEY" -q "$FEED/Streamy-$BUILD_NUMBER.dmg" "$FEED/Streamy.dmg" "$VPS:$VPS_DIR/"
+shopt -s nullglob
+DELTAS=("$FEED"/*.delta)
+shopt -u nullglob
+scp -i "$VPS_KEY" -q "$FEED/Streamy-$BUILD_NUMBER.dmg" ${DELTAS[@]+"${DELTAS[@]}"} "$VPS:$VPS_DIR/"
 scp -i "$VPS_KEY" -q "$FEED/appcast.xml" "$VPS:$VPS_DIR/appcast.xml"
+KEEP_DELTAS=""
+for d in ${DELTAS[@]+"${DELTAS[@]}"}; do
+  KEEP_DELTAS+=" ! -name '$(basename "$d")'"
+done
+ssh -i "$VPS_KEY" -o BatchMode=yes "$VPS" \
+  "ln -sfn 'Streamy-$BUILD_NUMBER.dmg' '$VPS_DIR/Streamy.dmg' && ls -1t '$VPS_DIR'/Streamy-*.dmg 2>/dev/null | tail -n +3 | xargs -r rm -f && find '$VPS_DIR' -maxdepth 1 -type f -name '*.delta' $KEEP_DELTAS -delete"
 
 # This Mac updates through Sparkle like any other: macOS's App Management protection refuses to let Terminal overwrite
 # the notarized app in /Applications.

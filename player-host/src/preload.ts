@@ -9,13 +9,20 @@
 import { ipcRenderer, webFrame } from 'electron';
 
 (() => {
-  // Sony LIV: the Swift app blocks Google IMA and injects AdGuard's google-ima3 redirect resource
-  // (Resources/SonyLIV). The main process blocks the IMA request; the stub must exist before page
-  // scripts run, so it is requested synchronously here and evaluated in the page's main world.
   const host = location.hostname;
-  if (host === 'sonyliv.com' || host.endsWith('.sonyliv.com')) {
-    const stub: unknown = ipcRenderer.sendSync('streamy:sony-stub');
-    if (typeof stub === 'string' && stub.length > 0) void webFrame.executeJavaScript(stub);
+  // AdGuard scriptlets, cosmetic CSS, and Google IMA3 redirect stub (shared with Mac WebKit & iOS).
+  // Requested synchronously so stubs exist in the page's main world before site scripts execute.
+  const adguard = ipcRenderer.sendSync('streamy:adguard') as { scriptlets?: string | null; imaStub?: string | null; css?: string } | null;
+  if (adguard) {
+    if (typeof adguard.css === 'string' && adguard.css.length > 0) {
+      webFrame.insertCSS(adguard.css, { cssOrigin: 'user' });
+    }
+    if (typeof adguard.imaStub === 'string' && adguard.imaStub.length > 0) {
+      void webFrame.executeJavaScript(adguard.imaStub);
+    }
+    if (typeof adguard.scriptlets === 'string' && adguard.scriptlets.length > 0) {
+      void webFrame.executeJavaScript(adguard.scriptlets);
+    }
   }
 
   const SCAN_DELAY_MS = 300;

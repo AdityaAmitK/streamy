@@ -3,6 +3,7 @@
 import { app, BaseWindow, clipboard, components, dialog, ipcMain, Menu, screen, session, shell, type MenuItemConstructorOptions, type Rectangle, type Session } from 'electron';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { AdGuardEngine } from './adguard';
 import { ControlChannel, PROTOCOL_VERSION, type ControlCommand } from './control';
 import { DisplayPresenter, type PresentationMode } from './presentation';
 import { SourceView } from './source-view';
@@ -30,7 +31,7 @@ class PlayerHost {
   private presenter!: DisplayPresenter;
   private sourceSession!: Session;
   private drm: DrmStatus = { widevine: null, error: 'not checked' };
-  private sonyStub: string | null = null;
+  private adguard: AdGuardEngine | null = null;
   /** Set once the app is quitting, so the window's close is no longer turned into a hide. */
   private quitting = false;
   readonly state = new HostState();
@@ -50,7 +51,7 @@ class PlayerHost {
     // any source page exists, so EME never sees a missing key system on first use.
     this.drm = await prepareWidevine();
     this.control.emit({ type: 'drm', ...this.drm });
-    this.sonyStub = loadSonyStub();
+    this.adguard = new AdGuardEngine();
     this.sourceSession = this.configureSession();
     this.installIPC();
     this.createWindow();
@@ -89,11 +90,11 @@ class PlayerHost {
     });
     ses.setPermissionCheckHandler((contents, permission) => contents !== null && this.viewsByContents.has(contents.id) && ALLOWED_PERMISSIONS.has(permission));
     ses.setDevicePermissionHandler(() => false);
-    // Sony LIV ad filtering, as in ServiceWebController: block Google IMA for Sony LIV pages only;
-    // preload.ts injects the AdGuard google-ima3 redirect resource in its place.
-    ses.webRequest.onBeforeRequest({ urls: ['https://imasdk.googleapis.com/js/sdkloader/ima3.js*'] }, (details, callback) => {
-      const owner = details.webContents ? this.viewsByContents.get(details.webContents.id) : undefined;
-      callback({ cancel: owner?.source.id === 'sonyliv' && details.resourceType === 'script' && this.sonyStub !== null });
+    // AdGuard network blocking (shared ruleset with Swift WebKit & iOS; preload.ts injects scriptlets + IMA stub).
+    ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+      if (!this.adguard) { callback({ cancel: false }); return; }
+      const pageURL = details.webContents ? details.webContents.getURL() : (details.referrer || null);
+      callback({ cancel: this.adguard.shouldBlock(details.url, pageURL, details.resourceType) });
     });
     return ses;
   }
@@ -107,11 +108,9 @@ class PlayerHost {
       const view = this.viewsByContents.get(event.sender.id);
       if (view && event.senderFrame) view.receiveVideo(event.senderFrame, body);
     });
-    ipcMain.on('streamy:sony-stub', (event) => {
-      const view = this.viewsByContents.get(event.sender.id);
+    ipcMain.on('streamy:adguard', (event) => {
       const frameURL = event.senderFrame ? safeURL(event.senderFrame.url) : null;
-      const sonyFrame = frameURL !== null && (frameURL.hostname === 'sonyliv.com' || frameURL.hostname.endsWith('.sonyliv.com'));
-      event.returnValue = view?.source.id === 'sonyliv' && sonyFrame ? this.sonyStub : null;
+      event.returnValue = this.adguard && frameURL ? this.adguard.payloadForHost(frameURL.hostname) : null;
     });
   }
 
@@ -474,18 +473,6 @@ async function prepareWidevine(): Promise<DrmStatus> {
       error: details || (error instanceof Error ? error.message : String(error)),
     };
   }
-}
-
-function loadSonyStub(): string | null {
-  const candidates = [
-    join(app.getAppPath(), 'vendor', 'SonyLIV', 'google-ima3.js'), // packaged by scripts/build-app.sh
-    join(app.getAppPath(), '..', 'Resources', 'SonyLIV', 'google-ima3.js'), // development checkout
-  ];
-  for (const candidate of candidates) {
-    try { return readFileSync(candidate, 'utf8'); } catch { /* try the next location */ }
-  }
-  console.warn('[sonyliv] google-ima3 redirect resource not found; IMA is not blocked');
-  return null;
 }
 
 function readBuildInfo(): { vmp?: string; codesign?: string } | null {

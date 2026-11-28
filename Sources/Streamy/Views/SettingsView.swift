@@ -41,16 +41,18 @@ struct SettingsView: View {
         .sheet(isPresented: $managesSources) { SourcesView(store: store) }
         .sheet(isPresented: $managesTeams) {
             NavigationStack {
-                FavoriteTeamsPicker(
-                    selection: Binding(
-                        get: { LiveSportsStore.loadFavoriteTeams() },
-                        set: {
-                            LiveSportsStore.saveFavoriteTeams($0)
-                            Task { await LiveSportsStore.shared.refresh(force: true) }
-                        }
+                ScrollView {
+                    FavoriteTeamsPicker(
+                        selection: Binding(
+                            get: { LiveSportsStore.loadFavoriteTeams() },
+                            set: {
+                                LiveSportsStore.saveFavoriteTeams($0)
+                                Task { await LiveSportsStore.shared.refresh(force: true) }
+                            }
+                        )
                     )
-                )
-                .padding()
+                    .padding()
+                }
                 .navigationTitle("Favorite Teams")
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
@@ -58,7 +60,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            .frame(minWidth: 520, minHeight: 460)
+            .frame(minWidth: 520, idealWidth: 560, minHeight: 460, idealHeight: 540)
         }
         .confirmationDialog("Clear website data?", isPresented: Binding(get: { pendingClear != nil }, set: { if !$0 { pendingClear = nil } }), titleVisibility: .visible, presenting: pendingClear) { service in
             Button("Clear \(service.displayName) Data", role: .destructive) { clearWebsiteData(for: service) }
@@ -143,6 +145,30 @@ struct SettingsView: View {
                 Toggle(isOn: $automaticViewing) {
                     Text("Enter viewing mode automatically")
                     Text("Hides the sidebar while a title plays. Press ⌘S for navigation; ⇧⌘F turns viewing mode on or off.")
+                }
+            }
+            Section("Ad Blocking (AdGuard)") {
+                let blocker = AdGuardBlocker.shared
+                Toggle(isOn: Binding(get: { blocker.isEnabled }, set: { blocker.isEnabled = $0 })) {
+                    Text("Block ads in built-in players")
+                    Text("Applies AdGuard filter lists, cosmetic hiding, and scriptlets across WebKit and Streamy Player. Reload open tabs after changing.")
+                }
+                HStack {
+                    if blocker.isUpdating {
+                        ProgressView().controlSize(.small)
+                        Text("Updating AdGuard filters…").font(.caption).foregroundStyle(.secondary)
+                    } else if let updated = blocker.lastUpdated {
+                        Text("\(blocker.ruleCount.formatted()) rules · Updated \(updated.formatted(.relative(presentation: .named)))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("Using bundled AdGuard streaming rules")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Update Filters") {
+                        Task { await blocker.updateFilters() }
+                    }
+                    .disabled(blocker.isUpdating)
                 }
             }
             Section("Memory") {

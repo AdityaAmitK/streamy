@@ -26,6 +26,12 @@ targets:
       - path: ../Resources/ServiceIcons
         type: folder
         buildPhase: resources
+      - path: ../Resources/AdGuard
+        type: folder
+        buildPhase: resources
+      - path: ../Resources/SonyLIV
+        type: folder
+        buildPhase: resources
       - path: ../Sources/Streamy/Models
         includes:
           - CatalogMetadata.swift
@@ -55,6 +61,7 @@ targets:
       - path: ../Sources/Streamy/Web
         includes:
           - VideoScript.swift
+          - AdGuardBlocker.swift
     entitlements:
       path: StreamyMobile/StreamyMobile.entitlements
       properties:

@@ -68,7 +68,7 @@ final class ServiceWebController {
     @ObservationIgnored private var pendingResume: (url: URL, position: Double, duration: Double, deadline: Date, play: Bool)?
     @ObservationIgnored private var restoreURL: URL?
     @ObservationIgnored private var storedWebView: WKWebView?
-    @ObservationIgnored private var sonySetup: Task<Bool, Never>?
+    @ObservationIgnored private var adGuardSetup: Task<Void, Never>?
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private let delegate: ServiceWebDelegate
@@ -298,14 +298,13 @@ final class ServiceWebController {
     private func loadPage(_ url: URL, in webView: WKWebView) {
         loadGeneration += 1
         let generation = loadGeneration
-        guard service == .sonyliv, let sonySetup else {
+        guard let adGuardSetup else {
             webView.load(URLRequest(url: url))
             return
         }
         Task { @MainActor [weak self, weak webView] in
-            let ready = await sonySetup.value
+            await adGuardSetup.value
             guard let self, let webView, self.loadGeneration == generation else { return }
-            if !ready { self.commandMessage = "Sony LIV ad filtering could not be initialized." }
             webView.load(URLRequest(url: url))
         }
     }
@@ -525,20 +524,7 @@ final class ServiceWebController {
         configuration.userContentController.addScriptMessageHandler(FullscreenRouteProxy(target: self), contentWorld: .page, name: VideoScript.fullscreenRouteName)
         let webView = WKWebView(frame: .zero, configuration: configuration)
 
-        if service == .sonyliv,
-           let url = Bundle.main.url(forResource: "google-ima3", withExtension: "js", subdirectory: "SonyLIV"),
-           let script = try? String(contentsOf: url, encoding: .utf8) {
-            let rules = #"[{"trigger":{"url-filter":"^https://imasdk\\.googleapis\\.com/js/sdkloader/ima3\\.js([?].*)?$","resource-type":["script"]},"action":{"type":"block"}}]"#
-            sonySetup = Task { @MainActor in
-                do {
-                    guard let list = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "streamy-sonyliv-ima3-v1", encodedContentRuleList: rules) else { return false }
-                    webView.configuration.userContentController.add(list)
-                    let guarded = "if (location.hostname === 'sonyliv.com' || location.hostname.endsWith('.sonyliv.com')) {\n" + script + "\n}"
-                    webView.configuration.userContentController.addUserScript(WKUserScript(source: guarded, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
-                    return true
-                } catch { return false }
-            }
-        }
+        adGuardSetup = AdGuardBlocker.shared.attach(to: webView)
 
         webView.setAllMediaPlaybackSuspended(isSuspended)
         webView.customUserAgent = Self.userAgent

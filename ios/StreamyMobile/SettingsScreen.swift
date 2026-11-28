@@ -177,16 +177,43 @@ struct SettingsScreen: View {
 
     private var playbackSection: some View {
         let player = InAppPlayer.shared
-        return Section {
-            ForEach(StreamingService.allCases) { service in
-                Toggle(isOn: Binding(get: { player.playsInStreamy(service) }, set: { player.setPlaysInStreamy($0, for: service) })) {
-                    Label { Text(service.displayName) } icon: { ServiceBadge(service: service, size: 24) }
+        let blocker = AdGuardBlocker.shared
+        return Group {
+            Section {
+                ForEach(StreamingService.allCases) { service in
+                    Toggle(isOn: Binding(get: { player.playsInStreamy(service) }, set: { player.setPlaysInStreamy($0, for: service) })) {
+                        Label { Text(service.displayName) } icon: { ServiceBadge(service: service, size: 24) }
+                    }
                 }
+            } header: {
+                Text("Play Inside Streamy")
+            } footer: {
+                Text("Off: titles open in the service's own app. On: YouTube plays natively in AVPlayer; other services attempt native FairPlay handoff and fall back to Streamy's built-in video player after you sign in once.")
             }
-        } header: {
-            Text("Play Inside Streamy")
-        } footer: {
-            Text("Off: titles open in the service's own app. On: YouTube plays natively in AVPlayer; other services attempt native FairPlay handoff and fall back to Streamy's built-in video player after you sign in once.")
+
+            Section {
+                Toggle("AdGuard Ad Blocking", isOn: Binding(get: { blocker.isEnabled }, set: { blocker.isEnabled = $0 }))
+                Button {
+                    Task { await blocker.updateFilters() }
+                } label: {
+                    HStack {
+                        Text(blocker.isUpdating ? "Updating AdGuard Filters…" : "Update AdGuard Filters")
+                        Spacer()
+                        if blocker.isUpdating {
+                            ProgressView()
+                        } else if blocker.ruleCount > 0 {
+                            Text("\(blocker.ruleCount.formatted()) rules")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .disabled(blocker.isUpdating)
+            } header: {
+                Text("Ad Blocking")
+            } footer: {
+                Text("Blocks ad networks, overlays, and video ad SDKs inside Streamy's in-app player using AdGuard filter lists and scriptlets.")
+            }
         }
     }
 

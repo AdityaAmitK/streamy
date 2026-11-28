@@ -534,6 +534,7 @@ private struct PlayerWebView: UIViewRepresentable {
         }
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        let adGuardSetup = AdGuardBlocker.shared.attach(to: webView)
         webView.customUserAgent = ServiceWebController.userAgent
         webView.allowsBackForwardNavigationGestures = true
         webView.isInspectable = true
@@ -548,7 +549,14 @@ private struct PlayerWebView: UIViewRepresentable {
             webView.observe(\.isLoading) { view, _ in MainActor.assumeIsolated { model.isLoading = view.isLoading } },
             webView.observe(\.canGoBack) { view, _ in MainActor.assumeIsolated { model.canGoBack = view.canGoBack } },
         ]
-        webView.load(URLRequest(url: url))
+        if let adGuardSetup {
+            Task { @MainActor [weak webView] in
+                await adGuardSetup.value
+                webView?.load(URLRequest(url: url))
+            }
+        } else {
+            webView.load(URLRequest(url: url))
+        }
         return webView
     }
 
