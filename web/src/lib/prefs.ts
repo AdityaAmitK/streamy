@@ -3,11 +3,22 @@ import { readJSON, readString, writeJSON, writeString } from "./storage";
 
 export type Theme = "dark" | "light";
 
-export const theme = new Store<Theme>(readString("streamy.theme") === "light" ? "light" : "dark");
+/** An explicit choice wins; otherwise follow the system appearance, like the Mac app. */
+function initialTheme(): Theme {
+  const stored = readString("streamy.theme");
+  if (stored === "light" || stored === "dark") return stored;
+  try {
+    return matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+export const theme = new Store<Theme>(initialTheme());
 theme.subscribe(() => {
   writeString("streamy.theme", theme.get());
   document.documentElement.dataset.theme = theme.get();
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme.get() === "light" ? "#f3f2ef" : "#08090d");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme.get() === "light" ? "#ffffff" : "#1e1e1e");
 });
 
 export const country = new Store<string>(readString("streamy.country") ?? "IN");

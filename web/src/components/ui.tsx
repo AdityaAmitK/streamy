@@ -1,5 +1,5 @@
-import { useEffect, useRef, type ReactNode } from "react";
-import { AlertCircle, CheckCircle2, Globe, Info, Laptop, Smartphone, Tablet, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { AlertCircle, CheckCircle2, ChevronLeft, ChevronRight, Globe, Info, Laptop, Smartphone, Tablet, X } from "lucide-react";
 import { Link } from "../lib/router";
 import { serviceById, serviceIcon } from "../lib/services";
 import { image, type TitleSummary } from "../lib/tmdb";
@@ -10,13 +10,13 @@ export function ServiceBadge({ service, size = 28 }: { service: string; size?: n
   const known = serviceById(service);
   if (!known) {
     return (
-      <span className="service-badge" style={{ width: size, height: size, display: "grid", placeItems: "center", borderRadius: size * 0.26 }}>
+      <span className="service-badge" style={{ width: size, height: size, display: "grid", placeItems: "center", borderRadius: size * 0.22 }}>
         <Globe size={size * 0.6} />
       </span>
     );
   }
   return (
-    <span className="service-badge" style={{ width: size, height: size, borderRadius: size * 0.26 }}>
+    <span className="service-badge" style={{ width: size, height: size, borderRadius: size * 0.22 }}>
       <img src={serviceIcon(known.id)} alt="" width={size} height={size} loading="lazy" />
     </span>
   );
@@ -28,21 +28,55 @@ export function serviceName(id: string): string {
 
 export function PosterCard({ title, badge }: { title: TitleSummary; badge?: ReactNode }) {
   const art = image(title.poster, "w342");
+  const kind = title.mediaType === "tv" ? "Series" : "Film";
   return (
-    <Link to={`/title/${title.mediaType}/${title.id}`} className="poster" aria-label={`${title.title}${title.year ? `, ${title.year}` : ""}`}>
+    <Link to={`/title/${title.mediaType}/${title.id}`} className="poster" aria-label={`${title.title}${title.year ? `, ${title.year}` : ""}, ${kind}`}>
       <div className="poster-art">
         {art ? <img src={art} alt="" loading="lazy" /> : <div className="fallback">{title.title}</div>}
         {badge && <div className="corner">{badge}</div>}
-        {title.rating ? <span className="rating">★ {title.rating.toFixed(1)}</span> : null}
       </div>
       <div className="poster-meta">
-        <b>{title.title}</b>
-        <span>
-          {title.mediaType === "tv" ? "Series" : "Movie"}
-          {title.year ? ` · ${title.year}` : ""}
-        </span>
+        <b title={title.title}>{title.title}</b>
+        <span>{[title.year, kind].filter(Boolean).join(" · ")}</span>
       </div>
     </Link>
+  );
+}
+
+/** Horizontal shelf with paging arrows that appear on hover, like the Mac app's shelves. */
+export function Shelf({ children, className = "" }: { children: ReactNode; className?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ back: false, forward: false });
+  const measure = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    setEdges({ back: el.scrollLeft > 4, forward: el.scrollLeft + el.clientWidth < el.scrollWidth - 4 });
+  }, []);
+  useEffect(() => {
+    measure();
+    const el = ref.current;
+    if (!el) return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [measure, children]);
+  const page = (direction: number) => ref.current?.scrollBy({ left: direction * ref.current.clientWidth * 0.85 });
+  return (
+    <div className="shelf-wrap">
+      <button className="shelf-arrow prev" hidden={!edges.back} onClick={() => page(-1)} aria-label="Scroll back" tabIndex={-1}>
+        <span>
+          <ChevronLeft />
+        </span>
+      </button>
+      <div className={`shelf ${className}`} ref={ref} onScroll={measure}>
+        {children}
+      </div>
+      <button className="shelf-arrow next" hidden={!edges.forward} onClick={() => page(1)} aria-label="Scroll forward" tabIndex={-1}>
+        <span>
+          <ChevronRight />
+        </span>
+      </button>
+    </div>
   );
 }
 
@@ -163,7 +197,7 @@ export function Avatar({ name, size, speaking }: { name: string; size?: "sm" | "
   return (
     <span
       className={`avatar ${size ?? ""} ${speaking ? "speaking" : ""}`}
-      style={{ background: `linear-gradient(140deg, hsl(${hue} 70% 58%), hsl(${(hue + 50) % 360} 70% 46%))` }}
+      style={{ background: `hsl(${hue} 45% 48%)` }}
       aria-hidden="true"
     >
       {initials || "?"}

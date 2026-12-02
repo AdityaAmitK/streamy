@@ -92,7 +92,8 @@ function summary(raw: RawTitle, mediaType: MediaType): TitleSummary {
   };
 }
 
-export async function discover(mediaType: MediaType, country: string): Promise<TitleSummary[]> {
+/** Popular titles in a country, optionally limited to TMDB watch-provider ids ("8|119"). */
+export async function discover(mediaType: MediaType, country: string, providers?: string): Promise<TitleSummary[]> {
   const params: Record<string, string> = {
     sort_by: "popularity.desc",
     include_adult: "false",
@@ -100,6 +101,7 @@ export async function discover(mediaType: MediaType, country: string): Promise<T
     with_watch_monetization_types: "flatrate|free|ads",
     page: "1",
   };
+  if (providers) params.with_watch_providers = providers;
   if (mediaType === "movie") params.region = country;
   // Daily news and talk shows dominate series popularity without being series people binge.
   else params.without_genres = "10763,10767";

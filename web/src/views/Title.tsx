@@ -1,11 +1,11 @@
 import { useMemo, useState } from "react";
-import { Bookmark, BookmarkCheck, ExternalLink, Link2, PartyPopper, Play, Sparkles, Star } from "lucide-react";
+import { Bookmark, BookmarkCheck, ChevronLeft, Sparkles, Star, Users } from "lucide-react";
 import { PlayOnButton } from "../components/PlayOn";
 import { Empty, Modal, Notice, ServiceBadge } from "../components/ui";
 import { openExternal, startPartyWith } from "../lib/actions";
 import { useAsync, useTitle } from "../lib/hooks";
 import { country, countryName } from "../lib/prefs";
-import { useParams } from "../lib/router";
+import { navigate, useParams } from "../lib/router";
 import { SERVICES, searchURL, serviceForMotnId, serviceForProvider, type StreamingService } from "../lib/services";
 import { useStore } from "../lib/store";
 import { addToWatchlist, library, removeFromWatchlist } from "../lib/sync";
@@ -31,6 +31,7 @@ export function Title() {
   const providers = useAsync(() => watchProviders(mediaType, id, region), [mediaType, id, region]);
   const [links, setLinks] = useState<{ loading: boolean; options?: MotnOption[]; error?: string }>({ loading: false });
   const [choosing, setChoosing] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   useTitle(detail.data?.title ?? "");
 
   const title = detail.data;
@@ -94,162 +95,151 @@ export function Title() {
     );
   }
 
+  const runtime = title?.runtime ? (title.runtime >= 60 ? `${Math.floor(title.runtime / 60)}h ${title.runtime % 60}m` : `${title.runtime}m`) : undefined;
+  const facts = title
+    ? [title.year, mediaType === "tv" ? "Series" : "Film", runtime && `${runtime}${mediaType === "tv" ? " / ep" : ""}`, title.seasons && `${title.seasons} season${title.seasons === 1 ? "" : "s"}`].filter(Boolean)
+    : [];
+  const party = () => title && startPartyWith({ url: best?.url ?? "", title: title.title, service: best?.service.id, poster: image(title.backdrop, "w780") ?? poster });
+  const otherText = others.map((p) => `${p.name} (${KIND_LABEL[p.kind].toLowerCase()})`);
+
   return (
-    <>
-      <div className="title-hero">
-        <div className="backdrop">{title?.backdrop && <img src={image(title.backdrop, "w1280")} alt="" />}</div>
-        <div className="title-layout">
+    <div className="detail">
+      <div className="detail-hero">
+        <div className="backdrop">{(title?.poster || title?.backdrop) && <img src={image(title.poster ?? title.backdrop, "w342")} alt="" />}</div>
+        <button className="back-link" onClick={() => (history.length > 1 ? history.back() : navigate("/"))}>
+          <ChevronLeft />
+          Back
+        </button>
+        <div className="detail-top">
           <div className="poster-art">{poster ? <img src={poster} alt="" /> : <div className={title ? "fallback" : "skeleton"} style={{ position: "absolute", inset: 0 }}>{title?.title}</div>}</div>
-          <div className="title-info">
+          <div className="detail-info">
             {title ? (
               <>
-                <span className="eyebrow">{mediaType === "tv" ? "Series" : "Movie"}</span>
                 <h1>{title.title}</h1>
-                {title.tagline && <p className="tagline">{title.tagline}</p>}
                 <div className="facts">
-                  {title.rating && (
-                    <span className="star">
-                      <Star size={12} fill="currentColor" style={{ verticalAlign: -1 }} /> {title.rating.toFixed(1)}
+                  {facts.map((fact, i) => (
+                    <span key={i}>
+                      {i > 0 && <span className="sep">· </span>}
+                      {fact}
                     </span>
-                  )}
-                  {title.year && <span>{title.year}</span>}
-                  {title.runtime && <span>{title.runtime >= 60 ? `${Math.floor(title.runtime / 60)}h ${title.runtime % 60}m` : `${title.runtime}m`}{mediaType === "tv" ? " / ep" : ""}</span>}
-                  {title.seasons && <span>{title.seasons} season{title.seasons === 1 ? "" : "s"}</span>}
-                  {title.genres.length > 0 && <span>{title.genres.slice(0, 3).join(" · ")}</span>}
+                  ))}
+                  {title.rating ? (
+                    <span>
+                      <span className="sep">· </span>
+                      <Star fill="currentColor" /> {title.rating.toFixed(1)}
+                    </span>
+                  ) : null}
                 </div>
+                {title.genres.length > 0 && <div className="genres">{title.genres.slice(0, 3).join(", ")}</div>}
+                <div className="detail-actions">
+                  {best && (
+                    <button className="btn primary lg" onClick={() => openExternal(best.url)}>
+                      <ServiceBadge service={best.service.id} size={18} />
+                      {best.exact ? "Watch on" : "Find on"} {best.service.name}
+                    </button>
+                  )}
+                  <button className="btn lg" onClick={toggleWatchlist} aria-pressed={!!saved}>
+                    {saved ? <BookmarkCheck /> : <Bookmark />}
+                    {saved ? "Saved" : "Save"}
+                  </button>
+                  <button className="btn lg" onClick={party}>
+                    <Users />
+                    Watch Party
+                  </button>
+                  {best && <PlayOnButton title={title.title} url={best.url} />}
+                </div>
+                {best && !best.exact && (
+                  <p className="detail-caption">Find opens {best.service.name} and searches for this title. Get direct links below to open it exactly.</p>
+                )}
               </>
             ) : (
               <>
-                <div className="skeleton" style={{ height: 44, width: "60%" }} />
+                <div className="skeleton" style={{ height: 34, width: "60%" }} />
                 <div className="skeleton" style={{ height: 14, width: "40%" }} />
+                <div className="skeleton" style={{ height: 32, width: 220, marginTop: 10 }} />
               </>
             )}
           </div>
         </div>
-        {title && (
-          <div style={{ marginTop: 18, display: "grid", gap: 14 }}>
-            {title.overview && <p className="overview">{title.overview}</p>}
-            <div className="title-actions">
-              {best && (
-                <button className="btn primary lg" onClick={() => openExternal(best.url)}>
-                  <Play />
-                  {best.exact ? "Play" : "Find"} on {best.service.name}
-                </button>
-              )}
-              <button className="btn lg" onClick={toggleWatchlist} aria-pressed={!!saved}>
-                {saved ? <BookmarkCheck /> : <Bookmark />}
-                {saved ? "In watchlist" : "Add to watchlist"}
-              </button>
-              <button
-                className="btn accent lg"
-                onClick={() =>
-                  startPartyWith({ url: best?.url ?? "", title: title.title, service: best?.service.id, poster: image(title.backdrop, "w780") ?? poster })
-                }
-              >
-                <PartyPopper />
-                Start watch party
-              </button>
-              {best && <PlayOnButton title={title.title} url={best.url} />}
-            </div>
-          </div>
-        )}
       </div>
 
-      <div className="title-body">
-        <section className="panel" aria-labelledby="where-title">
-          <div className="panel-title" id="where-title">
-            <Play />
-            Where to watch in {countryName(region)}
-            <span className="right">
-              <button className="btn sm" onClick={findLinks} disabled={links.loading} title="Looks up exact links to this title on each service">
-                {links.loading ? <span className="spinner" /> : <Link2 />}
-                {links.options ? "Refresh direct links" : "Find direct links"}
+      <div className="detail-body">
+        {title?.overview && (
+          <section className="synopsis" aria-label="Synopsis">
+            {title.tagline && <p className="tagline">{title.tagline}</p>}
+            <p className={`overview ${expanded ? "" : "clamp"}`}>{title.overview}</p>
+            {title.overview.length > 320 && (
+              <button className="more" onClick={() => setExpanded(!expanded)}>
+                {expanded ? "Show Less" : "Show More"}
               </button>
-            </span>
+            )}
+            {title.languages.length ? <p className="muted" style={{ fontSize: 12 }}>Audio: {title.languages.slice(0, 4).join(", ")}</p> : null}
+          </section>
+        )}
+
+        <section className="where" aria-labelledby="where-title">
+          <div className="section-head">
+            <h2 id="where-title">Where to Watch</h2>
+            <span className="detail">{countryName(region)}</span>
           </div>
-          {links.error && (
-            <div style={{ marginBottom: 12 }}>
-              <Notice tone="error">{links.error}</Notice>
-            </div>
-          )}
+          {links.error && <Notice tone="error">{links.error}</Notice>}
           {providers.loading && !providers.data ? (
-            <div className="stack">
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="skeleton" style={{ height: 60 }} />
+            <div className="provider-list">
+              {[0, 1].map((i) => (
+                <div key={i} className="skeleton" style={{ height: 54, borderRadius: 10 }} />
               ))}
             </div>
           ) : destinations.length === 0 && others.length === 0 ? (
-            <p className="muted">Not streaming in {countryName(region)} right now. Change your country in Settings to check elsewhere.</p>
+            <p className="muted">No streaming services are listed for {countryName(region)}. Change your country in Settings to check elsewhere.</p>
           ) : (
-            <div className="provider-list">
-              {destinations.map((d) => (
-                <div className="provider" key={d.service.id}>
-                  <ServiceBadge service={d.service.id} size={38} />
-                  <div className="info">
-                    <b>{d.service.name}</b>
-                    <span>
-                      {d.label}
-                      {d.exact ? " · direct link" : " · opens search"}
-                    </span>
-                  </div>
-                  <div className="actions">
-                    <button className="btn sm icon" title="Save this link to your watchlist" aria-label={`Save ${d.service.name} link`} onClick={() => save(d)}>
-                      {lib.watchlist.some((i) => i.url === d.url) ? <BookmarkCheck /> : <Bookmark />}
-                    </button>
-                    <button className="btn sm icon" title="Watch together" aria-label={`Start a watch party on ${d.service.name}`} onClick={() => title && startPartyWith({ url: d.url, title: title.title, service: d.service.id, poster: image(title.backdrop, "w780") ?? poster })}>
-                      <PartyPopper />
-                    </button>
-                    <button className="btn sm primary" onClick={() => openExternal(d.url)}>
-                      Open
-                    </button>
-                  </div>
-                </div>
-              ))}
-              {others.map((p) => (
-                <div className="provider" key={`${p.id}-${p.kind}`}>
-                  {p.logo ? <img className="logo" src={p.logo} alt="" /> : <span className="logo" style={{ background: "var(--surface-2)" }} />}
-                  <div className="info">
-                    <b>{p.name}</b>
-                    <span>{KIND_LABEL[p.kind]}</span>
-                  </div>
-                  {providers.data?.link && (
-                    <div className="actions">
-                      <a className="btn sm" href={providers.data.link} target="_blank" rel="noopener noreferrer">
-                        <ExternalLink />
-                        Details
-                      </a>
+            <>
+              {destinations.length > 0 && (
+                <div className="provider-list">
+                  {destinations.map((d) => (
+                    <div className="provider" key={d.service.id}>
+                      <ServiceBadge service={d.service.id} size={36} />
+                      <div className="info">
+                        <b>{d.service.name}</b>
+                        <span>
+                          {d.label}
+                          {d.exact ? " · Direct link" : ""}
+                        </span>
+                      </div>
+                      <div className="actions">
+                        <button className="btn sm icon ghost" title="Save this link to your watchlist" aria-label={`Save ${d.service.name} link`} onClick={() => save(d)}>
+                          {lib.watchlist.some((i) => i.url === d.url) ? <BookmarkCheck /> : <Bookmark />}
+                        </button>
+                        <button className="btn sm icon ghost" title="Start a watch party" aria-label={`Start a watch party on ${d.service.name}`} onClick={() => title && startPartyWith({ url: d.url, title: title.title, service: d.service.id, poster: image(title.backdrop, "w780") ?? poster })}>
+                          <Users />
+                        </button>
+                        <button className="btn sm" onClick={() => openExternal(d.url)}>
+                          {d.exact ? "Open" : "Find"}
+                        </button>
+                      </div>
                     </div>
-                  )}
+                  ))}
                 </div>
-              ))}
-            </div>
+              )}
+              {otherText.length > 0 && (
+                <p className="also">
+                  {destinations.length ? "Also available from " : "Available from "}
+                  {otherText.length > 1 ? `${otherText.slice(0, -1).join(", ")} and ${otherText[otherText.length - 1]}` : otherText[0]}.
+                </p>
+              )}
+            </>
           )}
-          <p className="muted" style={{ fontSize: "0.74rem", marginTop: 14 }}>
-            Availability from TMDB and JustWatch. Direct links from Movie of the Night.
-          </p>
-        </section>
-
-        <section className="panel" aria-labelledby="party-title">
-          <div className="panel-title" id="party-title">
-            <PartyPopper />
-            Watch it together
-          </div>
-          <div className="stack">
-            <p className="muted">Start a party and share the code. Friends on the web, Mac or iPhone follow one shared clock, with chat and voice built in.</p>
-            <p className="muted" style={{ fontSize: "0.86rem" }}>
-              Everyone needs their own {best?.service.name ?? "service"} account. Streamy keeps play, pause and position in sync.
-            </p>
-            {title && (
-              <button
-                className="btn accent"
-                onClick={() => startPartyWith({ url: best?.url ?? "", title: title.title, service: best?.service.id, poster: image(title.backdrop, "w780") ?? poster })}
-              >
-                <PartyPopper />
-                Start watch party
-              </button>
+          <div className="links">
+            {providers.data?.link && (
+              <a href={providers.data.link} target="_blank" rel="noopener noreferrer">
+                All Providers…
+              </a>
             )}
-            {title?.languages.length ? <p className="muted" style={{ fontSize: "0.8rem" }}>Audio: {title.languages.slice(0, 4).join(", ")}</p> : null}
+            <button onClick={findLinks} disabled={links.loading} title="Looks up exact links to this title on each service">
+              {links.loading && <span className="spinner" />}
+              {links.options ? "Refresh Direct Links" : "Get Direct Links to This Title"}
+            </button>
           </div>
+          <p className="attribution">Availability from TMDB and JustWatch. Direct links from Movie of the Night.</p>
         </section>
       </div>
 
@@ -276,6 +266,6 @@ export function Title() {
           </div>
         </Modal>
       )}
-    </>
+    </div>
   );
 }

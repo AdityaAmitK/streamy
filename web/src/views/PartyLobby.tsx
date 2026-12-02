@@ -105,9 +105,8 @@ export function PartyLobby() {
     <>
       <div className="page-head">
         <div>
-          <span className="eyebrow">Watch Party</span>
-          <h1>Watch together, in sync</h1>
-          <p>Paste a YouTube link, a video file or a streaming title. Share the code. Play, pause and seek stay in step for everyone on the web, Mac and iPhone, with chat and voice.</p>
+          <h1>Watch Party</h1>
+          <p>Paste a YouTube link, a video file or a streaming title, then share the code. Play, pause and seek stay in step for everyone on the web, Mac and iPhone.</p>
         </div>
       </div>
 
