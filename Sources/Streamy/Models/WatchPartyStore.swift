@@ -663,6 +663,7 @@ final class WatchPartyStore {
 
     /// Clears playback telemetry when the owning window navigates away or closes its video player.
     func reportLocalPlaybackEnded(sourceID: String? = nil) {
+        if let sourceID { windowPlayingState.removeValue(forKey: sourceID) }
         if let sourceID, let ownerID = ownerHandlerID, ownerID != sourceID { return }
         clearReportedPlayback()
     }
@@ -718,8 +719,8 @@ final class WatchPartyStore {
             if dispatchApplyPlayback(playing: party.isPlaying, positionSec: expectedPositionSec(), playbackRate: party.playbackRate) {
                 pendingApplyPartyVersion = nil
                 suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
+                return
             }
-            return
         }
 
         guard canControlPlayback else {
@@ -957,6 +958,9 @@ final class WatchPartyStore {
         guard activeCode == code else { return }
         voice.teardown()
         stopSubscriptions()
+        // Clear stale room state before auto-rejoin so a failed retry exposes the Disconnected / Rejoin UI.
+        party = nil
+        members = []
         if !attemptedAutoRejoin {
             attemptedAutoRejoin = true
             isReconnecting = true
@@ -968,8 +972,6 @@ final class WatchPartyStore {
                 }
             }
         } else {
-            party = nil
-            members = []
             disconnectedCode = code
             error = "Disconnected from Watch Party \(code). Tap Rejoin to reconnect."
         }

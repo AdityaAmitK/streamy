@@ -116,8 +116,9 @@ struct InAppPlayerScreen: View {
             guard !usesNativeYouTube else { return }
             let sessionURL = session.url
             WatchPartyStore.shared.registerPlaybackHandler(id: partyHandlerID) { [model, hotstarFPS] playing, position, rate in
+                let activeURL = model.webView?.url ?? sessionURL
                 if let nativePlayer = hotstarFPS.nativePlayer {
-                    guard WatchPartyStore.shared.matchesPartyMedia(sessionURL) else { return false }
+                    guard WatchPartyStore.shared.matchesPartyMedia(activeURL) else { return false }
                     let currentSec = nativePlayer.currentTime().seconds
                     if !currentSec.isFinite || abs(currentSec - position) > 1.5 {
                         let cm = CMTime(seconds: max(0, position), preferredTimescale: 600)

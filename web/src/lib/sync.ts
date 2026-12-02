@@ -75,15 +75,21 @@ const pendingKey = () => `streamy.pending.${owner}`;
 const pendingTimesKey = () => `streamy.pendingTimes.${owner}`;
 const cursorKey = () => `streamy.cursor.${owner}`;
 
-function mergeFromDisk() {
+function mergeFromDisk(superseded?: Map<string, number>) {
   const diskRows = readJSON<Rows>(rowsKey(), {});
   const diskPending = readJSON<string[]>(pendingKey(), []);
   const diskTimes = readJSON<Record<string, number>>(pendingTimesKey(), {});
   const allPending = new Set([...pending, ...diskPending]);
   // Only bring in unsent pending edits from other tabs (never copy non-pending rows back, which would resurrect server deletes).
-  for (const k of allPending) {
-    const localTime = pendingTimes[k] ?? rows[k]?.modified ?? 0;
+  for (const k of [...allPending]) {
+    const serverTime = superseded?.get(k) ?? 0;
     const diskTime = diskTimes[k] ?? diskRows[k]?.modified ?? 0;
+    if (serverTime > 0 && serverTime >= diskTime) {
+      allPending.delete(k);
+      delete pendingTimes[k];
+      continue;
+    }
+    const localTime = pendingTimes[k] ?? rows[k]?.modified ?? 0;
     if (diskTime > localTime) {
       if (diskRows[k]) rows[k] = diskRows[k];
       else delete rows[k];
@@ -94,8 +100,8 @@ function mergeFromDisk() {
   pending = [...allPending];
 }
 
-function persist() {
-  mergeFromDisk();
+function persist(superseded?: Map<string, number>) {
+  mergeFromDisk(superseded);
   writeJSON(rowsKey(), rows);
   writeJSON(pendingKey(), pending);
   writeJSON(pendingTimesKey(), pendingTimes);
@@ -139,6 +145,7 @@ function load(nextOwner: string) {
 // MARK: Pulling
 
 function apply(page: SyncChange[]) {
+  const superseded = new Map<string, number>();
   for (const change of page) {
     if (change.type !== WATCHLIST && change.type !== HISTORY) {
       cursor = Math.max(cursor, change.seq);
@@ -158,13 +165,14 @@ function apply(page: SyncChange[]) {
     }
     if (change.deleted) delete rows[k];
     else rows[k] = { type: change.type, itemId: change.itemId, data: change.data, modified: change.modified };
+    superseded.set(k, Math.max(superseded.get(k) ?? 0, change.modified));
     if (pendingTime > 0 && change.modified > pendingTime) {
       pending = pending.filter((entry) => entry !== k);
       delete pendingTimes[k];
     }
     cursor = Math.max(cursor, change.seq);
   }
-  persist();
+  persist(superseded);
   publish(page.length < 200 ? "synced" : "loading");
 }
 
