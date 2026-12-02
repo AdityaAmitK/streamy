@@ -210,14 +210,30 @@ async function push() {
       ? { type, itemId, data: row.data, deleted: false, modified }
       : { type, itemId, data: "", deleted: true, modified };
   });
+  let failed = false;
   try {
     for (let start = 0; start < items.length; start += 100) {
       if (switched()) return;
       await convex.mutation(api.sync.push, { items: items.slice(start, start + 100) });
     }
     if (switched()) return;
-    // Clear only the exact revision acknowledged by the server; preserve newer edits merged from this or another tab.
-    pending = pending.filter((k) => {
+    // Re-read shared storage before clearing so edits saved by another tab whose storage event hasn't fired yet are never lost.
+    const diskRows = readJSON<Rows>(rowsKey(), {});
+    const diskPending = readJSON<string[]>(pendingKey(), []);
+    const diskTimes = readJSON<Record<string, number>>(pendingTimesKey(), {});
+    const allPending = new Set([...pending, ...diskPending]);
+    for (const k of allPending) {
+      const localTime = pendingTimes[k] ?? rows[k]?.modified ?? 0;
+      const diskTime = diskTimes[k] ?? diskRows[k]?.modified ?? 0;
+      if (diskTime > localTime) {
+        if (diskRows[k]) rows[k] = diskRows[k];
+        else delete rows[k];
+        pendingTimes[k] = diskTime;
+        editedDuringPush.add(k);
+      }
+    }
+    // Clear only the exact revision acknowledged by the server; preserve newer edits from this or another tab.
+    pending = [...allPending].filter((k) => {
       if (!sentTimes.has(k)) return true;
       if (editedDuringPush.has(k)) return true;
       const latest = pendingTimes[k] ?? rows[k]?.modified ?? 0;
@@ -231,11 +247,12 @@ async function push() {
     if (library.get().status !== "synced") publish("synced");
   } catch (error) {
     if (switched()) return;
+    failed = true;
     publish(navigator.onLine ? "error" : "offline", `Couldn’t save changes: ${errorMessage(error)}`);
     schedulePush(30_000);
   } finally {
     pushing = false;
-    if (pending.length) schedulePush();
+    if (!failed && pending.length) schedulePush();
   }
 }
 

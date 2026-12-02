@@ -472,7 +472,8 @@ final class PlayerPageModel {
         }
         if hasVideo {
             let pageURL = (state["pageURL"] as? String).flatMap(URL.init(string:)) ?? webView?.url
-            WatchPartyStore.shared.reportLocalPlayback(url: pageURL, playing: playing, position: position, duration: duration)
+            let isAd = state["isAd"] as? Bool ?? false
+            WatchPartyStore.shared.reportLocalPlayback(url: pageURL, playing: playing, position: position, duration: duration, isAd: isAd)
         }
     }
 

@@ -206,7 +206,8 @@ final class WatchPartyStore {
         if let ownerID = ownerHandlerID, let entry = playbackHandlers[ownerID], entry.apply(playing, positionSec, playbackRate) {
             return true
         }
-        for id in handlerOrder where id != ownerHandlerID {
+        // Match dispatchOpenMedia order (newest registered handler first).
+        for id in handlerOrder.reversed() where id != ownerHandlerID {
             if let entry = playbackHandlers[id], entry.apply(playing, positionSec, playbackRate) {
                 ownerHandlerID = id
                 return true
@@ -220,7 +221,7 @@ final class WatchPartyStore {
         lastReportedPosition = nil
         lastReportedPlaying = nil
         lastReportedDuration = 0
-        adActiveUntil = .distantPast
+        isAdPlaying = false
     }
 
     @ObservationIgnored private var activeCode: String?
@@ -240,8 +241,7 @@ final class WatchPartyStore {
     @ObservationIgnored private var lastReportedPlaying: Bool?
     @ObservationIgnored private var lastReportedDuration: Double = 0
     @ObservationIgnored private var knownContentDuration: Double?
-    @ObservationIgnored private var adActiveUntil: Date = .distantPast
-    @ObservationIgnored private var lastOwnerMatchAt: Date = .distantPast
+    @ObservationIgnored private var isAdPlaying = false
     @ObservationIgnored private var processedSignalOrder: [String] = []
     @ObservationIgnored private var processedSignalSet: Set<String> = []
     @ObservationIgnored private var attemptedAutoRejoin = false
@@ -282,7 +282,9 @@ final class WatchPartyStore {
             Task { [weak self] in
                 guard let self else { return }
                 let ok = await self.publishVoicePresence(code: code, joined: true, muted: self.voice.isMuted)
-                guard token == self.voiceJoinToken, self.party?.code == code, self.party?.isActive == true else {
+                // If superseded by a leave or newer join attempt, return without touching the shared bridge or presence.
+                guard token == self.voiceJoinToken else { return }
+                guard self.party?.code == code, self.party?.isActive == true else {
                     self.voice.leave()
                     if ok { _ = await self.publishVoicePresence(code: code, joined: false, muted: false) }
                     return
@@ -411,14 +413,13 @@ final class WatchPartyStore {
         return url.pathComponents.dropFirst().first?.lowercased() == "shorts"
     }
 
-    private var isAdActive: Bool { Date() < adActiveUntil }
-
-    /// True when a short non-Shorts video (< 35s) is playing either during known long-form content (> 45s)
-    /// or as a pre-roll while the party's live position is already past the ad's entire duration.
-    private func isLikelyAd(url: URL?, duration: Double) -> Bool {
+    /// True when the page reports an active ad (e.g. YouTube `.ad-showing`), or a short non-Shorts video (< 35s)
+    /// plays during known long-form content (> 45s) or as a pre-roll while the party is past the clip's duration.
+    private func isLikelyAd(url: URL?, duration: Double, isAd: Bool = false) -> Bool {
+        if isAd { return true }
         guard !Self.isYouTubeShort(url), duration > 0, duration < 35 else { return false }
         if let contentDuration = knownContentDuration, contentDuration > 45 { return true }
-        return expectedPositionSec() > duration + 2
+        return knownContentDuration == nil && expectedPositionSec() > duration + 5
     }
 
     /// Immediately tears down voice and local party state when the user's account session ends.
@@ -626,7 +627,11 @@ final class WatchPartyStore {
             if reply.applied != false {
                 lastAppliedVersion = max(lastAppliedVersion, reply.stateVersion)
                 if applyLocally && matchesPartyMedia(lastReportedURL) {
-                    dispatchApplyPlayback(playing: isPlaying, positionSec: max(0, positionSec), playbackRate: clampedRate)
+                    if isAdPlaying {
+                        pendingApplyPartyVersion = reply.stateVersion
+                    } else {
+                        dispatchApplyPlayback(playing: isPlaying, positionSec: max(0, positionSec), playbackRate: clampedRate)
+                    }
                 }
             } else if applyLocally {
                 self.error = "Playback was updated by someone else. Try again."
@@ -650,18 +655,16 @@ final class WatchPartyStore {
     }
 
     /// Called by Mac/iOS video controllers as playback progresses; updates telemetry and pushes user-driven state changes.
-    func reportLocalPlayback(url: URL?, playing: Bool, position: Double, duration: Double = 0, sourceID: String? = nil) {
+    func reportLocalPlayback(url: URL?, playing: Bool, position: Double, duration: Double = 0, isAd: Bool = false, sourceID: String? = nil) {
         guard let party, party.isActive else { return }
 
         let urlMatches = matchesPartyMedia(url)
 
-        // Dynamic multi-window macOS ownership: hand ownership to a window playing the party media if the
-        // current owner is absent, not showing party media, or hasn't reported matching media recently.
+        // Multi-window macOS ownership: only hand ownership to another matching window when no owner is set
+        // or the current owner is no longer showing party media (never steal from a paused owner).
         if let sourceID {
-            if urlMatches {
-                if ownerHandlerID == nil || ownerHandlerID == sourceID || !matchesPartyMedia(lastReportedURL) || Date().timeIntervalSince(lastOwnerMatchAt) > 3.0 {
-                    ownerHandlerID = sourceID
-                }
+            if urlMatches && (ownerHandlerID == nil || !matchesPartyMedia(lastReportedURL)) {
+                ownerHandlerID = sourceID
             }
             if let ownerID = ownerHandlerID, ownerID != sourceID {
                 return
@@ -673,17 +676,15 @@ final class WatchPartyStore {
             return
         }
 
-        lastOwnerMatchAt = Date()
-
-        if duration > 45 {
+        if !isAd && duration > 45 {
             knownContentDuration = max(knownContentDuration ?? 0, duration)
         }
-        // Mark ad active so drift loop, state replies, and heartbeats skip while the ad plays, preserving pending updates.
-        if isLikelyAd(url: url, duration: duration) {
-            adActiveUntil = Date().addingTimeInterval(3.0)
+        // Keep isAdPlaying latched until non-ad content reports (so even a paused ad stays protected).
+        if isLikelyAd(url: url, duration: duration, isAd: isAd) {
+            isAdPlaying = true
             return
         }
-        adActiveUntil = .distantPast
+        isAdPlaying = false
 
         lastReportedURL = url
         lastReportedPosition = position
@@ -875,7 +876,7 @@ final class WatchPartyStore {
                 guard !Task.isCancelled, let self, let activeCode = self.party?.code, self.party?.isActive == true,
                       let client = AccountSync.shared.client else { continue }
                 var args: [String: ConvexEncodable?] = ["code": activeCode, "peerId": self.peerId]
-                if !self.isAdActive {
+                if !self.isAdPlaying {
                     if let pos = self.lastReportedPosition, self.matchesPartyMedia(self.lastReportedURL) {
                         args["reportedPositionSec"] = pos
                     }
@@ -893,7 +894,7 @@ final class WatchPartyStore {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled, let self, let party = self.party, party.isActive,
-                      !self.isAdActive,
+                      !self.isAdPlaying,
                       self.matchesPartyMedia(self.lastReportedURL),
                       !self.isLikelyAd(url: self.lastReportedURL, duration: self.lastReportedDuration),
                       let localPos = self.lastReportedPosition,
@@ -996,7 +997,7 @@ final class WatchPartyStore {
             // Suppress echo by originating peer (device), not account, and only clear pending if a live handler actually applied it.
             if reply.party.updatedByPeerId != peerId {
                 pendingApplyPartyVersion = reply.party.stateVersion
-                if !isAdActive && matchesPartyMedia(lastReportedURL) && !isLikelyAd(url: lastReportedURL, duration: lastReportedDuration) {
+                if !isAdPlaying && matchesPartyMedia(lastReportedURL) && !isLikelyAd(url: lastReportedURL, duration: lastReportedDuration) {
                     if dispatchApplyPlayback(playing: reply.party.isPlaying, positionSec: expectedPositionSec(), playbackRate: reply.party.playbackRate) {
                         pendingApplyPartyVersion = nil
                         suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)

@@ -287,7 +287,7 @@ enum VideoScript {
           inFullscreen: !!document.fullscreenElement,
           position: video && Number.isFinite(video.currentTime) ? video.currentTime : 0,
           duration: video && Number.isFinite(video.duration) ? video.duration : 0,
-          isLive: mediaIsLive, seekableStart, seekableEnd, errorCode: video?.error?.code ?? null,
+          isLive: mediaIsLive, isAd: Boolean(document.querySelector('.ad-showing, .ad-interrupting')), seekableStart, seekableEnd, errorCode: video?.error?.code ?? null,
           buffered, droppedFrames: quality?.droppedVideoFrames ?? null,
           totalFrames: quality?.totalVideoFrames ?? null, stalls,
           waiting: !!video && !video.paused && !video.ended && (waiting || video.readyState < 3),

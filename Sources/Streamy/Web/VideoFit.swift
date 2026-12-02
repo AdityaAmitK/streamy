@@ -15,6 +15,7 @@ struct VideoState: Equatable, Sendable {
     var position = 0.0
     var duration = 0.0
     var isLive = false
+    var isAd = false
     var seekableStart: Double?
     var seekableEnd: Double?
     var errorCode: Int?
@@ -70,6 +71,7 @@ enum VideoMessage: Sendable {
                 position: Self.seconds(dictionary["position"]),
                 duration: Self.seconds(dictionary["duration"]),
                 isLive: dictionary["isLive"] as? Bool ?? false,
+                isAd: dictionary["isAd"] as? Bool ?? false,
                 seekableStart: Self.optionalSeconds(dictionary["seekableStart"]),
                 seekableEnd: Self.optionalSeconds(dictionary["seekableEnd"]),
                 errorCode: dictionary["errorCode"] as? Int,

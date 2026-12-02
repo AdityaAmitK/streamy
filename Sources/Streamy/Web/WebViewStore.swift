@@ -616,6 +616,7 @@ final class WebViewStore {
                 playing: state.playing,
                 position: state.position,
                 duration: state.duration,
+                isAd: state.isAd,
                 sourceID: watchPartySourceID
             )
         }
