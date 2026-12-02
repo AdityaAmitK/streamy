@@ -75,7 +75,29 @@ const pendingKey = () => `streamy.pending.${owner}`;
 const pendingTimesKey = () => `streamy.pendingTimes.${owner}`;
 const cursorKey = () => `streamy.cursor.${owner}`;
 
+function mergeFromDisk() {
+  const diskRows = readJSON<Rows>(rowsKey(), {});
+  const diskPending = readJSON<string[]>(pendingKey(), []);
+  const diskTimes = readJSON<Record<string, number>>(pendingTimesKey(), {});
+  const allPending = new Set([...pending, ...diskPending]);
+  for (const k of allPending) {
+    const localTime = pendingTimes[k] ?? rows[k]?.modified ?? 0;
+    const diskTime = diskTimes[k] ?? diskRows[k]?.modified ?? 0;
+    if (diskTime > localTime) {
+      if (diskRows[k]) rows[k] = diskRows[k];
+      else delete rows[k];
+      pendingTimes[k] = diskTime;
+      if (pushing) editedDuringPush.add(k);
+    }
+  }
+  for (const [k, row] of Object.entries(diskRows)) {
+    if (!allPending.has(k) && (!rows[k] || row.modified > rows[k].modified)) rows[k] = row;
+  }
+  pending = [...allPending];
+}
+
 function persist() {
+  mergeFromDisk();
   writeJSON(rowsKey(), rows);
   writeJSON(pendingKey(), pending);
   writeJSON(pendingTimesKey(), pendingTimes);
@@ -218,22 +240,9 @@ async function push() {
     }
     if (switched()) return;
     // Re-read shared storage before clearing so edits saved by another tab whose storage event hasn't fired yet are never lost.
-    const diskRows = readJSON<Rows>(rowsKey(), {});
-    const diskPending = readJSON<string[]>(pendingKey(), []);
-    const diskTimes = readJSON<Record<string, number>>(pendingTimesKey(), {});
-    const allPending = new Set([...pending, ...diskPending]);
-    for (const k of allPending) {
-      const localTime = pendingTimes[k] ?? rows[k]?.modified ?? 0;
-      const diskTime = diskTimes[k] ?? diskRows[k]?.modified ?? 0;
-      if (diskTime > localTime) {
-        if (diskRows[k]) rows[k] = diskRows[k];
-        else delete rows[k];
-        pendingTimes[k] = diskTime;
-        editedDuringPush.add(k);
-      }
-    }
+    mergeFromDisk();
     // Clear only the exact revision acknowledged by the server; preserve newer edits from this or another tab.
-    pending = [...allPending].filter((k) => {
+    pending = pending.filter((k) => {
       if (!sentTimes.has(k)) return true;
       if (editedDuringPush.has(k)) return true;
       const latest = pendingTimes[k] ?? rows[k]?.modified ?? 0;
@@ -243,7 +252,10 @@ async function push() {
       const latest = pendingTimes[k] ?? rows[k]?.modified ?? 0;
       if (!editedDuringPush.has(k) && latest <= sentAt) delete pendingTimes[k];
     }
-    persist();
+    writeJSON(rowsKey(), rows);
+    writeJSON(pendingKey(), pending);
+    writeJSON(pendingTimesKey(), pendingTimes);
+    if (owner !== "anon") writeJSON(cursorKey(), cursor);
     if (library.get().status !== "synced") publish("synced");
   } catch (error) {
     if (switched()) return;

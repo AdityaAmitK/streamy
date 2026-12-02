@@ -115,7 +115,18 @@ struct InAppPlayerScreen: View {
         .onAppear {
             guard !usesNativeYouTube else { return }
             let sessionURL = session.url
-            WatchPartyStore.shared.registerPlaybackHandler(id: partyHandlerID) { [model] playing, position, rate in
+            WatchPartyStore.shared.registerPlaybackHandler(id: partyHandlerID) { [model, hotstarFPS] playing, position, rate in
+                if let nativePlayer = hotstarFPS.nativePlayer {
+                    guard WatchPartyStore.shared.matchesPartyMedia(sessionURL) else { return false }
+                    let currentSec = nativePlayer.currentTime().seconds
+                    if !currentSec.isFinite || abs(currentSec - position) > 1.5 {
+                        let cm = CMTime(seconds: max(0, position), preferredTimescale: 600)
+                        nativePlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
+                    let targetRate = Float(min(4.0, max(0.25, rate > 0 ? rate : 1.0)))
+                    if playing { nativePlayer.playImmediately(atRate: targetRate) } else { nativePlayer.pause() }
+                    return true
+                }
                 guard model.hasVideo,
                       WatchPartyStore.shared.matchesPartyMedia(model.webView?.url ?? sessionURL) else { return false }
                 if abs(model.position - position) > 1.5 {
@@ -130,6 +141,19 @@ struct InAppPlayerScreen: View {
                     model.command("pause")
                 }
                 return true
+            }
+        }
+        .task(id: hotstarFPS.nativePlayer != nil) {
+            guard !usesNativeYouTube, let nativePlayer = hotstarFPS.nativePlayer else { return }
+            let streamURL = session.url
+            while !Task.isCancelled && hotstarFPS.nativePlayer === nativePlayer {
+                let pos = nativePlayer.currentTime().seconds
+                let dur = nativePlayer.currentItem?.duration.seconds ?? 0
+                let safePos = pos.isFinite ? max(0, pos) : 0
+                let safeDur = dur.isFinite ? max(0, dur) : 0
+                let playing = nativePlayer.timeControlStatus != .paused
+                WatchPartyStore.shared.reportLocalPlayback(url: streamURL, playing: playing, position: safePos, duration: safeDur)
+                try? await Task.sleep(for: .seconds(1))
             }
         }
         .onDisappear {

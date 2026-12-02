@@ -24,6 +24,7 @@ final class WatchPartyVoiceBridge: NSObject {
     private(set) var isReady = false
     private(set) var isJoining = false
     private(set) var isJoined = false
+    var wantsVoice: Bool { wantsJoin }
     private(set) var isMuted = false
     private(set) var isDeafened = false
     private(set) var error: String?

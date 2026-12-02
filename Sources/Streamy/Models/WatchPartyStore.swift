@@ -274,7 +274,7 @@ final class WatchPartyStore {
                 }
                 return
             }
-            guard let code = self.party?.code, self.party?.isActive == true else {
+            guard self.voice.isJoined, self.voice.wantsVoice, let code = self.party?.code, self.party?.isActive == true else {
                 self.voice.leave()
                 return
             }
@@ -527,6 +527,12 @@ final class WatchPartyStore {
             error = "Sign in to your Streamy account to join a Watch Party."
             return
         }
+        // Reopening an invite for the already-active party opens the existing session without resetting live voice.
+        if let existing = party, existing.code == code, existing.isActive {
+            pendingJoinCode = nil
+            isPresented = true
+            return
+        }
         if let existing = activeCode, existing != code {
             await leaveParty()
         }
@@ -626,11 +632,9 @@ final class WatchPartyStore {
             let reply: WatchPartySyncReply = try await client.mutation("watchParty:syncPlayback", with: args)
             if reply.applied != false {
                 lastAppliedVersion = max(lastAppliedVersion, reply.stateVersion)
-                if applyLocally && matchesPartyMedia(lastReportedURL) {
-                    if isAdPlaying {
+                if applyLocally {
+                    if isAdPlaying || !matchesPartyMedia(lastReportedURL) || !dispatchApplyPlayback(playing: isPlaying, positionSec: max(0, positionSec), playbackRate: clampedRate) {
                         pendingApplyPartyVersion = reply.stateVersion
-                    } else {
-                        dispatchApplyPlayback(playing: isPlaying, positionSec: max(0, positionSec), playbackRate: clampedRate)
                     }
                 }
             } else if applyLocally {
@@ -654,16 +658,24 @@ final class WatchPartyStore {
         }
     }
 
+    /// Clears playback telemetry when the owning window navigates away or closes its video player.
+    func reportLocalPlaybackEnded(sourceID: String? = nil) {
+        if let sourceID, let ownerID = ownerHandlerID, ownerID != sourceID { return }
+        clearReportedPlayback()
+    }
+
     /// Called by Mac/iOS video controllers as playback progresses; updates telemetry and pushes user-driven state changes.
     func reportLocalPlayback(url: URL?, playing: Bool, position: Double, duration: Double = 0, isAd: Bool = false, sourceID: String? = nil) {
         guard let party, party.isActive else { return }
 
         let urlMatches = matchesPartyMedia(url)
 
-        // Multi-window macOS ownership: only hand ownership to another matching window when no owner is set
-        // or the current owner is no longer showing party media (never steal from a paused owner).
+        // Multi-window macOS ownership: hand ownership to another matching window when no owner is set,
+        // the owner no longer shows party media, or the non-owner actively starts playing while the owner is paused.
         if let sourceID {
-            if urlMatches && (ownerHandlerID == nil || !matchesPartyMedia(lastReportedURL)) {
+            let ownerCleared = (ownerHandlerID == nil || (!matchesPartyMedia(lastReportedURL) && !isAdPlaying))
+            let nonOwnerStartedPlaying = (ownerHandlerID != sourceID && playing && lastReportedPlaying == false && !isAdPlaying)
+            if urlMatches && (ownerCleared || nonOwnerStartedPlaying) {
                 ownerHandlerID = sourceID
             }
             if let ownerID = ownerHandlerID, ownerID != sourceID {
