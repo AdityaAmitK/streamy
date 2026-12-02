@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Clock, ExternalLink, Film, Link2, PartyPopper, Search as SearchIcon, X } from "lucide-react";
+import { CircleX as XCircle, Clock, ExternalLink, Film, Link2, PartyPopper, Search as SearchIcon } from "lucide-react";
 import { Empty, Notice, PosterCard, PosterSkeletons, ServiceBadge } from "../components/ui";
 import { openExternal, startPartyWith } from "../lib/actions";
 import { useAsync, useDebounced, useTitle } from "../lib/hooks";
@@ -47,52 +47,43 @@ export function Search() {
 
   return (
     <>
-      <div className="search-hero">
-        <h1 style={{ fontSize: "clamp(1.8rem, 3.4vw, 2.5rem)", fontWeight: 800 }}>Search</h1>
-        <div className="input-wrap">
-          <SearchIcon />
-          <input
-            ref={input}
-            className="input xl"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Movies, series, or paste any video link"
-            aria-label="Search movies and series, or paste a link"
-            autoFocus
-            spellCheck={false}
-          />
-          {query && (
-            <button className="btn ghost icon sm" style={{ position: "absolute", right: 10, top: "50%", translate: "0 -50%" }} aria-label="Clear search" onClick={() => (setQuery(""), input.current?.focus())}>
-              <X />
-            </button>
-          )}
-        </div>
-        {!url && (
-          <div className="row wrap between">
+      <div className="search-head">
+        <h1 className="large-title">Search</h1>
+        <div className="search-bar">
+          <div className="input-wrap">
+            <SearchIcon />
+            <input
+              ref={input}
+              className="input xl"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+              placeholder="Films, series, or paste a video link"
+              aria-label="Search films and series, or paste a link"
+              autoFocus
+              spellCheck={false}
+            />
+            {query && (
+              <button className="clear" aria-label="Clear search" onClick={() => (setQuery(""), input.current?.focus())}>
+                <XCircle />
+              </button>
+            )}
+          </div>
+          {!url && (
             <div className="segmented" role="group" aria-label="Filter results">
               {(["all", "movie", "tv"] as const).map((f) => (
                 <button key={f} aria-pressed={filter === f} onClick={() => setFilter(f)}>
-                  {f === "all" ? "All" : f === "movie" ? "Movies" : "TV"}
+                  {f === "all" ? "All" : f === "movie" ? "Films" : "Series"}
                 </button>
               ))}
             </div>
-            {debounced.length >= 2 && (
-              <div className="service-search" aria-label="Search on a service">
-                {SERVICES.filter((s) => s.search).map((s) => (
-                  <a key={s.id} className="chip" href={searchURL(s, debounced)} target="_blank" rel="noopener noreferrer" title={`Search ${s.name} for “${debounced}”`}>
-                    <ServiceBadge service={s.id} size={16} />
-                    {s.name}
-                  </a>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {media && url && (
         <div className="url-card">
-          {media.kind === "service" ? <ServiceBadge service={media.service.id} size={44} /> : media.kind === "youtube" ? <ServiceBadge service="youtube" size={44} /> : <Link2 size={32} />}
+          {media.kind === "service" ? <ServiceBadge service={media.service.id} size={36} /> : media.kind === "youtube" ? <ServiceBadge service="youtube" size={36} /> : <Link2 size={32} />}
           <div className="info">
             <b>
               {media.kind === "youtube"
@@ -106,13 +97,13 @@ export function Search() {
             <span>{url}</span>
           </div>
           <div className="row wrap">
-            <button className="btn accent" onClick={() => startPartyWith({ url, service: media.kind === "service" ? media.service.id : media.kind === "youtube" ? "youtube" : undefined })}>
+            <button className="btn primary" onClick={() => startPartyWith({ url, service: media.kind === "service" ? media.service.id : media.kind === "youtube" ? "youtube" : undefined })}>
               <PartyPopper />
-              Start watch party
+              Start Watch Party
             </button>
             <button className="btn" onClick={() => openExternal(url)}>
               <ExternalLink />
-              Play
+              Open
             </button>
           </div>
         </div>
@@ -121,9 +112,9 @@ export function Search() {
       {!url && debounced.length < 2 && (
         <>
           {recent.length > 0 && (
-            <section className="section" style={{ marginTop: 18 }}>
+            <section>
               <div className="section-head">
-                <h2>Recent searches</h2>
+                <h2>Recent Searches</h2>
                 <button onClick={() => recentSearches.set([])}>Clear</button>
               </div>
               <div className="row wrap">
@@ -137,31 +128,52 @@ export function Search() {
             </section>
           )}
           <div style={{ marginTop: 24 }}>
-            <Empty icon={<Film />} title="Find something to watch">
-              Search TMDB for any movie or series to see where it’s streaming in your country. Paste a YouTube, video or streaming link to play it or start a watch party.
+            <Empty icon={<Film />} title="Search films and series">
+              See where a title is streaming in your country, or paste a YouTube, video or streaming link to play it or start a watch party.
             </Empty>
           </div>
         </>
       )}
 
       {!url && debounced.length >= 2 && (
-        <div style={{ marginTop: 22 }}>
-          {results.error ? (
-            <Notice tone="error">Search failed: {results.error}</Notice>
-          ) : results.loading && !results.data ? (
-            <PosterSkeletons grid count={12} />
-          ) : filtered.length === 0 ? (
-            <Empty icon={<SearchIcon />} title={`No ${filter === "tv" ? "series" : filter === "movie" ? "movies" : "titles"} match “${debounced}”`}>
-              Check the spelling, try the original title, or search a service directly above.
-            </Empty>
-          ) : (
-            <div className="poster-grid">
-              {filtered.map((t) => (
-                <PosterCard key={`${t.mediaType}-${t.id}`} title={t} />
+        <>
+          <section aria-labelledby="results-title">
+            <div className="section-head">
+              <h2 id="results-title">{filter === "movie" ? "Films" : filter === "tv" ? "Series" : "Films and Series"}</h2>
+              {results.loading && <span className="spinner" aria-label="Searching" />}
+            </div>
+            {results.error ? (
+              <Notice tone="error">Search failed: {results.error}</Notice>
+            ) : results.loading && !results.data ? (
+              <PosterSkeletons grid count={12} />
+            ) : filtered.length === 0 ? (
+              <Empty icon={<SearchIcon />} title={`No ${filter === "tv" ? "series" : filter === "movie" ? "films" : "titles"} match “${debounced}”`}>
+                Check the spelling, try the original title, or search inside a source below.
+              </Empty>
+            ) : (
+              <div className="poster-grid fixed">
+                {filtered.map((t) => (
+                  <PosterCard key={`${t.mediaType}-${t.id}`} title={t} />
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="section" aria-labelledby="sources-title">
+            <div className="section-head">
+              <h2 id="sources-title">Search Inside a Source</h2>
+              <span className="detail">Opens the source’s own search</span>
+            </div>
+            <div className="service-search">
+              {SERVICES.map((s) => (
+                <a key={s.id} className="chip lg" href={searchURL(s, debounced)} target="_blank" rel="noopener noreferrer" title={`Search ${s.name} for “${debounced}”`}>
+                  <ServiceBadge service={s.id} size={20} />
+                  {s.name}
+                </a>
               ))}
             </div>
-          )}
-        </div>
+          </section>
+        </>
       )}
     </>
   );

@@ -7,9 +7,8 @@ export function Download() {
     <>
       <div className="page-head">
         <div>
-          <span className="eyebrow">Streamy apps</span>
-          <h1>Watch in Streamy everywhere</h1>
-          <p>The web app keeps your library and watch parties in the browser. The apps play every service in one window, track your progress and join the same parties.</p>
+          <h1>Download Streamy</h1>
+          <p>The apps play every service in one window, track your progress and join the same watch parties as the web.</p>
         </div>
       </div>
       <div className="download-hero">

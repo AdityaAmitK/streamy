@@ -112,7 +112,7 @@ export function Settings() {
           <div className="setting">
             <div className="label">
               <b>Dark mode</b>
-              <span>The cinema look. Turn off for light mode.</span>
+              <span>Turn off to use the light appearance.</span>
             </div>
             <div className="row">
               {mode === "dark" ? <Moon size={16} className="muted" /> : <Sun size={16} className="muted" />}

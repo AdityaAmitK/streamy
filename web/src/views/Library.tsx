@@ -28,7 +28,7 @@ function SyncNote() {
     return (
       <Notice>
         Saved on this browser only.{" "}
-        <button className="grad-text" style={{ fontWeight: 700 }} onClick={() => signIn()}>
+        <button className="link" onClick={() => signIn()}>
           Sign in
         </button>{" "}
         to sync with Streamy on your Mac, iPhone and iPad.
