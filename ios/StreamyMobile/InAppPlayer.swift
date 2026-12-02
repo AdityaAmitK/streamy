@@ -49,19 +49,6 @@ final class InAppPlayer {
         return true
     }
 
-    /// Always opens HTTPS Watch Party URLs inside Streamy's in-app player so bidirectional playback sync works on iOS.
-    func openForWatchParty(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https",
-              let service = StreamingService.allCases.first(where: { $0.owns(host: url.host ?? "") }) else { return false }
-        let target = Self.playbackURL(for: url, service: service)
-        // Preserve .playAndRecord while a Watch Party voice call is live so the mic is never interrupted.
-        if !WatchPartyStore.shared.voice.isJoined && !WatchPartyStore.shared.voice.isJoining {
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        }
-        session = Session(url: target, service: service)
-        return true
-    }
-
     /// Starts the title straight away where the service has a playback address for it (Netflix title pages need a
     /// click on Play; /watch/<id> plays).
     static func playbackURL(for url: URL, service: StreamingService) -> URL {
@@ -95,7 +82,6 @@ struct InAppPlayerScreen: View {
     @State private var controlsVisible = true
     @State private var hideControls: Task<Void, Never>?
     @State private var scrubbing: Double?
-    @State private var partyHandlerID = "ios-inapp-\(UUID().uuidString)"
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -112,58 +98,6 @@ struct InAppPlayerScreen: View {
             }
         }
         .preferredColorScheme(.dark)
-        .onAppear {
-            guard !usesNativeYouTube else { return }
-            let sessionURL = session.url
-            WatchPartyStore.shared.registerPlaybackHandler(id: partyHandlerID) { [model, hotstarFPS] playing, position, rate in
-                let activeURL = model.webView?.url ?? sessionURL
-                if let nativePlayer = hotstarFPS.nativePlayer {
-                    guard WatchPartyStore.shared.matchesPartyMedia(activeURL) else { return false }
-                    let currentSec = nativePlayer.currentTime().seconds
-                    if !currentSec.isFinite || abs(currentSec - position) > 1.5 {
-                        let cm = CMTime(seconds: max(0, position), preferredTimescale: 600)
-                        nativePlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
-                    }
-                    let targetRate = Float(min(4.0, max(0.25, rate > 0 ? rate : 1.0)))
-                    if playing { nativePlayer.playImmediately(atRate: targetRate) } else { nativePlayer.pause() }
-                    return true
-                }
-                guard model.hasVideo,
-                      WatchPartyStore.shared.matchesPartyMedia(model.webView?.url ?? sessionURL) else { return false }
-                if abs(model.position - position) > 1.5 {
-                    model.command("position", value: position)
-                }
-                if rate > 0 {
-                    model.setPlaybackRate(rate)
-                }
-                if playing && !model.playing {
-                    model.command("play")
-                } else if !playing && model.playing {
-                    model.command("pause")
-                }
-                return true
-            }
-        }
-        .task(id: hotstarFPS.nativePlayer.map(ObjectIdentifier.init)) {
-            model.suppressWatchPartyReports = (hotstarFPS.nativePlayer != nil)
-            guard !usesNativeYouTube, let nativePlayer = hotstarFPS.nativePlayer else { return }
-            let streamURL = model.webView?.url ?? session.url
-            while !Task.isCancelled && hotstarFPS.nativePlayer === nativePlayer {
-                let pos = nativePlayer.currentTime().seconds
-                let dur = nativePlayer.currentItem?.duration.seconds ?? 0
-                let safePos = pos.isFinite ? max(0, pos) : 0
-                let safeDur = dur.isFinite ? max(0, dur) : 0
-                let playing = nativePlayer.timeControlStatus != .paused
-                WatchPartyStore.shared.reportLocalPlayback(url: streamURL, playing: playing, position: safePos, duration: safeDur)
-                try? await Task.sleep(for: .seconds(1))
-            }
-            model.suppressWatchPartyReports = (hotstarFPS.nativePlayer != nil)
-        }
-        .onDisappear {
-            if !usesNativeYouTube {
-                WatchPartyStore.shared.unregisterPlaybackHandler(id: partyHandlerID)
-            }
-        }
         .onDisappear { hotstarFPS.stopNative() }
     }
 
@@ -462,7 +396,6 @@ final class PlayerPageModel {
     @ObservationIgnored private var frameArea = 0.0
     @ObservationIgnored weak var webView: WKWebView?
     @ObservationIgnored var observations: [NSKeyValueObservation] = []
-    @ObservationIgnored var suppressWatchPartyReports = false
 
     /// A state report from one frame. The frame with the largest video owns the player.
     func receive(_ state: [String: Any], from frame: WKFrameInfo) {
@@ -497,11 +430,6 @@ final class PlayerPageModel {
         if videoMode && hasCaptions && !captionsEnabled && captionsAutoEnabledFor != videoKey {
             captionsAutoEnabledFor = videoKey
             command("captions")
-        }
-        if hasVideo && !suppressWatchPartyReports {
-            let pageURL = (state["pageURL"] as? String).flatMap(URL.init(string:)) ?? webView?.url
-            let isAd = state["isAd"] as? Bool ?? false
-            WatchPartyStore.shared.reportLocalPlayback(url: pageURL, playing: playing, position: position, duration: duration, isAd: isAd)
         }
     }
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  CheckCircle2,
   Crown,
   ExternalLink,
   Headphones,
@@ -10,6 +11,7 @@ import {
   Pause,
   PhoneOff,
   Play,
+  Puzzle,
   Radio,
   Rewind,
   FastForward,
@@ -19,6 +21,7 @@ import {
 } from "lucide-react";
 import { Avatar, PlatformIcon, ServiceBadge, platformLabel } from "../components/ui";
 import { openExternal } from "../lib/actions";
+import type { ExtensionBridgeStatus } from "../lib/extension";
 import { useTicker } from "../lib/hooks";
 import { formatClock, parseClock, type MediaKind } from "../lib/media";
 import { appLink, memberIsHost, memberSeenAt, playbackOf, targetPosition, type ChatMessage, type Member, type PartyState, type PlaybackSync, type ServerClock } from "../lib/party";
@@ -34,12 +37,20 @@ export function Companion({
   sync,
   canControl,
   code,
+  extensionInstalled,
+  extensionStatus,
+  onOpenWithExtension,
+  onInstallExtension,
 }: {
   state: PartyState;
   media: Extract<MediaKind, { kind: "service" | "link" }>;
   sync: PlaybackSync;
   canControl: boolean;
   code: string;
+  extensionInstalled?: boolean;
+  extensionStatus?: ExtensionBridgeStatus;
+  onOpenWithExtension?: () => void;
+  onInstallExtension?: () => void;
 }) {
   useTicker(250);
   const [seekText, setSeekText] = useState("");
@@ -58,6 +69,16 @@ export function Companion({
     }
   };
 
+  const subtitle = extensionStatus?.hasVideo
+    ? `Synced with your ${serviceName} tab — play, pause and seek stay in step automatically.`
+    : extensionStatus?.attached
+      ? `Extension attached to your ${serviceName} tab — start playing the video to sync.`
+      : extensionInstalled
+        ? `Click Open & Sync to launch ${serviceName} with automatic playback sync.`
+        : media.kind === "service"
+          ? `Install the Streamy Sync extension to control playback on ${media.service.name} automatically.`
+          : "Open the link and follow this shared clock.";
+
   return (
     <div className="companion">
       {party.posterUrl && (
@@ -68,9 +89,18 @@ export function Companion({
       <div className="head">
         {media.kind === "service" ? <ServiceBadge service={media.service.id} size={36} /> : <Radio />}
         <div style={{ flex: 1, minWidth: 0 }}>
-          <b>Sync clock</b>
+          <b className="row" style={{ gap: 6 }}>
+            {extensionStatus?.hasVideo ? (
+              <>
+                <CheckCircle2 size={15} style={{ color: "var(--green)" }} />
+                Synced via Extension
+              </>
+            ) : (
+              "Sync clock"
+            )}
+          </b>
           <div className="muted" style={{ fontSize: "0.84rem" }}>
-            {media.kind === "service" ? `${media.service.name} plays in its own tab. Match this clock, and Streamy apps follow it automatically.` : "Open the link and follow this shared clock."}
+            {subtitle}
           </div>
         </div>
       </div>
@@ -115,13 +145,28 @@ export function Companion({
       {!canControl && <p className="muted" style={{ textAlign: "center", fontSize: "0.86rem" }}>The host controls playback in this party.</p>}
 
       <div className="open-row">
-        <button className="btn primary" onClick={() => openExternal(media.url)}>
-          <ExternalLink />
-          Open on {serviceName}
-        </button>
+        {extensionInstalled && onOpenWithExtension ? (
+          <button className="btn accent" onClick={onOpenWithExtension}>
+            <ExternalLink />
+            {extensionStatus?.attached ? `Focus ${serviceName} tab` : `Open & Sync on ${serviceName}`}
+          </button>
+        ) : (
+          <>
+            {onInstallExtension && (
+              <button className="btn accent" onClick={onInstallExtension}>
+                <Puzzle />
+                Install Sync Extension
+              </button>
+            )}
+            <button className="btn primary" onClick={() => openExternal(media.url)}>
+              <ExternalLink />
+              Open on {serviceName}
+            </button>
+          </>
+        )}
         <a className="btn" href={appLink(code)}>
           <Smartphone />
-          Open in Streamy app
+          Open in Mac app
         </a>
       </div>
     </div>

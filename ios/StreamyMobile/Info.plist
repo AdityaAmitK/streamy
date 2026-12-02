@@ -33,8 +33,6 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Streamy uses your microphone for Watch Party voice calls.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>

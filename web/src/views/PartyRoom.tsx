@@ -4,6 +4,7 @@ import { Empty, Modal, Notice, Switch } from "../components/ui";
 import { session, signIn } from "../lib/auth";
 import { DEFAULT_ICE_SERVERS } from "../lib/config";
 import { api, convex } from "../lib/convex";
+import { ExtensionBridge, extensionVersion, type ExtensionBridgeStatus } from "../lib/extension";
 import { useConvexQuery, useLatest, useTicker, useTitle } from "../lib/hooks";
 import { detectMedia, formatClock, normalizeURL } from "../lib/media";
 import {
@@ -31,6 +32,7 @@ import { useStore } from "../lib/store";
 import { recordHistory } from "../lib/sync";
 import { toast } from "../lib/toast";
 import { VoiceMesh, type VoiceSnapshot } from "../lib/voice";
+import { ExtensionInstallModal } from "../party/ExtensionInstallModal";
 import { Chat, Companion, Participants, VoicePanel } from "../party/panels";
 import { VideoPlayer, YouTubePlayer } from "../party/players";
 
@@ -215,6 +217,18 @@ function Room({ code, name }: { code: string; name: string }) {
   const [playerError, setPlayerError] = useState<string | null>(null);
   useEffect(() => setPlayerError(null), [mediaUrl]);
 
+  const extVersion = useStore(extensionVersion);
+  const [showExtModal, setShowExtModal] = useState(() => {
+    if (extensionVersion.get()) return false;
+    try {
+      return sessionStorage.getItem("streamy.ext.skipped") !== "1";
+    } catch {
+      return true;
+    }
+  });
+  const [extStatus, setExtStatus] = useState<ExtensionBridgeStatus>({ attached: false, hasVideo: false });
+  const extBridgeRef = useRef<ExtensionBridge | null>(null);
+
   const onReady = useCallback(
     (adapter: PlayerAdapter | null) => {
       adapterRef.current = adapter;
@@ -223,6 +237,25 @@ function Room({ code, name }: { code: string; name: string }) {
     [sync],
   );
   const onLocal = useCallback((event: Parameters<PlaybackSync["local"]>[0]) => sync.local(event), [sync]);
+
+  const usesExtensionBridge = !!(extVersion && media && (media.kind === "service" || media.kind === "link"));
+  useEffect(() => {
+    if (!usesExtensionBridge || !joined || ended || !mediaUrl) {
+      extBridgeRef.current?.destroy();
+      extBridgeRef.current = null;
+      setExtStatus({ attached: false, hasVideo: false });
+      return;
+    }
+    const bridge = new ExtensionBridge(code, mediaUrl, onLocal, onReady);
+    extBridgeRef.current = bridge;
+    const unsub = bridge.status.subscribe(() => setExtStatus(bridge.status.get()));
+    setExtStatus(bridge.status.get());
+    return () => {
+      unsub();
+      bridge.destroy();
+      if (extBridgeRef.current === bridge) extBridgeRef.current = null;
+    };
+  }, [usesExtensionBridge, joined, ended, code, mediaUrl, onLocal, onReady]);
 
   // MARK: Heartbeat + leaving
   useEffect(() => {
@@ -611,6 +644,10 @@ function Room({ code, name }: { code: string; name: string }) {
                 sync={sync}
                 canControl={canControl}
                 code={code}
+                extensionInstalled={!!extVersion}
+                extensionStatus={extStatus}
+                onOpenWithExtension={() => extBridgeRef.current?.openMedia(party.mediaUrl)}
+                onInstallExtension={() => setShowExtModal(true)}
               />
               <div className="reactions-layer" aria-hidden="true">
                 {floats.map((f) => (
@@ -688,6 +725,26 @@ function Room({ code, name }: { code: string; name: string }) {
           </div>
         </Modal>
       )}
+      <ExtensionInstallModal
+        open={showExtModal && !extVersion}
+        actionLabel="Continue"
+        onClose={() => {
+          setShowExtModal(false);
+          try {
+            sessionStorage.setItem("streamy.ext.skipped", "1");
+          } catch {
+            /* ignore */
+          }
+        }}
+        onContinue={() => {
+          setShowExtModal(false);
+          try {
+            sessionStorage.setItem("streamy.ext.skipped", "1");
+          } catch {
+            /* ignore */
+          }
+        }}
+      />
     </>
   );
 }

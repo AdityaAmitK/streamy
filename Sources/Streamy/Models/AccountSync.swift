@@ -174,13 +174,17 @@ final class AccountSync {
 
     /// Called just before signing out, while the account can still be reached.
     func prepareForSignOut() async {
+        #if os(macOS)
         await WatchPartyStore.shared.leaveParty()
+        #endif
         await pushNow()
         await DeviceDirectory.shared.unregister()
     }
 
     private func stop() {
+        #if os(macOS)
         WatchPartyStore.shared.teardownForSessionLoss()
+        #endif
         changes = nil
         subscribedCursor = nil
         pushTask?.cancel()

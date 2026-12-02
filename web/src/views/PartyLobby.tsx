@@ -1,14 +1,16 @@
-import { useEffect, useState } from "react";
-import { Clapperboard, Link2, LogIn, PartyPopper, Users } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { CheckCircle2, Clapperboard, Link2, LogIn, PartyPopper, Puzzle, Users } from "lucide-react";
 import { Notice, ServiceBadge, Switch } from "../components/ui";
 import { session, signIn } from "../lib/auth";
 import { api } from "../lib/convex";
+import { extensionVersion } from "../lib/extension";
 import { useConvexQuery, useDebounced, useTitle } from "../lib/hooks";
 import { detectMedia, formatClock, normalizeURL } from "../lib/media";
 import { createParty, errorMessage, newPeerId, normalizeCode } from "../lib/party";
 import { displayName } from "../lib/prefs";
 import { navigate, useLocation } from "../lib/router";
 import { useStore } from "../lib/store";
+import { ExtensionInstallModal } from "../party/ExtensionInstallModal";
 
 /** Title and thumbnail for a YouTube link (oEmbed allows cross-origin requests). */
 async function youtubeInfo(url: string): Promise<{ title?: string; thumbnail?: string }> {
@@ -35,6 +37,8 @@ export function PartyLobby() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [code, setCode] = useState("");
+  const [pendingAction, setPendingAction] = useState<"create" | "join" | "manual" | null>(null);
+  const extVersion = useStore(extensionVersion);
   const startAt = Number(search.get("t") ?? 0) || 0;
 
   const mediaUrl = normalizeURL(url);
@@ -62,8 +66,7 @@ export function PartyLobby() {
     };
   }, [debouncedUrl]);
 
-  const create = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const runCreate = useCallback(async () => {
     if (!mediaUrl || !name.trim()) return;
     setCreating(true);
     setError(null);
@@ -86,7 +89,47 @@ export function PartyLobby() {
       setError(errorMessage(e));
       setCreating(false);
     }
+  }, [mediaUrl, name, media, title, poster, startAt, allowControl]);
+
+  const runJoin = useCallback(() => {
+    if (!cleanCode) return;
+    if (name.trim()) displayName.set(name.trim());
+    navigate(`/party/${cleanCode}`);
+  }, [cleanCode, name]);
+
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!mediaUrl || !name.trim()) return;
+    if (!extVersion) {
+      setPendingAction("create");
+      return;
+    }
+    await runCreate();
   };
+
+  const joinSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!cleanCode) return;
+    if (!extVersion) {
+      setPendingAction("join");
+      return;
+    }
+    runJoin();
+  };
+
+  const continuePending = useCallback(() => {
+    const action = pendingAction;
+    setPendingAction(null);
+    if (!extVersion) {
+      try {
+        sessionStorage.setItem("streamy.ext.skipped", "1");
+      } catch {
+        /* ignore */
+      }
+    }
+    if (action === "create") void runCreate();
+    else if (action === "join") runJoin();
+  }, [pendingAction, extVersion, runCreate, runJoin]);
 
   const mediaHint =
     media?.kind === "youtube"
@@ -94,7 +137,7 @@ export function PartyLobby() {
       : media?.kind === "video"
         ? "Video file — plays here in sync for everyone."
         : media?.kind === "service"
-          ? `${media.service.name} — each person plays it on their own account; Streamy keeps a shared clock and the apps follow it.`
+          ? `${media.service.name} — syncs automatically on Mac and in browsers with the Streamy Sync extension.`
           : media?.kind === "link"
             ? "Any other page — everyone opens it and follows a shared clock."
             : null;
@@ -106,8 +149,19 @@ export function PartyLobby() {
       <div className="page-head">
         <div>
           <h1>Watch Party</h1>
-          <p>Paste a YouTube link, a video file or a streaming title, then share the code. Play, pause and seek stay in step for everyone on the web, Mac and iPhone.</p>
+          <p>Paste a YouTube link, a video file or a streaming title, then share the code. Play, pause and seek stay in step across web and Mac.</p>
         </div>
+        {extVersion ? (
+          <span className="btn sm" style={{ pointerEvents: "none", color: "var(--green)" }}>
+            <CheckCircle2 />
+            Sync extension v{extVersion}
+          </span>
+        ) : (
+          <button type="button" className="btn sm" onClick={() => setPendingAction("manual")}>
+            <Puzzle />
+            Install sync extension
+          </button>
+        )}
       </div>
 
       <div className="lobby">
@@ -172,12 +226,7 @@ export function PartyLobby() {
           <form
             className="panel"
             aria-labelledby="join-title"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!cleanCode) return;
-              if (name.trim()) displayName.set(name.trim());
-              navigate(`/party/${cleanCode}`);
-            }}
+            onSubmit={joinSubmit}
           >
             <div className="panel-title" id="join-title">
               <Users />
@@ -220,13 +269,13 @@ export function PartyLobby() {
                 <li style={{ marginTop: 14 }}>
                   <div>
                     <b>Netflix, Prime Video and other services</b>
-                    <span>Each person plays on their own account. The Mac and iPhone apps follow the shared clock automatically; on the web, match the big clock.</span>
+                    <span>Each person plays on their own account. The Mac app syncs natively; on the web, install the Streamy Sync extension to control playback automatically.</span>
                   </div>
                 </li>
                 <li style={{ marginTop: 14 }}>
                   <div>
                     <b>Talk and react</b>
-                    <span>Chat, quick reactions and voice work across web, Mac and iPhone.</span>
+                    <span>Chat, quick reactions and voice work across web and Mac.</span>
                   </div>
                 </li>
               </ol>
@@ -234,6 +283,13 @@ export function PartyLobby() {
           </section>
         </div>
       </div>
+
+      <ExtensionInstallModal
+        open={pendingAction !== null}
+        actionLabel={pendingAction === "create" ? "Start party" : pendingAction === "join" ? "Join party" : "Continue"}
+        onClose={() => setPendingAction(null)}
+        onContinue={continuePending}
+      />
     </>
   );
 }
