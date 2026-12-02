@@ -111,8 +111,9 @@ private struct SidebarHeader: View {
 }
 
 /// An indeterminate hairline shown while a source page loads.
+/// Uses `TimelineView` instead of `withAnimation(.repeatForever)` so macOS SwiftUI never leaks a
+/// repeating `CATransaction` onto the underlying `WebViewContainer` / `WKWebView` frame.
 private struct LoadingBar: View {
-    @State private var phase = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         if reduceMotion {
@@ -120,14 +121,19 @@ private struct LoadingBar: View {
         } else { sweep }
     }
     private var sweep: some View {
-        GeometryReader { geometry in
-            Capsule().fill(Color.accentColor)
-                .frame(width: geometry.size.width * 0.3, height: 2)
-                .offset(x: phase ? geometry.size.width : -geometry.size.width * 0.3)
+        TimelineView(.animation) { context in
+            let progress = context.date.timeIntervalSinceReferenceDate
+                .truncatingRemainder(dividingBy: 1.1) / 1.1
+            GeometryReader { geometry in
+                let barWidth = geometry.size.width * 0.3
+                let offset = -barWidth + (geometry.size.width + barWidth) * progress
+                Capsule().fill(Color.accentColor)
+                    .frame(width: barWidth, height: 2)
+                    .offset(x: offset)
+            }
         }
         .frame(height: 2)
         .clipped()
-        .onAppear { withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { phase = true } }
         .accessibilityLabel("Loading")
     }
 }
@@ -454,28 +460,33 @@ struct ContentView: View {
             let controller = store.selectedController
             WebViewContainer(webView: store.webView(for: store.selectedService), contextMenu: playbackMenu)
                 .id(store.selectedService)
+                .transaction { $0.animation = nil }
                 // Mini-player is edge to edge, like QuickTime; the window controls float over the video.
                 .ignoresSafeArea(edges: store.miniPlayer ? .top : [])
                 .background(store.miniPlayer ? Color.black : Color.clear)
                 .overlay {
                     // A source's first page can take a moment; show what is happening instead of a blank page.
-                    if !controller.hasPainted && !store.miniPlayer {
-                        VStack(spacing: 16) {
-                            ServiceBadge(service: controller.service, size: 64)
-                            Text("Opening \(controller.service.displayName)…").font(.title3.weight(.medium))
-                            ProgressView(value: max(0.08, controller.estimatedProgress)).frame(width: 180)
+                    Group {
+                        if !controller.hasPainted && !store.miniPlayer {
+                            VStack(spacing: 16) {
+                                ServiceBadge(service: controller.service, size: 64)
+                                Text("Opening \(controller.service.displayName)…").font(.title3.weight(.medium))
+                                ProgressView(value: max(0.08, controller.estimatedProgress)).frame(width: 180)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(.windowBackground)
+                            .transition(.opacity)
+                            .accessibilityElement(children: .combine)
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(.windowBackground)
-                        .transition(.opacity)
-                        .accessibilityElement(children: .combine)
                     }
+                    .animation(.easeOut(duration: 0.25), value: controller.hasPainted)
                 }
-                .animation(.easeOut(duration: 0.25), value: controller.hasPainted)
                 .overlay(alignment: .top) {
-                    if controller.isLoading && controller.hasPainted && !store.miniPlayer { LoadingBar().transition(.opacity) }
+                    Group {
+                        if controller.isLoading && controller.hasPainted && !store.miniPlayer { LoadingBar().transition(.opacity) }
+                    }
+                    .animation(.easeOut(duration: 0.2), value: controller.isLoading)
                 }
-                .animation(.easeOut(duration: 0.2), value: controller.isLoading)
                 .navigationTitle(controller.title)
                 .overlay {
                     if store.musicMode { MusicModeView(store: store) }

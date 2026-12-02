@@ -162,9 +162,14 @@ struct WebViewContainer: NSViewRepresentable {
                   let window, bounds.width > 0, bounds.height > 0 else { return }
             if let previousWindow = webView.window, previousWindow !== window,
                previousWindow.isVisible, !allowsWindowTransfer { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             if webView.superview !== self {
                 // Once another host takes the player, this host must never take it back.
-                guard !hasAttached else { return }
+                guard !hasAttached else {
+                    CATransaction.commit()
+                    return
+                }
                 webView.translatesAutoresizingMaskIntoConstraints = true
                 webView.frame = bounds
                 webView.autoresizingMask = [.width, .height]
@@ -173,6 +178,7 @@ struct WebViewContainer: NSViewRepresentable {
             } else if webView.frame != bounds {
                 webView.frame = bounds
             }
+            CATransaction.commit()
         }
     }
 }
