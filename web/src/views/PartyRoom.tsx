@@ -362,21 +362,22 @@ function Room({ code, name }: { code: string; name: string }) {
       // Left, unmounted, or the party ended while the ICE servers loaded.
       if (seq !== voiceJoinSeq.current || !voiceJoining.current) return;
       const joinedVoice = await mesh_.join(iceServers);
+      // If superseded by a newer leave/rejoin attempt, do NOT touch the shared mesh or backend presence.
       if (!joinedVoice || seq !== voiceJoinSeq.current) {
-        if (joinedVoice) mesh_.leave();
         return;
       }
       // Publish and confirm backend voice presence BEFORE starting peer offers so signals are never rejected.
       try {
         await setVoiceState(true, mesh_.state.muted);
       } catch (error) {
-        mesh_.leave();
-        toast(errorMessage(error), "error");
+        if (seq === voiceJoinSeq.current) {
+          mesh_.leave();
+          toast(errorMessage(error), "error");
+        }
         return;
       }
-      if (seq !== voiceJoinSeq.current || !voiceJoining.current) {
-        mesh_.leave();
-        void setVoiceState(false, false).catch(() => {});
+      if (seq !== voiceJoinSeq.current) {
+        // A newer leave or rejoin already owns the mesh and presence; leave it untouched.
         return;
       }
       voicePresenceConfirmed.current = true;

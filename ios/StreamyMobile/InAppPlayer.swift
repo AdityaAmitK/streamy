@@ -95,6 +95,7 @@ struct InAppPlayerScreen: View {
     @State private var controlsVisible = true
     @State private var hideControls: Task<Void, Never>?
     @State private var scrubbing: Double?
+    @State private var partyHandlerID = "ios-inapp-\(UUID().uuidString)"
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -114,8 +115,7 @@ struct InAppPlayerScreen: View {
         .onAppear {
             guard !usesNativeYouTube else { return }
             let sessionURL = session.url
-            let handlerID = "ios-inapp-\(session.id.uuidString)"
-            WatchPartyStore.shared.registerPlaybackHandler(id: handlerID) { [model] playing, position, rate in
+            WatchPartyStore.shared.registerPlaybackHandler(id: partyHandlerID) { [model] playing, position, rate in
                 guard model.hasVideo,
                       WatchPartyStore.shared.matchesPartyMedia(model.webView?.url ?? sessionURL) else { return false }
                 if abs(model.position - position) > 1.5 {
@@ -134,7 +134,7 @@ struct InAppPlayerScreen: View {
         }
         .onDisappear {
             if !usesNativeYouTube {
-                WatchPartyStore.shared.unregisterPlaybackHandler(id: "ios-inapp-\(session.id.uuidString)")
+                WatchPartyStore.shared.unregisterPlaybackHandler(id: partyHandlerID)
             }
         }
         .onDisappear { hotstarFPS.stopNative() }

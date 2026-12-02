@@ -200,10 +200,12 @@ async function push() {
   const epoch = currentSessionEpoch();
   const switched = () => owner !== accountId || currentSessionEpoch() !== epoch;
   const queue = [...pending];
+  const sentTimes = new Map<string, number>();
   const items = queue.map((k) => {
     const [type, itemId] = k.split(SEP);
     const row = rows[k];
     const modified = row ? row.modified : (pendingTimes[k] ?? Date.now());
+    sentTimes.set(k, modified);
     return row
       ? { type, itemId, data: row.data, deleted: false, modified }
       : { type, itemId, data: "", deleted: true, modified };
@@ -214,10 +216,16 @@ async function push() {
       await convex.mutation(api.sync.push, { items: items.slice(start, start + 100) });
     }
     if (switched()) return;
-    const sent = new Set(queue);
-    pending = pending.filter((k) => !sent.has(k) || editedDuringPush.has(k));
-    for (const k of sent) {
-      if (!editedDuringPush.has(k)) delete pendingTimes[k];
+    // Clear only the exact revision acknowledged by the server; preserve newer edits merged from this or another tab.
+    pending = pending.filter((k) => {
+      if (!sentTimes.has(k)) return true;
+      if (editedDuringPush.has(k)) return true;
+      const latest = pendingTimes[k] ?? rows[k]?.modified ?? 0;
+      return latest > (sentTimes.get(k) ?? 0);
+    });
+    for (const [k, sentAt] of sentTimes) {
+      const latest = pendingTimes[k] ?? rows[k]?.modified ?? 0;
+      if (!editedDuringPush.has(k) && latest <= sentAt) delete pendingTimes[k];
     }
     persist();
     if (library.get().status !== "synced") publish("synced");
@@ -346,6 +354,7 @@ export function startSync(): () => void {
           if (otherRows[k]) rows[k] = otherRows[k];
           else delete rows[k];
           pendingTimes[k] = remoteTime || localTime;
+          if (pushing) editedDuringPush.add(k);
           addedOrUpdatedPending = true;
         }
       }
