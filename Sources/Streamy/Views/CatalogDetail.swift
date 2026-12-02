@@ -146,7 +146,48 @@ struct CatalogDetail: View {
                 .help(following ? "Stop following this series" : "Show upcoming episodes on Home")
             }
             watchlistMenu
+            if let first = sources.first {
+                Button { startWatchParty(on: first.service) } label: {
+                    Label(WatchPartyStore.shared.isInParty && WatchPartyStore.shared.isHost ? "Play in Party" : "Watch Party",
+                          systemImage: "person.2.wave.2.fill")
+                }
+                .controlSize(.large)
+                .help("Watch this title together with synced playback, chat, and voice")
+            }
         }
+    }
+
+    private func startWatchParty(on service: StreamingService) {
+        let exact = exactLink(for: service)
+        let targetURL = exact?.url ?? service.homeURL
+        let posterURL = title.artwork?.absoluteString
+        if let exact { store.openDestination(exact) }
+        else { store.searchTitle(title.displayTitle, in: service) }
+        WatchPartyStore.shared.isPresented = true
+        Task {
+            if WatchPartyStore.shared.isInParty && WatchPartyStore.shared.isHost {
+                await WatchPartyStore.shared.syncPlayback(
+                    isPlaying: false,
+                    positionSec: 0,
+                    title: title.displayTitle,
+                    mediaUrl: targetURL.absoluteString,
+                    service: service,
+                    posterUrl: posterURL,
+                    baseVersion: WatchPartyStore.shared.party?.stateVersion,
+                    applyLocally: false
+                )
+            } else {
+                await WatchPartyStore.shared.createParty(
+                    title: title.displayTitle,
+                    mediaUrl: targetURL.absoluteString,
+                    service: service,
+                    posterUrl: posterURL,
+                    positionSec: 0,
+                    isPlaying: false
+                )
+            }
+        }
+        dismiss()
     }
 
     private func watchButton(_ service: StreamingService, prominent: Bool) -> some View {

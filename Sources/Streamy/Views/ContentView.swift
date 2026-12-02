@@ -262,6 +262,20 @@ struct ContentView: View {
                     }
                     .frame(minWidth: 320, idealWidth: 440)
                 }
+                if WatchPartyStore.shared.isPresented {
+                    let controller = store.selectedController
+                    WatchPartyView(
+                        store: WatchPartyStore.shared,
+                        currentTitle: store.showsLibrary ? "" : (controller.video.pageTitle.isEmpty ? controller.title : controller.video.pageTitle),
+                        currentURL: store.showsLibrary ? nil : controller.currentURL,
+                        currentService: store.showsLibrary ? nil : store.selectedService,
+                        currentPosition: controller.video.position,
+                        currentPlaying: controller.video.playing,
+                        onClose: { WatchPartyStore.shared.isPresented = false }
+                    )
+                    .frame(minWidth: 300, idealWidth: 340, maxWidth: 440)
+                    .background(.windowBackground)
+                }
             }
         }
         .animation(.snappy(duration: 0.22), value: showsPinnedSidebar)
@@ -289,18 +303,6 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { store.showsSources }, set: { store.showsSources = $0 })) { SourcesView(store: store) }
         .sheet(isPresented: Binding(get: { store.showsDiagnostics }, set: { store.showsDiagnostics = $0 })) { PlaybackDiagnostics(store: store) }
         .sheet(isPresented: Binding(get: { store.showsShortcuts }, set: { store.showsShortcuts = $0 })) { ShortcutsView() }
-        .sheet(isPresented: Bindable(WatchPartyStore.shared).isPresented) {
-            let controller = store.selectedController
-            WatchPartyView(
-                store: WatchPartyStore.shared,
-                currentTitle: store.showsLibrary ? "" : (controller.video.pageTitle.isEmpty ? controller.title : controller.video.pageTitle),
-                currentURL: store.showsLibrary ? nil : controller.currentURL,
-                currentService: store.showsLibrary ? nil : store.selectedService,
-                currentPosition: controller.video.position,
-                currentPlaying: controller.video.playing
-            )
-            .frame(minWidth: 420, minHeight: 540)
-        }
         .onOpenURL { url in
             _ = WatchPartyStore.shared.handleDeepLink(url)
         }
@@ -538,6 +540,40 @@ struct ContentView: View {
         let controller = store.selectedController
         // A right-clicked link to this source (a video card) is what the user means; elsewhere, the page itself.
         let clicked = link.flatMap { controller.service.owns(host: $0.url.host ?? "") ? $0 : nil }
+        let partyTargetURL = clicked?.url ?? controller.currentURL
+        let partyTargetTitle = (clicked?.title.isEmpty == false ? clicked?.title : nil)
+            ?? (controller.video.pageTitle.isEmpty ? controller.title : controller.video.pageTitle)
+        if WatchPartyStore.shared.isInParty && WatchPartyStore.shared.isHost {
+            add("Play This in Watch Party") {
+                WatchPartyStore.shared.isPresented = true
+                if clicked != nil { store.open(partyTargetURL, in: controller.service) }
+                Task {
+                    await WatchPartyStore.shared.syncPlayback(
+                        isPlaying: clicked == nil ? controller.video.playing : false,
+                        positionSec: clicked == nil ? controller.video.position : 0,
+                        title: partyTargetTitle,
+                        mediaUrl: partyTargetURL.absoluteString,
+                        service: controller.service,
+                        baseVersion: WatchPartyStore.shared.party?.stateVersion,
+                        applyLocally: false
+                    )
+                }
+            }
+        } else {
+            add("Start Watch Party") {
+                WatchPartyStore.shared.isPresented = true
+                if clicked != nil { store.open(partyTargetURL, in: controller.service) }
+                Task {
+                    await WatchPartyStore.shared.createParty(
+                        title: partyTargetTitle,
+                        mediaUrl: partyTargetURL.absoluteString,
+                        service: controller.service,
+                        positionSec: clicked == nil ? controller.video.position : 0,
+                        isPlaying: clicked == nil ? controller.video.playing : false
+                    )
+                }
+            }
+        }
         let targetURL = clicked?.url ?? controller.currentURL
         let title = clicked?.title ?? controller.title
         let artwork = clicked.map(\.artwork) ?? controller.video.artwork

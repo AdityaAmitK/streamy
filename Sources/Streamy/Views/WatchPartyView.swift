@@ -14,6 +14,7 @@ struct WatchPartyView: View {
     var currentService: StreamingService? = nil
     var currentPosition: Double = 0
     var currentPlaying: Bool = false
+    var onClose: (() -> Void)? = nil
 
     @State private var joinCode = ""
     @State private var createTitle = ""
@@ -38,6 +39,12 @@ struct WatchPartyView: View {
             if let pending = store.pendingJoinCode, joinCode.isEmpty { joinCode = pending }
             if createTitle.isEmpty { createTitle = currentTitle }
             if createURL.isEmpty, let currentURL { createURL = currentURL.absoluteString }
+        }
+        .onChange(of: currentURL) { _, nextURL in
+            if let nextURL {
+                createURL = nextURL.absoluteString
+                if !currentTitle.isEmpty { createTitle = currentTitle }
+            }
         }
     }
 
@@ -64,7 +71,9 @@ struct WatchPartyView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
-            Button { dismiss() } label: {
+            Button {
+                if let onClose { onClose() } else { dismiss() }
+            } label: {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.secondary)
             }
@@ -193,6 +202,34 @@ struct WatchPartyView: View {
 
             // Media & Playback Sync Bar
             VStack(alignment: .leading, spacing: 10) {
+                if store.isHost, party.isActive, let currentURL, !store.matchesPartyMedia(currentURL) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.tv.fill").foregroundStyle(Color.accentColor)
+                        Text(currentTitle.isEmpty ? currentURL.host ?? "Current page" : currentTitle)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Button("Switch Party Here") {
+                            Task {
+                                await store.syncPlayback(
+                                    isPlaying: currentPlaying,
+                                    positionSec: currentPosition,
+                                    playbackRate: party.playbackRate,
+                                    title: currentTitle.isEmpty ? (currentURL.host ?? "Watch Party") : currentTitle,
+                                    mediaUrl: currentURL.absoluteString,
+                                    service: currentService,
+                                    baseVersion: party.stateVersion,
+                                    applyLocally: false
+                                )
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                    }
+                    .padding(8)
+                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                }
+
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(party.title).font(.headline).lineLimit(1)
