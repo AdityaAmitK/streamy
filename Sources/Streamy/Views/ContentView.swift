@@ -337,6 +337,8 @@ struct ContentView: View {
                     guard controller.video.hasVideo,
                           WatchPartyStore.shared.matchesPartyMedia(controller.video.pageURL ?? controller.currentURL) else { return false }
                     if abs(controller.video.position - position) > 1.5 {
+                        // Wait until the video actually exposes a seekable range so deferred seeks are never dropped.
+                        guard controller.video.seekableEnd != nil else { return false }
                         store.playbackCommand("position", value: position)
                     }
                     if rate > 0 {

@@ -143,9 +143,10 @@ struct InAppPlayerScreen: View {
                 return true
             }
         }
-        .task(id: hotstarFPS.nativePlayer != nil) {
+        .task(id: hotstarFPS.nativePlayer.map(ObjectIdentifier.init)) {
+            model.suppressWatchPartyReports = (hotstarFPS.nativePlayer != nil)
             guard !usesNativeYouTube, let nativePlayer = hotstarFPS.nativePlayer else { return }
-            let streamURL = session.url
+            let streamURL = model.webView?.url ?? session.url
             while !Task.isCancelled && hotstarFPS.nativePlayer === nativePlayer {
                 let pos = nativePlayer.currentTime().seconds
                 let dur = nativePlayer.currentItem?.duration.seconds ?? 0
@@ -155,6 +156,7 @@ struct InAppPlayerScreen: View {
                 WatchPartyStore.shared.reportLocalPlayback(url: streamURL, playing: playing, position: safePos, duration: safeDur)
                 try? await Task.sleep(for: .seconds(1))
             }
+            model.suppressWatchPartyReports = (hotstarFPS.nativePlayer != nil)
         }
         .onDisappear {
             if !usesNativeYouTube {
@@ -459,6 +461,7 @@ final class PlayerPageModel {
     @ObservationIgnored private var frameArea = 0.0
     @ObservationIgnored weak var webView: WKWebView?
     @ObservationIgnored var observations: [NSKeyValueObservation] = []
+    @ObservationIgnored var suppressWatchPartyReports = false
 
     /// A state report from one frame. The frame with the largest video owns the player.
     func receive(_ state: [String: Any], from frame: WKFrameInfo) {
@@ -494,7 +497,7 @@ final class PlayerPageModel {
             captionsAutoEnabledFor = videoKey
             command("captions")
         }
-        if hasVideo {
+        if hasVideo && !suppressWatchPartyReports {
             let pageURL = (state["pageURL"] as? String).flatMap(URL.init(string:)) ?? webView?.url
             let isAd = state["isAd"] as? Bool ?? false
             WatchPartyStore.shared.reportLocalPlayback(url: pageURL, playing: playing, position: position, duration: duration, isAd: isAd)

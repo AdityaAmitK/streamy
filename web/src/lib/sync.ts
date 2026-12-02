@@ -80,6 +80,7 @@ function mergeFromDisk() {
   const diskPending = readJSON<string[]>(pendingKey(), []);
   const diskTimes = readJSON<Record<string, number>>(pendingTimesKey(), {});
   const allPending = new Set([...pending, ...diskPending]);
+  // Only bring in unsent pending edits from other tabs (never copy non-pending rows back, which would resurrect server deletes).
   for (const k of allPending) {
     const localTime = pendingTimes[k] ?? rows[k]?.modified ?? 0;
     const diskTime = diskTimes[k] ?? diskRows[k]?.modified ?? 0;
@@ -89,9 +90,6 @@ function mergeFromDisk() {
       pendingTimes[k] = diskTime;
       if (pushing) editedDuringPush.add(k);
     }
-  }
-  for (const [k, row] of Object.entries(diskRows)) {
-    if (!allPending.has(k) && (!rows[k] || row.modified > rows[k].modified)) rows[k] = row;
   }
   pending = [...allPending];
 }

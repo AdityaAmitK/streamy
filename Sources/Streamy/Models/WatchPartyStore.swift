@@ -166,6 +166,7 @@ final class WatchPartyStore {
     @ObservationIgnored private var playbackHandlers: [String: (open: (@MainActor (_ url: URL, _ service: StreamingService?) -> Void)?, apply: @MainActor (_ playing: Bool, _ positionSec: Double, _ playbackRate: Double) -> Bool)] = [:]
     @ObservationIgnored private var handlerOrder: [String] = []
     @ObservationIgnored private var ownerHandlerID: String?
+    @ObservationIgnored private var windowPlayingState: [String: Bool] = [:]
 
     func registerPlaybackHandler(
         id: String,
@@ -180,6 +181,7 @@ final class WatchPartyStore {
     func unregisterPlaybackHandler(id: String) {
         playbackHandlers.removeValue(forKey: id)
         handlerOrder.removeAll { $0 == id }
+        windowPlayingState.removeValue(forKey: id)
         if ownerHandlerID == id {
             ownerHandlerID = handlerOrder.last
             clearReportedPlayback()
@@ -527,8 +529,9 @@ final class WatchPartyStore {
             error = "Sign in to your Streamy account to join a Watch Party."
             return
         }
-        // Reopening an invite for the already-active party opens the existing session without resetting live voice.
-        if let existing = party, existing.code == code, existing.isActive {
+        // Reopening an invite for an already-live party opens the existing session without resetting voice;
+        // never skip when subscriptions are stopped or auto-rejoining after membership loss.
+        if let existing = party, existing.code == code, existing.isActive, stateSub != nil, !isReconnecting {
             pendingJoinCode = nil
             isPresented = true
             return
@@ -669,14 +672,21 @@ final class WatchPartyStore {
         guard let party, party.isActive else { return }
 
         let urlMatches = matchesPartyMedia(url)
+        let reportIsAd = urlMatches && isLikelyAd(url: url, duration: duration, isAd: isAd)
 
-        // Multi-window macOS ownership: hand ownership to another matching window when no owner is set,
-        // the owner no longer shows party media, or the non-owner actively starts playing while the owner is paused.
+        // Multi-window macOS ownership: hand ownership to another matching non-ad window only when no owner is set,
+        // the owner no longer shows party media, or the non-owner transitions from paused to playing on real content.
         if let sourceID {
-            let ownerCleared = (ownerHandlerID == nil || (!matchesPartyMedia(lastReportedURL) && !isAdPlaying))
-            let nonOwnerStartedPlaying = (ownerHandlerID != sourceID && playing && lastReportedPlaying == false && !isAdPlaying)
-            if urlMatches && (ownerCleared || nonOwnerStartedPlaying) {
-                ownerHandlerID = sourceID
+            let prevWindowPlaying = windowPlayingState[sourceID]
+            if urlMatches && !reportIsAd {
+                windowPlayingState[sourceID] = playing
+                let ownerCleared = (ownerHandlerID == nil || (!matchesPartyMedia(lastReportedURL) && !isAdPlaying))
+                let nonOwnerTransitionedToPlay = (ownerHandlerID != sourceID && prevWindowPlaying == false && playing && lastReportedPlaying == false && !isAdPlaying)
+                if ownerCleared || nonOwnerTransitionedToPlay {
+                    ownerHandlerID = sourceID
+                }
+            } else if !urlMatches {
+                windowPlayingState.removeValue(forKey: sourceID)
             }
             if let ownerID = ownerHandlerID, ownerID != sourceID {
                 return
@@ -692,7 +702,7 @@ final class WatchPartyStore {
             knownContentDuration = max(knownContentDuration ?? 0, duration)
         }
         // Keep isAdPlaying latched until non-ad content reports (so even a paused ad stays protected).
-        if isLikelyAd(url: url, duration: duration, isAd: isAd) {
+        if reportIsAd {
             isAdPlaying = true
             return
         }
