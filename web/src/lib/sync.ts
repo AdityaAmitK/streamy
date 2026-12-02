@@ -66,6 +66,7 @@ let owner = "anon";
 let rows: Rows = {};
 let pending: string[] = [];
 let pendingTimes: Record<string, number> = {};
+let deletedTimes: Record<string, number> = {};
 let cursor = 0;
 let editedDuringPush = new Set<string>();
 
@@ -73,6 +74,7 @@ const key = (type: string, itemId: string) => `${type}${SEP}${itemId}`;
 const rowsKey = () => `streamy.library.${owner}`;
 const pendingKey = () => `streamy.pending.${owner}`;
 const pendingTimesKey = () => `streamy.pendingTimes.${owner}`;
+const deletedTimesKey = () => `streamy.deletedTimes.${owner}`;
 const cursorKey = () => `streamy.cursor.${owner}`;
 
 function mergeFromDisk(superseded?: Map<string, number>) {
@@ -105,6 +107,7 @@ function persist(superseded?: Map<string, number>) {
   writeJSON(rowsKey(), rows);
   writeJSON(pendingKey(), pending);
   writeJSON(pendingTimesKey(), pendingTimes);
+  writeJSON(deletedTimesKey(), deletedTimes);
   if (owner !== "anon") writeJSON(cursorKey(), cursor);
 }
 
@@ -138,6 +141,7 @@ function load(nextOwner: string) {
   rows = readJSON<Rows>(rowsKey(), {});
   pending = readJSON<string[]>(pendingKey(), []);
   pendingTimes = readJSON<Record<string, number>>(pendingTimesKey(), {});
+  deletedTimes = readJSON<Record<string, number>>(deletedTimesKey(), {});
   cursor = owner === "anon" ? 0 : readJSON<number>(cursorKey(), 0);
   publish(owner === "anon" ? "local" : "loading");
 }
@@ -163,8 +167,13 @@ function apply(page: SyncChange[]) {
       cursor = Math.max(cursor, change.seq);
       continue;
     }
-    if (change.deleted) delete rows[k];
-    else rows[k] = { type: change.type, itemId: change.itemId, data: change.data, modified: change.modified };
+    if (change.deleted) {
+      delete rows[k];
+      deletedTimes[k] = Math.max(deletedTimes[k] ?? 0, change.modified);
+    } else {
+      rows[k] = { type: change.type, itemId: change.itemId, data: change.data, modified: change.modified };
+      if ((deletedTimes[k] ?? 0) < change.modified) delete deletedTimes[k];
+    }
     superseded.set(k, Math.max(superseded.get(k) ?? 0, change.modified));
     if (pendingTime > 0 && change.modified > pendingTime) {
       pending = pending.filter((entry) => entry !== k);
@@ -393,7 +402,12 @@ export function startSync(): () => void {
           addedOrUpdatedPending = true;
         }
       }
+      const diskDeleted = readJSON<Record<string, number>>(deletedTimesKey(), {});
+      for (const [k, t] of Object.entries(diskDeleted)) {
+        deletedTimes[k] = Math.max(deletedTimes[k] ?? 0, t);
+      }
       for (const [k, row] of Object.entries(otherRows)) {
+        if ((deletedTimes[k] ?? 0) >= row.modified) continue;
         if (!mergedKeys.has(k) && (!rows[k] || row.modified >= rows[k].modified)) rows[k] = row;
       }
       pending = [...mergedKeys];

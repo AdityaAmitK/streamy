@@ -236,6 +236,7 @@ final class WatchPartyStore {
     @ObservationIgnored private var clockSamples: [Double] = []
     @ObservationIgnored private var lastAppliedVersion: Double = -1
     @ObservationIgnored private var pendingApplyPartyVersion: Double?
+    @ObservationIgnored private var pendingApplySince: Date = .distantPast
     @ObservationIgnored private var lastOpenedMediaURL: String?
     @ObservationIgnored private var suppressLocalBroadcastUntil: Date = .distantPast
     @ObservationIgnored private var lastReportedURL: URL?
@@ -638,6 +639,7 @@ final class WatchPartyStore {
                 if applyLocally {
                     if isAdPlaying || !matchesPartyMedia(lastReportedURL) || !dispatchApplyPlayback(playing: isPlaying, positionSec: max(0, positionSec), playbackRate: clampedRate) {
                         pendingApplyPartyVersion = reply.stateVersion
+                        pendingApplySince = Date()
                     }
                 }
             } else if applyLocally {
@@ -721,6 +723,11 @@ final class WatchPartyStore {
                 suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
                 return
             }
+            // While waiting for the player to become seekable (< 10s), suppress controller broadcasts so pre-load position≈0 never resets the party.
+            if Date().timeIntervalSince(pendingApplySince) < 10.0 {
+                return
+            }
+            pendingApplyPartyVersion = nil
         }
 
         guard canControlPlayback else {
@@ -757,6 +764,7 @@ final class WatchPartyStore {
         lastOpenedMediaURL = party.mediaUrl
         knownContentDuration = nil
         pendingApplyPartyVersion = party.stateVersion
+        pendingApplySince = Date()
         dispatchOpenMedia(url: url, service: party.resolvedService)
     }
 
@@ -1013,6 +1021,7 @@ final class WatchPartyStore {
             knownContentDuration = nil
             clearReportedPlayback()
             pendingApplyPartyVersion = reply.party.stateVersion
+            pendingApplySince = Date()
             dispatchOpenMedia(url: url, service: service)
         }
 
@@ -1021,6 +1030,7 @@ final class WatchPartyStore {
             // Suppress echo by originating peer (device), not account, and only clear pending if a live handler actually applied it.
             if reply.party.updatedByPeerId != peerId {
                 pendingApplyPartyVersion = reply.party.stateVersion
+                pendingApplySince = Date()
                 if !isAdPlaying && matchesPartyMedia(lastReportedURL) && !isLikelyAd(url: lastReportedURL, duration: lastReportedDuration) {
                     if dispatchApplyPlayback(playing: reply.party.isPlaying, positionSec: expectedPositionSec(), playbackRate: reply.party.playbackRate) {
                         pendingApplyPartyVersion = nil
