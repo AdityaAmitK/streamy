@@ -17,6 +17,7 @@ import type * as push from "../push.js";
 import type * as relayStore from "../relayStore.js";
 import type * as sync from "../sync.js";
 import type * as users from "../users.js";
+import type * as watchParty from "../watchParty.js";
 
 import type {
   ApiFromModules,
@@ -34,6 +35,7 @@ declare const fullApi: ApiFromModules<{
   relayStore: typeof relayStore;
   sync: typeof sync;
   users: typeof users;
+  watchParty: typeof watchParty;
 }>;
 
 /**

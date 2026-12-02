@@ -98,7 +98,12 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>CFBundleURLTypes</key>
-    <array><dict><key>CFBundleURLName</key><string>Web links</string><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array>
+    <array>
+      <dict><key>CFBundleURLName</key><string>Web links</string><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict>
+      <dict><key>CFBundleURLName</key><string>Streamy links</string><key>CFBundleURLSchemes</key><array><string>streamy</string></array></dict>
+    </array>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Streamy uses your microphone for Watch Party voice calls.</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.entertainment</string>
     <key>NSHighResolutionCapable</key>

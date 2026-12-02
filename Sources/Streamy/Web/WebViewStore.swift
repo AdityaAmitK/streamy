@@ -17,6 +17,7 @@ final class WebViewStore {
     let subscriptions: YouTubeSubscriptions
     let sessions: SessionStore
     var onActivate: (() -> Void)?
+    @ObservationIgnored var watchPartySourceID: String?
     @ObservationIgnored private var handlesMediaKeys = false
     var showsSources = false
     private(set) var sourcesRevision = 0
@@ -608,6 +609,20 @@ final class WebViewStore {
         if !controller.isAwaitingResume {
             sessions.recordVideo(service: service, state: state, url: state.pageURL ?? controller.currentURL, title: state.pageTitle.isEmpty ? controller.title : state.pageTitle)
             history.record(service: service, url: state.pageURL ?? controller.currentURL, title: state.pageTitle.isEmpty ? controller.title : state.pageTitle, state: state)
+        }
+        if service == selectedService {
+            if state.hasVideo {
+                WatchPartyStore.shared.reportLocalPlayback(
+                    url: state.pageURL ?? controller.currentURL,
+                    playing: state.playing,
+                    position: state.position,
+                    duration: state.duration,
+                    isAd: state.isAd,
+                    sourceID: watchPartySourceID
+                )
+            } else {
+                WatchPartyStore.shared.reportLocalPlaybackEnded(sourceID: watchPartySourceID)
+            }
         }
         let started = state.playing && playingSources.insert(service).inserted
         if !state.playing { playingSources.remove(service) }
