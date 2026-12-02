@@ -312,8 +312,10 @@ function Room({ code, name }: { code: string; name: string }) {
   }, [partyGone]);
 
   const voicePeers = (state?.members ?? []).filter((m) => m.voiceJoined && m.peerId !== peerId).map((m) => m.peerId);
+  const voicePresenceConfirmed = useRef(false);
   const voicePeerKey = voicePeers.sort().join(",");
   useEffect(() => {
+    if (!voice.joined || !voicePresenceConfirmed.current) return;
     voiceRef.current?.setPeers(voicePeerKey ? voicePeerKey.split(",") : []);
   }, [voicePeerKey, voice.joined]);
 
@@ -334,11 +336,12 @@ function Room({ code, name }: { code: string; name: string }) {
   }, [signalsQuery.data, code, peerId, voiceActive]);
 
   const setVoiceState = (voiceJoined: boolean, voiceMuted: boolean) =>
-    convex.mutation(api.watchParty.setVoiceState, { code, peerId, voiceJoined, voiceMuted }).catch((error) => toast(errorMessage(error), "error"));
+    convex.mutation(api.watchParty.setVoiceState, { code, peerId, voiceJoined, voiceMuted });
 
   const joinVoice = async () => {
     if (voiceJoining.current || partyGone) return;
     voiceJoining.current = true;
+    voicePresenceConfirmed.current = false;
     try {
       const mesh_ = mesh();
       const iceServers = await fetchIceServers();
@@ -346,8 +349,21 @@ function Room({ code, name }: { code: string; name: string }) {
       if (!voiceJoining.current) return;
       const joinedVoice = await mesh_.join(iceServers);
       if (!joinedVoice) return;
+      // Publish and confirm backend voice presence BEFORE starting peer offers so signals are never rejected.
+      try {
+        await setVoiceState(true, mesh_.state.muted);
+      } catch (error) {
+        mesh_.leave();
+        toast(errorMessage(error), "error");
+        return;
+      }
+      if (!voiceJoining.current) {
+        mesh_.leave();
+        void setVoiceState(false, false).catch(() => {});
+        return;
+      }
+      voicePresenceConfirmed.current = true;
       mesh_.setPeers(voicePeers);
-      await setVoiceState(true, mesh_.state.muted);
     } catch {
       /* the panel shows the error */
     } finally {
@@ -356,12 +372,13 @@ function Room({ code, name }: { code: string; name: string }) {
   };
   const leaveVoice = () => {
     voiceJoining.current = false;
+    voicePresenceConfirmed.current = false;
     voiceRef.current?.leave();
-    void setVoiceState(false, false);
+    void setVoiceState(false, false).catch((error) => toast(errorMessage(error), "error"));
   };
   const muteVoice = (muted: boolean) => {
     voiceRef.current?.setMuted(muted);
-    void setVoiceState(true, muted);
+    void setVoiceState(true, muted).catch((error) => toast(errorMessage(error), "error"));
   };
 
   useEffect(() => {
@@ -614,7 +631,7 @@ function Room({ code, name }: { code: string; name: string }) {
             const service = serviceForURL(mediaUrl)?.id ?? (detected.kind === "youtube" ? "youtube" : undefined);
             const posterUrl = detected.kind === "youtube" ? `https://i.ytimg.com/vi/${detected.videoId}/hqdefault.jpg` : undefined;
             // service and posterUrl always replace the old ones; undefined (a direct video) clears stale metadata.
-            await convex.mutation(api.watchParty.syncPlayback, {
+            const res = (await convex.mutation(api.watchParty.syncPlayback, {
               code,
               peerId,
               baseVersion: party.stateVersion,
@@ -625,7 +642,10 @@ function Room({ code, name }: { code: string; name: string }) {
               mediaUrl,
               service,
               posterUrl,
-            });
+            })) as { applied?: boolean } | null;
+            if (res && res.applied === false) {
+              throw new Error("Playback changed while saving. Try again.");
+            }
             setChanging(false);
             toast("Now playing for everyone: " + title, "success");
           }}

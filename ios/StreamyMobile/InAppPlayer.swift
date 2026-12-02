@@ -49,12 +49,15 @@ final class InAppPlayer {
         return true
     }
 
-    /// Always opens Watch Party URLs inside Streamy's in-app player so bidirectional playback sync works on iOS.
+    /// Always opens HTTPS Watch Party URLs inside Streamy's in-app player so bidirectional playback sync works on iOS.
     func openForWatchParty(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return false }
-        let service = StreamingService.allCases.first { $0.owns(host: url.host ?? "") }
-        let target = service.map { Self.playbackURL(for: url, service: $0) } ?? url
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        guard url.scheme?.lowercased() == "https",
+              let service = StreamingService.allCases.first(where: { $0.owns(host: url.host ?? "") }) else { return false }
+        let target = Self.playbackURL(for: url, service: service)
+        // Preserve .playAndRecord while a Watch Party voice call is live so the mic is never interrupted.
+        if !WatchPartyStore.shared.voice.isJoined && !WatchPartyStore.shared.voice.isJoining {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        }
         session = Session(url: target, service: service)
         return true
     }
@@ -110,8 +113,10 @@ struct InAppPlayerScreen: View {
         .preferredColorScheme(.dark)
         .onAppear {
             guard !usesNativeYouTube else { return }
+            let sessionURL = session.url
             WatchPartyStore.shared.onApplyPlayback = { [model] playing, position, rate in
-                guard model.hasVideo else { return }
+                guard model.hasVideo,
+                      WatchPartyStore.shared.matchesPartyMedia(model.webView?.url ?? sessionURL) else { return }
                 if abs(model.position - position) > 1.5 {
                     model.command("position", value: position)
                 }

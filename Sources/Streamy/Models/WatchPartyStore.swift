@@ -31,11 +31,9 @@ struct WatchPartyRoom: Decodable, Equatable, Sendable {
 
     var isActive: Bool { status == "active" }
     var resolvedService: StreamingService? {
-        if let service, let matched = StreamingService(rawValue: service) { return matched }
-        if let url = URL(string: mediaUrl), let host = url.host {
-            return StreamingService.allCases.first { $0.owns(host: host) }
-        }
-        return nil
+        guard let url = URL(string: mediaUrl), url.scheme?.lowercased() == "https", let host = url.host else { return nil }
+        if let service, let matched = StreamingService(rawValue: service), matched.owns(host: host) { return matched }
+        return StreamingService.allCases.first { $0.owns(host: host) }
     }
 }
 
@@ -185,18 +183,48 @@ final class WatchPartyStore {
     @ObservationIgnored private var processedSignalOrder: [String] = []
     @ObservationIgnored private var processedSignalSet: Set<String> = []
     @ObservationIgnored private var attemptedAutoRejoin = false
+    @ObservationIgnored private var voiceJoinToken = UUID()
+    @ObservationIgnored private var voicePresenceConfirmed = false
 
     /// Unique per-installation peer ID so the same account on Mac + iOS + Web can join one party cleanly.
     let peerId: String = DeviceDirectory.thisDeviceID
 
     private init() {
         voice.onSignal = { [weak self] toPeerId, kind, payload in
-            guard let self, let code = self.party?.code else { return }
+            guard let self, let code = self.party?.code, self.voicePresenceConfirmed else { return }
             Task { await self.sendSignal(code: code, toPeerId: toPeerId, kind: kind, payload: payload) }
         }
         voice.onJoinedChanged = { [weak self] joined in
-            guard let self, let code = self.party?.code, self.party?.isActive == true else { return }
-            Task { await self.publishVoicePresence(code: code, joined: joined, muted: joined ? self.voice.isMuted : false) }
+            guard let self else { return }
+            if !joined {
+                self.voicePresenceConfirmed = false
+                if let code = self.party?.code, self.party?.isActive == true {
+                    Task { _ = await self.publishVoicePresence(code: code, joined: false, muted: false) }
+                }
+                return
+            }
+            guard let code = self.party?.code, self.party?.isActive == true else {
+                self.voice.leave()
+                return
+            }
+            let token = self.voiceJoinToken
+            Task { [weak self] in
+                guard let self else { return }
+                let ok = await self.publishVoicePresence(code: code, joined: true, muted: self.voice.isMuted)
+                guard token == self.voiceJoinToken, self.party?.code == code, self.party?.isActive == true else {
+                    self.voice.leave()
+                    if ok { _ = await self.publishVoicePresence(code: code, joined: false, muted: false) }
+                    return
+                }
+                if !ok {
+                    self.voice.leave()
+                    self.error = "Couldn't join voice right now. Try again."
+                    return
+                }
+                self.voicePresenceConfirmed = true
+                let voicePeers = self.members.filter { $0.voiceJoined && $0.peerId != self.peerId }.map(\.peerId)
+                self.voice.activatePeers(voicePeers)
+            }
         }
     }
 
@@ -256,12 +284,28 @@ final class WatchPartyStore {
         if let ytA = Self.youtubeVideoID(from: url), let ytB = Self.youtubeVideoID(from: partyURL) {
             return ytA == ytB
         }
+        if let nfA = Self.netflixTitleID(from: url), let nfB = Self.netflixTitleID(from: partyURL) {
+            return nfA == nfB
+        }
         let hostA = (url.host ?? "").lowercased().replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
         let hostB = (partyURL.host ?? "").lowercased().replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
         guard !hostA.isEmpty, hostA == hostB else { return false }
         let pathA = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
         let pathB = partyURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
         return pathA == pathB
+    }
+
+    private static func netflixTitleID(from url: URL) -> String? {
+        let host = (url.host ?? "").lowercased()
+        guard host == "netflix.com" || host.hasSuffix(".netflix.com") else { return nil }
+        let parts = url.pathComponents
+        for kind in ["watch", "title"] {
+            if let idx = parts.firstIndex(of: kind), idx + 1 < parts.count {
+                let candidate = parts[idx + 1]
+                if !candidate.isEmpty && candidate.allSatisfy(\.isNumber) { return candidate }
+            }
+        }
+        return nil
     }
 
     private static func youtubeVideoID(from url: URL) -> String? {
@@ -393,6 +437,8 @@ final class WatchPartyStore {
 
     func leaveParty() async {
         let currentCode = activeCode ?? party?.code
+        voiceJoinToken = UUID()
+        voicePresenceConfirmed = false
         stopSubscriptions()
         voice.teardown()
         activeCode = nil
@@ -433,15 +479,17 @@ final class WatchPartyStore {
         mediaUrl: String? = nil,
         service: StreamingService? = nil,
         posterUrl: String? = nil,
-        baseVersion: Double? = nil
+        baseVersion: Double? = nil,
+        applyLocally: Bool = false
     ) async {
         guard let code = party?.code, canControlPlayback, let client = AccountSync.shared.client else { return }
+        let clampedRate = min(4.0, max(0.25, playbackRate))
         var args: [String: ConvexEncodable?] = [
             "code": code,
             "peerId": peerId,
             "isPlaying": isPlaying,
             "positionSec": max(0, positionSec),
-            "playbackRate": min(4.0, max(0.25, playbackRate)),
+            "playbackRate": clampedRate,
         ]
         if let title { args["title"] = title }
         if let mediaUrl { args["mediaUrl"] = mediaUrl }
@@ -449,11 +497,14 @@ final class WatchPartyStore {
         if let posterUrl { args["posterUrl"] = posterUrl }
         if let baseVersion { args["baseVersion"] = baseVersion }
 
-        suppressLocalBroadcastUntil = Date().addingTimeInterval(2.5)
+        suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
         do {
             let reply: WatchPartySyncReply = try await client.mutation("watchParty:syncPlayback", with: args)
             if reply.applied != false {
                 lastAppliedVersion = max(lastAppliedVersion, reply.stateVersion)
+                if applyLocally && matchesPartyMedia(lastReportedURL) {
+                    onApplyPlayback?(isPlaying, max(0, positionSec), clampedRate)
+                }
             }
         } catch {
             self.error = error.localizedDescription
@@ -490,10 +541,20 @@ final class WatchPartyStore {
             return
         }
 
-        guard canControlPlayback else { return }
+        guard canControlPlayback else {
+            // Non-controlling participants automatically reconcile back to the party's play/pause & position.
+            if Date() >= suppressLocalBroadcastUntil {
+                let expected = expectedPositionSec()
+                if playing != party.isPlaying || (party.isPlaying && abs(position - expected) > 2.0) {
+                    suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
+                    onApplyPlayback?(party.isPlaying, expected, party.playbackRate)
+                }
+            }
+            return
+        }
         guard Date() >= suppressLocalBroadcastUntil else { return }
-        // Ignore short pre-roll ads (e.g. YouTube ads < 30s) so they never seek the whole party back to 0.
-        if duration > 0 && duration < 30 { return }
+        // Ignore short pre-roll/mid-roll ads (< 16s) when the party is past 20s, while still allowing YouTube Shorts.
+        if duration > 0 && duration < 16 && party.positionSec > 20 { return }
 
         let expected = expectedPositionSec()
         let playChanged = (playing != party.isPlaying)
@@ -538,37 +599,51 @@ final class WatchPartyStore {
 
     func joinVoice() async {
         guard let party, party.isActive else { return }
-        let voicePeers = members.filter { $0.voiceJoined && $0.peerId != peerId }.map(\.peerId)
+        let code = party.code
+        let token = UUID()
+        voiceJoinToken = token
+        voicePresenceConfirmed = false
         let iceServers = await fetchIceServers()
-        // Publish presence ONLY after the bridge reports joined (via voice.onJoinedChanged) to prevent offer deadlock.
+        // Revalidate room and join token after async ICE fetch in case user left or room ended.
+        guard token == voiceJoinToken, let current = self.party, current.code == code, current.isActive else { return }
+        let voicePeers = members.filter { $0.voiceJoined && $0.peerId != peerId }.map(\.peerId)
+        // Presence is published ONLY after the bridge reports joined (via voice.onJoinedChanged); peers activate after confirmation.
         voice.join(peerId: peerId, peers: voicePeers, iceServers: iceServers)
     }
 
     func leaveVoice() async {
+        voiceJoinToken = UUID()
+        voicePresenceConfirmed = false
         voice.leave()
         guard let code = party?.code else { return }
-        await publishVoicePresence(code: code, joined: false, muted: false)
+        _ = await publishVoicePresence(code: code, joined: false, muted: false)
     }
 
     func toggleMute() async {
         let next = !voice.isMuted
         voice.setMuted(next)
         guard let code = party?.code, voice.isJoined else { return }
-        await publishVoicePresence(code: code, joined: true, muted: next)
+        _ = await publishVoicePresence(code: code, joined: true, muted: next)
     }
 
     func toggleDeafen() {
         voice.setDeafened(!voice.isDeafened)
     }
 
-    private func publishVoicePresence(code: String, joined: Bool, muted: Bool) async {
-        guard let client = AccountSync.shared.client else { return }
-        try? await client.mutation("watchParty:setVoiceState", with: [
-            "code": code,
-            "peerId": peerId,
-            "voiceJoined": joined,
-            "voiceMuted": muted,
-        ])
+    @discardableResult
+    private func publishVoicePresence(code: String, joined: Bool, muted: Bool) async -> Bool {
+        guard let client = AccountSync.shared.client else { return false }
+        do {
+            try await client.mutation("watchParty:setVoiceState", with: [
+                "code": code,
+                "peerId": peerId,
+                "voiceJoined": joined,
+                "voiceMuted": muted,
+            ])
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func fetchIceServers() async -> [[String: Any]]? {
@@ -650,24 +725,29 @@ final class WatchPartyStore {
                 do {
                     try await client.mutation("watchParty:heartbeat", with: args)
                 } catch {
-                    self.handleMembershipLost(code: activeCode)
+                    let msg = error.localizedDescription.lowercased()
+                    if msg.contains("not a member") || msg.contains("not found") || msg.contains("ended") {
+                        self.handleMembershipLost(code: activeCode)
+                    }
                 }
             }
         }
 
-        // Periodic drift reconciliation while playing matching media.
+        // Periodic drift reconciliation while matching media is loaded (reverts local pause for non-controllers too).
         driftTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
-                guard !Task.isCancelled, let self, let party = self.party, party.isActive, party.isPlaying,
+                guard !Task.isCancelled, let self, let party = self.party, party.isActive,
                       self.matchesPartyMedia(self.lastReportedURL),
                       let localPos = self.lastReportedPosition,
-                      self.lastReportedPlaying == true,
+                      let localPlaying = self.lastReportedPlaying,
                       Date() >= self.suppressLocalBroadcastUntil else { continue }
                 let expected = self.expectedPositionSec()
-                if abs(localPos - expected) > 2.0 {
+                let playMismatch = (!self.canControlPlayback && localPlaying != party.isPlaying)
+                let drifted = (party.isPlaying && localPlaying && abs(localPos - expected) > 2.0)
+                if playMismatch || drifted {
                     self.suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
-                    self.onApplyPlayback?(true, expected, party.playbackRate)
+                    self.onApplyPlayback?(party.isPlaying, expected, party.playbackRate)
                 }
             }
         }
@@ -737,24 +817,30 @@ final class WatchPartyStore {
             return
         }
 
-        if voice.isJoined {
+        if voice.isJoined && voicePresenceConfirmed {
             let voicePeers = reply.members.filter { $0.voiceJoined && $0.peerId != peerId }.map(\.peerId)
             voice.setPeers(voicePeers)
         }
 
-        if reply.party.mediaUrl != lastOpenedMediaURL, let url = URL(string: reply.party.mediaUrl) {
+        if reply.party.mediaUrl != lastOpenedMediaURL,
+           let url = URL(string: reply.party.mediaUrl),
+           url.scheme?.lowercased() == "https",
+           let service = reply.party.resolvedService {
             lastOpenedMediaURL = reply.party.mediaUrl
             pendingApplyPartyVersion = reply.party.stateVersion
-            onOpenMedia?(url, reply.party.resolvedService)
+            onOpenMedia?(url, service)
         }
 
         if reply.party.stateVersion != lastAppliedVersion {
             lastAppliedVersion = reply.party.stateVersion
-            // Suppress echo by originating peer (device), not account, so Mac + iOS + Web on the same account stay in sync.
+            // Suppress echo by originating peer (device), not account, and only apply immediately if matching media is active.
             if reply.party.updatedByPeerId != peerId {
                 pendingApplyPartyVersion = reply.party.stateVersion
-                suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
-                onApplyPlayback?(reply.party.isPlaying, expectedPositionSec(), reply.party.playbackRate)
+                if matchesPartyMedia(lastReportedURL) {
+                    pendingApplyPartyVersion = nil
+                    suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
+                    onApplyPlayback?(reply.party.isPlaying, expectedPositionSec(), reply.party.playbackRate)
+                }
             }
         }
     }

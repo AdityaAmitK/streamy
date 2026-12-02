@@ -64,7 +64,6 @@
     try {
       var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.streamyVoice;
       if (handler) handler.postMessage(message);
-      else if (window.parent !== window) window.parent.postMessage(Object.assign({ source: "streamy-voice" }, message), "*");
     } catch (error) {
       console.warn("[voice-bridge] post failed", error);
     }

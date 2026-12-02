@@ -214,7 +214,8 @@ struct WatchPartyView: View {
                                     isPlaying: !party.isPlaying,
                                     positionSec: target,
                                     playbackRate: party.playbackRate,
-                                    baseVersion: party.stateVersion
+                                    baseVersion: party.stateVersion,
+                                    applyLocally: true
                                 )
                             }
                         } label: {
@@ -232,7 +233,8 @@ struct WatchPartyView: View {
                                     isPlaying: party.isPlaying,
                                     positionSec: target,
                                     playbackRate: party.playbackRate,
-                                    baseVersion: party.stateVersion
+                                    baseVersion: party.stateVersion,
+                                    applyLocally: true
                                 )
                             }
                         } label: { Image(systemName: "gobackward.10") }
@@ -247,7 +249,8 @@ struct WatchPartyView: View {
                                     isPlaying: party.isPlaying,
                                     positionSec: target,
                                     playbackRate: party.playbackRate,
-                                    baseVersion: party.stateVersion
+                                    baseVersion: party.stateVersion,
+                                    applyLocally: true
                                 )
                             }
                         } label: { Image(systemName: "goforward.10") }

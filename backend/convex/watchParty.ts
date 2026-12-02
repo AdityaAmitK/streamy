@@ -212,7 +212,17 @@ export const join = mutation({
     const lastSeenAt = Date.now();
     if (existing) {
       if (existing.subject !== subject) throw new Error("That peer ID is already in use.");
-      await ctx.db.patch(existing._id, { displayName, platform: args.platform, lastSeenAt });
+      // Reset stale voice presence on reconnect/refresh so remote peers never stall on a dead WebRTC session.
+      if (existing.voiceJoined) {
+        await deleteIncomingSignals(ctx, partyId, peerId);
+      }
+      await ctx.db.patch(existing._id, {
+        displayName,
+        platform: args.platform,
+        voiceJoined: false,
+        voiceMuted: false,
+        lastSeenAt,
+      });
       if (existing.role === "host") await ctx.db.patch(partyId, { hostName: displayName });
     } else {
       // The last member can time out before the empty party expires.
@@ -297,7 +307,10 @@ export const syncPlayback = mutation({
     const { party, member, subject } = await requireMember(ctx, args.code, args.peerId);
     requireActive(party);
     if (!party.allowParticipantControl && member.role !== "host") throw new Error("Only the host can control playback.");
-    if (args.baseVersion !== undefined && party.stateVersion > args.baseVersion) {
+    if ((args.mediaUrl !== undefined || args.title !== undefined) && member.role !== "host") {
+      throw new Error("Only the host can change the media.");
+    }
+    if (args.baseVersion !== undefined && party.stateVersion > args.baseVersion && party.updatedByPeerId !== args.peerId) {
       return { stateVersion: party.stateVersion, updatedAt: party.updatedAt, applied: false };
     }
     const positionSec = validatePosition(args.positionSec);
@@ -467,18 +480,20 @@ export const prune = internalMutation({
     }
 
     const cutoff = now - DAY;
-    const idleParties = ctx.db.query("watchParties")
+    const idleParties = await ctx.db.query("watchParties")
       .withIndex("by_status_ended", (q) => q.eq("status", "active").eq("endedAt", undefined)
         .lt("updatedAt", now - EMPTY_PARTY_TIMEOUT))
-      .filter((q) => q.gte(q.field("createdAt"), cutoff));
-    for await (const party of idleParties) {
+      .filter((q) => q.gte(q.field("createdAt"), cutoff))
+      .take(200);
+    for (const party of idleParties) {
       if (!(await partyMembers(ctx, party._id).first())) {
         await ctx.db.patch(party._id, { status: "ended", endedAt: now });
       }
     }
-    const oldParties = ctx.db.query("watchParties")
-      .withIndex("by_status_created", (q) => q.eq("status", "active").lt("createdAt", cutoff));
-    for await (const party of oldParties) {
+    const oldParties = await ctx.db.query("watchParties")
+      .withIndex("by_status_created", (q) => q.eq("status", "active").lt("createdAt", cutoff))
+      .take(200);
+    for (const party of oldParties) {
       const activeMember = await partyMembers(ctx, party._id)
         .filter((q) => q.gte(q.field("lastSeenAt"), activeSince)).first();
       if (!activeMember) await ctx.db.patch(party._id, { status: "ended", endedAt: now });

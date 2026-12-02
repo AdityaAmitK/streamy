@@ -64,8 +64,13 @@ final class WatchPartyVoiceBridge: NSObject {
 
     func prepare(peerId: String) {
         myPeerId = peerId
-        guard webView == nil else {
+        if let view = webView {
             attachToWindowIfNeeded()
+            if !isReady {
+                didDispatchJoin = false
+                startLoadTimeout()
+                view.load(URLRequest(url: Self.bridgeURL))
+            }
             return
         }
 
@@ -91,16 +96,20 @@ final class WatchPartyVoiceBridge: NSObject {
         #endif
         webView = view
         attachToWindowIfNeeded()
+        startLoadTimeout()
+        view.load(URLRequest(url: Self.bridgeURL))
+    }
 
+    private func startLoadTimeout() {
         loadTimeoutTask?.cancel()
         loadTimeoutTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(10))
             guard !Task.isCancelled, let self, !self.isReady else { return }
             self.isJoining = false
             self.wantsJoin = false
+            self.didDispatchJoin = false
             self.error = "Voice bridge timed out. Check your connection and try again."
         }
-        view.load(URLRequest(url: Self.bridgeURL))
     }
 
     func join(peerId: String, peers: [String], iceServers: [[String: Any]]? = nil) {
@@ -187,9 +196,12 @@ final class WatchPartyVoiceBridge: NSObject {
         evalCall("join", arg: nil)
     }
 
-    private func flushAfterJoined() {
-        if !pendingPeers.isEmpty {
-            evalCall("setPeers", arg: pendingPeers)
+    /// Called by WatchPartyStore ONLY after backend voice presence is confirmed so offers are never rejected.
+    func activatePeers(_ peers: [String]) {
+        pendingPeers = peers
+        guard isReady && isJoined else { return }
+        if !peers.isEmpty {
+            evalCall("setPeers", arg: peers)
         }
         let queued = pendingSignals
         pendingSignals = []
@@ -198,15 +210,21 @@ final class WatchPartyVoiceBridge: NSObject {
         }
     }
 
-    /// Attaches the 1x1 bridge web view to an active window so WebKit does not throttle capture or audio timers.
+    /// Attaches the 1x1 bridge web view to the main app window (never a transient sheet) so WebKit does not throttle capture.
     private func attachToWindowIfNeeded() {
-        guard let view = webView, view.superview == nil else { return }
+        guard let view = webView else { return }
         #if os(macOS)
-        if let host = NSApp.keyWindow?.contentView ?? NSApp.windows.first?.contentView {
+        let targetWindow = NSApp.mainWindow
+            ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet && $0.isVisible })
+            ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet })
+        guard let host = targetWindow?.contentView else { return }
+        if view.superview !== host {
+            view.removeFromSuperview()
             view.frame = CGRect(x: -2, y: -2, width: 1, height: 1)
             host.addSubview(view)
         }
         #else
+        guard view.superview == nil else { return }
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         if let host = scene?.windows.first(where: { $0.isKeyWindow }) ?? scene?.windows.first {
             view.frame = CGRect(x: -2, y: -2, width: 1, height: 1)
@@ -272,7 +290,6 @@ final class WatchPartyVoiceBridge: NSObject {
                 speakingPeers = nextSpeaking
             }
             if !wasJoined && isJoined {
-                flushAfterJoined()
                 onJoinedChanged?(true)
             } else if wasJoined && !isJoined {
                 onJoinedChanged?(false)
@@ -293,7 +310,7 @@ final class WatchPartyVoiceBridge: NSObject {
             try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
             try? session.setActive(true)
         } else {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            // Switch back to playback without deactivating the session so active video audio is not interrupted.
             try? session.setCategory(.playback, mode: .moviePlayback)
         }
         #endif
@@ -332,7 +349,10 @@ extension WatchPartyVoiceBridge: WKUIDelegate, WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         let message = error.localizedDescription
         Task { @MainActor in
+            self.loadTimeoutTask?.cancel(); self.loadTimeoutTask = nil
             self.isJoining = false
+            self.wantsJoin = false
+            self.didDispatchJoin = false
             self.error = "Voice bridge failed: \(message)"
         }
     }
@@ -340,7 +360,10 @@ extension WatchPartyVoiceBridge: WKUIDelegate, WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         let message = error.localizedDescription
         Task { @MainActor in
+            self.loadTimeoutTask?.cancel(); self.loadTimeoutTask = nil
             self.isJoining = false
+            self.wantsJoin = false
+            self.didDispatchJoin = false
             self.error = "Voice bridge unreachable: \(message)"
         }
     }

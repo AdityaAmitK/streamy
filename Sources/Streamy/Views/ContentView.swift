@@ -318,17 +318,17 @@ struct ContentView: View {
         .onAppear {
             store.beginWindowSession(restoresSession: restoresSession, startService: defaultStartService, visibleServices: servicesInSidebar)
             WatchPartyStore.shared.onOpenMedia = { url, service in
-                if let service {
+                guard url.scheme?.lowercased() == "https" else { return }
+                if let service, let host = url.host, service.owns(host: host) {
                     store.open(url, in: service)
                 } else if let detected = LinkHandoff.service(for: url) {
                     store.open(url, in: detected)
-                } else {
-                    ExternalLinks.openInSafari(url)
                 }
             }
             WatchPartyStore.shared.onApplyPlayback = { playing, position, rate in
                 let controller = store.selectedController
-                guard controller.video.hasVideo else { return }
+                guard controller.video.hasVideo,
+                      WatchPartyStore.shared.matchesPartyMedia(controller.video.pageURL ?? controller.currentURL) else { return }
                 if abs(controller.video.position - position) > 1.5 {
                     store.playbackCommand("position", value: position)
                 }

@@ -711,28 +711,29 @@ struct YouTubeNativePlayerScreen: View {
             self.player = avPlayer
             isLoading = false
             // Wire bidirectional Watch Party sync to native AVPlayer.
+            let streamURL = url
             WatchPartyStore.shared.onApplyPlayback = { [weak avPlayer] playing, position, rate in
-                guard let avPlayer else { return }
+                guard let avPlayer, WatchPartyStore.shared.matchesPartyMedia(streamURL) else { return }
                 let currentSec = avPlayer.currentTime().seconds
                 if !currentSec.isFinite || abs(currentSec - position) > 1.5 {
                     let cm = CMTime(seconds: max(0, position), preferredTimescale: 600)
                     avPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
                 }
-                let targetRate = Float(min(2.0, max(0.5, rate > 0 ? rate : 1.0)))
+                let targetRate = Float(min(4.0, max(0.25, rate > 0 ? rate : 1.0)))
                 if playing {
                     avPlayer.playImmediately(atRate: targetRate)
                 } else {
                     avPlayer.pause()
                 }
             }
-            let streamURL = url
             partyTimeObserver = avPlayer.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600), queue: .main) { [weak avPlayer] time in
                 MainActor.assumeIsolated {
                     guard let avPlayer else { return }
                     let pos = time.seconds.isFinite ? max(0, time.seconds) : 0
                     let dur = avPlayer.currentItem?.duration.seconds ?? 0
                     let safeDur = dur.isFinite ? max(0, dur) : 0
-                    let playing = avPlayer.timeControlStatus == .playing
+                    // Treat buffering (.waitingToPlayAtSpecifiedRate) as playing so transient stalls never broadcast a pause.
+                    let playing = avPlayer.timeControlStatus != .paused
                     WatchPartyStore.shared.reportLocalPlayback(url: streamURL, playing: playing, position: pos, duration: safeDur)
                 }
             }
