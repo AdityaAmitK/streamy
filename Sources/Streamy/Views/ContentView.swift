@@ -321,31 +321,35 @@ struct ContentView: View {
         .background(.windowBackground)
         .onAppear {
             store.beginWindowSession(restoresSession: restoresSession, startService: defaultStartService, visibleServices: servicesInSidebar)
-            WatchPartyStore.shared.onOpenMedia = { url, service in
-                guard url.scheme?.lowercased() == "https" else { return }
-                if let service, let host = url.host, service.owns(host: host) {
-                    store.open(url, in: service)
-                } else if let detected = LinkHandoff.service(for: url) {
-                    store.open(url, in: detected)
+            store.watchPartySourceID = partyHandlerID
+            WatchPartyStore.shared.registerPlaybackHandler(
+                id: partyHandlerID,
+                open: { url, service in
+                    guard url.scheme?.lowercased() == "https" else { return }
+                    if let service, let host = url.host, service.owns(host: host) {
+                        store.open(url, in: service)
+                    } else if let detected = LinkHandoff.service(for: url) {
+                        store.open(url, in: detected)
+                    }
+                },
+                apply: { playing, position, rate in
+                    let controller = store.selectedController
+                    guard controller.video.hasVideo,
+                          WatchPartyStore.shared.matchesPartyMedia(controller.video.pageURL ?? controller.currentURL) else { return false }
+                    if abs(controller.video.position - position) > 1.5 {
+                        store.playbackCommand("position", value: position)
+                    }
+                    if rate > 0 {
+                        store.playbackCommand("rate", value: rate)
+                    }
+                    if playing && !controller.video.playing {
+                        store.playbackCommand("play")
+                    } else if !playing && controller.video.playing {
+                        store.playbackCommand("pause")
+                    }
+                    return true
                 }
-            }
-            WatchPartyStore.shared.registerPlaybackHandler(id: partyHandlerID) { playing, position, rate in
-                let controller = store.selectedController
-                guard controller.video.hasVideo,
-                      WatchPartyStore.shared.matchesPartyMedia(controller.video.pageURL ?? controller.currentURL) else { return false }
-                if abs(controller.video.position - position) > 1.5 {
-                    store.playbackCommand("position", value: position)
-                }
-                if rate > 0 {
-                    store.playbackCommand("rate", value: rate)
-                }
-                if playing && !controller.video.playing {
-                    store.playbackCommand("play")
-                } else if !playing && controller.video.playing {
-                    store.playbackCommand("pause")
-                }
-                return true
-            }
+            )
         }
         .onChange(of: store.selectedService) { _, newValue in lastSelectedService = newValue.rawValue }
         .onChange(of: visibleServices) { _, _ in

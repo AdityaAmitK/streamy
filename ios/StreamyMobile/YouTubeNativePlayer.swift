@@ -639,6 +639,7 @@ struct YouTubeNativePlayerScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
     @State private var partyTimeObserver: Any?
+    @State private var partyHandlerID = "ios-youtube-\(UUID().uuidString)"
     @State private var resourceLoader: YouTubeHLSResourceLoader?
     @State private var statusObservation: NSKeyValueObservation?
     @State private var title = "YouTube"
@@ -712,7 +713,7 @@ struct YouTubeNativePlayerScreen: View {
             isLoading = false
             // Wire bidirectional Watch Party sync to native AVPlayer.
             let streamURL = url
-            WatchPartyStore.shared.registerPlaybackHandler(id: "ios-youtube-\(streamURL.absoluteString)") { [weak avPlayer] playing, position, rate in
+            WatchPartyStore.shared.registerPlaybackHandler(id: partyHandlerID) { [weak avPlayer] playing, position, rate in
                 guard let avPlayer, WatchPartyStore.shared.matchesPartyMedia(streamURL) else { return false }
                 let currentSec = avPlayer.currentTime().seconds
                 if !currentSec.isFinite || abs(currentSec - position) > 1.5 {
@@ -750,7 +751,7 @@ struct YouTubeNativePlayerScreen: View {
             player.removeTimeObserver(obs)
         }
         partyTimeObserver = nil
-        WatchPartyStore.shared.unregisterPlaybackHandler(id: "ios-youtube-\(url.absoluteString)")
+        WatchPartyStore.shared.unregisterPlaybackHandler(id: partyHandlerID)
         statusObservation?.invalidate()
         statusObservation = nil
         player?.pause()

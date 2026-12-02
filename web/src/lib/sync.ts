@@ -126,13 +126,22 @@ function apply(page: SyncChange[]) {
     }
     const k = key(change.type, change.itemId);
     const local = rows[k];
-    // A newer local edit (still waiting to upload, or our own write coming back) stays.
+    const pendingTime = pending.includes(k) ? (pendingTimes[k] ?? 0) : 0;
+    // A newer local edit or queued offline deletion stays until superseded or uploaded.
+    if (pendingTime > 0 && pendingTime >= change.modified - 0.5) {
+      cursor = Math.max(cursor, change.seq);
+      continue;
+    }
     if (local && local.modified >= change.modified - 0.5) {
       cursor = Math.max(cursor, change.seq);
       continue;
     }
     if (change.deleted) delete rows[k];
     else rows[k] = { type: change.type, itemId: change.itemId, data: change.data, modified: change.modified };
+    if (pendingTime > 0 && change.modified > pendingTime) {
+      pending = pending.filter((entry) => entry !== k);
+      delete pendingTimes[k];
+    }
     cursor = Math.max(cursor, change.seq);
   }
   persist();
@@ -301,6 +310,7 @@ function switchOwner() {
       }
       writeJSON("streamy.library.anon", null);
       writeJSON("streamy.pending.anon", null);
+      writeJSON("streamy.pendingTimes.anon", null);
       persist();
       publish();
     }
@@ -328,13 +338,15 @@ export function startSync(): () => void {
       const otherPending = readJSON<string[]>(pendingKey(), []);
       const otherTimes = readJSON<Record<string, number>>(pendingTimesKey(), {});
       const mergedKeys = new Set([...pending, ...otherPending]);
+      let addedOrUpdatedPending = false;
       for (const k of mergedKeys) {
         const localTime = pendingTimes[k] ?? rows[k]?.modified ?? 0;
         const remoteTime = otherTimes[k] ?? otherRows[k]?.modified ?? 0;
-        if (remoteTime >= localTime) {
+        if (remoteTime >= localTime && (!pending.includes(k) || remoteTime > localTime)) {
           if (otherRows[k]) rows[k] = otherRows[k];
           else delete rows[k];
           pendingTimes[k] = remoteTime || localTime;
+          addedOrUpdatedPending = true;
         }
       }
       for (const [k, row] of Object.entries(otherRows)) {
@@ -342,6 +354,7 @@ export function startSync(): () => void {
       }
       pending = [...mergedKeys];
       publish();
+      if (addedOrUpdatedPending && pending.length) schedulePush();
     }
   };
   window.addEventListener("storage", onStorage);

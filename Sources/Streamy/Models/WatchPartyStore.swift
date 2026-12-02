@@ -161,22 +161,65 @@ final class WatchPartyStore {
 
     let voice = WatchPartyVoiceBridge()
 
-    /// Hooks set by the host app (macOS windows or iOS players) to open media and apply remote playback sync.
+    /// Fallback open-media hook (used by iOS RootView); macOS windows register per-window open + apply handlers.
     @ObservationIgnored var onOpenMedia: (@MainActor (_ url: URL, _ service: StreamingService?) -> Void)?
-    @ObservationIgnored private var playbackHandlers: [String: @MainActor (_ playing: Bool, _ positionSec: Double, _ playbackRate: Double) -> Bool] = [:]
+    @ObservationIgnored private var playbackHandlers: [String: (open: (@MainActor (_ url: URL, _ service: StreamingService?) -> Void)?, apply: @MainActor (_ playing: Bool, _ positionSec: Double, _ playbackRate: Double) -> Bool)] = [:]
+    @ObservationIgnored private var handlerOrder: [String] = []
+    @ObservationIgnored private var ownerHandlerID: String?
 
-    func registerPlaybackHandler(id: String, apply: @escaping @MainActor (_ playing: Bool, _ positionSec: Double, _ playbackRate: Double) -> Bool) {
-        playbackHandlers[id] = apply
+    func registerPlaybackHandler(
+        id: String,
+        open: (@MainActor (_ url: URL, _ service: StreamingService?) -> Void)? = nil,
+        apply: @escaping @MainActor (_ playing: Bool, _ positionSec: Double, _ playbackRate: Double) -> Bool
+    ) {
+        playbackHandlers[id] = (open: open, apply: apply)
+        if !handlerOrder.contains(id) { handlerOrder.append(id) }
+        if ownerHandlerID == nil { ownerHandlerID = id }
     }
 
     func unregisterPlaybackHandler(id: String) {
         playbackHandlers.removeValue(forKey: id)
+        handlerOrder.removeAll { $0 == id }
+        if ownerHandlerID == id {
+            ownerHandlerID = handlerOrder.last
+            clearReportedPlayback()
+        }
     }
 
-    private func dispatchApplyPlayback(playing: Bool, positionSec: Double, playbackRate: Double) {
-        for handler in playbackHandlers.values {
-            if handler(playing, positionSec, playbackRate) { break }
+    private func dispatchOpenMedia(url: URL, service: StreamingService?) {
+        if let ownerID = ownerHandlerID, let open = playbackHandlers[ownerID]?.open {
+            open(url, service)
+            return
         }
+        for id in handlerOrder.reversed() {
+            if let open = playbackHandlers[id]?.open {
+                ownerHandlerID = id
+                open(url, service)
+                return
+            }
+        }
+        onOpenMedia?(url, service)
+    }
+
+    @discardableResult
+    private func dispatchApplyPlayback(playing: Bool, positionSec: Double, playbackRate: Double) -> Bool {
+        var applied = false
+        if let ownerID = ownerHandlerID, let entry = playbackHandlers[ownerID], entry.apply(playing, positionSec, playbackRate) {
+            applied = true
+        }
+        for id in handlerOrder where id != ownerHandlerID {
+            if let entry = playbackHandlers[id], entry.apply(playing, positionSec, playbackRate) {
+                applied = true
+            }
+        }
+        return applied
+    }
+
+    private func clearReportedPlayback() {
+        lastReportedURL = nil
+        lastReportedPosition = nil
+        lastReportedPlaying = nil
+        lastReportedDuration = 0
     }
 
     @ObservationIgnored private var activeCode: String?
@@ -195,6 +238,7 @@ final class WatchPartyStore {
     @ObservationIgnored private var lastReportedPosition: Double?
     @ObservationIgnored private var lastReportedPlaying: Bool?
     @ObservationIgnored private var lastReportedDuration: Double = 0
+    @ObservationIgnored private var knownContentDuration: Double?
     @ObservationIgnored private var processedSignalOrder: [String] = []
     @ObservationIgnored private var processedSignalSet: Set<String> = []
     @ObservationIgnored private var attemptedAutoRejoin = false
@@ -245,12 +289,14 @@ final class WatchPartyStore {
                     self.error = "Couldn't join voice right now. Try again."
                     return
                 }
-                self.voicePresenceConfirmed = true
                 let queued = self.pendingOutboundSignals
                 self.pendingOutboundSignals.removeAll()
                 for sig in queued {
+                    guard token == self.voiceJoinToken, self.party?.code == code, self.party?.isActive == true else { return }
                     await self.sendSignal(code: code, toPeerId: sig.toPeerId, kind: sig.kind, payload: sig.payload)
                 }
+                guard token == self.voiceJoinToken, self.party?.code == code, self.party?.isActive == true else { return }
+                self.voicePresenceConfirmed = true
                 let voicePeers = self.members.filter { $0.voiceJoined && $0.peerId != self.peerId }.map(\.peerId)
                 self.voice.activatePeers(voicePeers)
             }
@@ -362,10 +408,10 @@ final class WatchPartyStore {
         return url.pathComponents.dropFirst().first?.lowercased() == "shorts"
     }
 
-    /// True when a short non-Shorts video plays while the live party position is already past 20s (typical YouTube pre/mid-roll ad).
+    /// True only when we have observed long-form content (> 45s) for this party URL and the current video is a short ad (< 35s).
     private func isLikelyAd(url: URL?, duration: Double) -> Bool {
-        guard !Self.isYouTubeShort(url) else { return false }
-        return duration > 0 && duration < 35 && expectedPositionSec() > 20
+        guard !Self.isYouTubeShort(url), let contentDuration = knownContentDuration, contentDuration > 45 else { return false }
+        return duration > 0 && duration < 35
     }
 
     /// Immediately tears down voice and local party state when the user's account session ends.
@@ -381,9 +427,13 @@ final class WatchPartyStore {
         messages = []
         disconnectedCode = nil
         isReconnecting = false
+        attemptedAutoRejoin = false
+        suppressLocalBroadcastUntil = .distantPast
         lastAppliedVersion = -1
         pendingApplyPartyVersion = nil
         lastOpenedMediaURL = nil
+        knownContentDuration = nil
+        clearReportedPlayback()
         clockSamples.removeAll()
         processedSignalOrder.removeAll()
         processedSignalSet.removeAll()
@@ -512,6 +562,10 @@ final class WatchPartyStore {
         lastAppliedVersion = -1
         pendingApplyPartyVersion = nil
         lastOpenedMediaURL = nil
+        knownContentDuration = nil
+        attemptedAutoRejoin = false
+        suppressLocalBroadcastUntil = .distantPast
+        clearReportedPlayback()
         clockSamples.removeAll()
         processedSignalOrder.removeAll()
         processedSignalSet.removeAll()
@@ -589,23 +643,39 @@ final class WatchPartyStore {
     }
 
     /// Called by Mac/iOS video controllers as playback progresses; updates telemetry and pushes user-driven state changes.
-    func reportLocalPlayback(url: URL?, playing: Bool, position: Double, duration: Double = 0) {
+    func reportLocalPlayback(url: URL?, playing: Bool, position: Double, duration: Double = 0, sourceID: String? = nil) {
         guard let party, party.isActive else { return }
-        guard matchesPartyMedia(url) else { return }
+
+        // In multi-window macOS, ignore telemetry from secondary non-owning windows so two windows never fight.
+        if let sourceID {
+            if let ownerID = ownerHandlerID, ownerID != sourceID {
+                return
+            }
+            if ownerHandlerID == nil { ownerHandlerID = sourceID }
+        }
+
+        guard matchesPartyMedia(url) else {
+            clearReportedPlayback()
+            return
+        }
+
+        if duration > 45 {
+            knownContentDuration = max(knownContentDuration ?? 0, duration)
+        }
+        // Never record ad timestamps or broadcast/force-seek during a pre-roll/mid-roll ad.
+        guard !isLikelyAd(url: url, duration: duration) else { return }
 
         lastReportedURL = url
         lastReportedPosition = position
         lastReportedPlaying = playing
         lastReportedDuration = duration
 
-        // Never broadcast or force-seek during a pre-roll/mid-roll ad.
-        guard !isLikelyAd(url: url, duration: duration) else { return }
-
         // If a remote update arrived before the player finished loading, apply it now that video is ready.
         if let pendingVersion = pendingApplyPartyVersion, pendingVersion == party.stateVersion {
-            pendingApplyPartyVersion = nil
-            suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
-            dispatchApplyPlayback(playing: party.isPlaying, positionSec: expectedPositionSec(), playbackRate: party.playbackRate)
+            if dispatchApplyPlayback(playing: party.isPlaying, positionSec: expectedPositionSec(), playbackRate: party.playbackRate) {
+                pendingApplyPartyVersion = nil
+                suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
+            }
             return
         }
 
@@ -614,8 +684,9 @@ final class WatchPartyStore {
             if Date() >= suppressLocalBroadcastUntil {
                 let expected = expectedPositionSec()
                 if playing != party.isPlaying || (party.isPlaying && abs(position - expected) > 2.0) {
-                    suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
-                    dispatchApplyPlayback(playing: party.isPlaying, positionSec: expected, playbackRate: party.playbackRate)
+                    if dispatchApplyPlayback(playing: party.isPlaying, positionSec: expected, playbackRate: party.playbackRate) {
+                        suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
+                    }
                 }
             }
             return
@@ -638,10 +709,11 @@ final class WatchPartyStore {
     }
 
     func openPartyMediaInPlayer() {
-        guard let party, let url = URL(string: party.mediaUrl) else { return }
+        guard let party, let url = URL(string: party.mediaUrl), url.scheme?.lowercased() == "https" else { return }
         lastOpenedMediaURL = party.mediaUrl
+        knownContentDuration = nil
         pendingApplyPartyVersion = party.stateVersion
-        onOpenMedia?(url, party.resolvedService)
+        dispatchOpenMedia(url: url, service: party.resolvedService)
     }
 
     // MARK: - Chat
@@ -808,8 +880,9 @@ final class WatchPartyStore {
                 let playMismatch = (!self.canControlPlayback && localPlaying != party.isPlaying)
                 let drifted = (party.isPlaying && localPlaying && abs(localPos - expected) > 2.0)
                 if playMismatch || drifted {
-                    self.suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
-                    self.dispatchApplyPlayback(playing: party.isPlaying, positionSec: expected, playbackRate: party.playbackRate)
+                    if self.dispatchApplyPlayback(playing: party.isPlaying, positionSec: expected, playbackRate: party.playbackRate) {
+                        self.suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
+                    }
                 }
             }
         }
@@ -889,19 +962,22 @@ final class WatchPartyStore {
            url.scheme?.lowercased() == "https",
            let service = reply.party.resolvedService {
             lastOpenedMediaURL = reply.party.mediaUrl
+            knownContentDuration = nil
+            clearReportedPlayback()
             pendingApplyPartyVersion = reply.party.stateVersion
-            onOpenMedia?(url, service)
+            dispatchOpenMedia(url: url, service: service)
         }
 
         if reply.party.stateVersion != lastAppliedVersion {
             lastAppliedVersion = reply.party.stateVersion
-            // Suppress echo by originating peer (device), not account, and only apply immediately if matching media is active.
+            // Suppress echo by originating peer (device), not account, and only clear pending if a live handler actually applied it.
             if reply.party.updatedByPeerId != peerId {
                 pendingApplyPartyVersion = reply.party.stateVersion
                 if matchesPartyMedia(lastReportedURL) && !isLikelyAd(url: lastReportedURL, duration: lastReportedDuration) {
-                    pendingApplyPartyVersion = nil
-                    suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
-                    dispatchApplyPlayback(playing: reply.party.isPlaying, positionSec: expectedPositionSec(), playbackRate: reply.party.playbackRate)
+                    if dispatchApplyPlayback(playing: reply.party.isPlaying, positionSec: expectedPositionSec(), playbackRate: reply.party.playbackRate) {
+                        pendingApplyPartyVersion = nil
+                        suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
+                    }
                 }
             }
         }

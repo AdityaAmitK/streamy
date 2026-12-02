@@ -291,6 +291,7 @@ function Room({ code, name }: { code: string; name: string }) {
   const [voice, setVoice] = useState<VoiceSnapshot>({ joined: false, joining: false, muted: false, deafened: false, speaking: false, peers: {} });
   const voiceRef = useRef<VoiceMesh | null>(null);
   const voiceJoining = useRef(false);
+  const voiceJoinSeq = useRef(0);
   const mesh = useCallback(() => {
     voiceRef.current ??= new VoiceMesh(
       peerId,
@@ -301,13 +302,22 @@ function Room({ code, name }: { code: string; name: string }) {
     return voiceRef.current;
   }, [code, peerId]);
 
-  useEffect(() => () => voiceRef.current?.destroy(), []);
+  useEffect(() => {
+    return () => {
+      voiceJoinSeq.current++;
+      voiceJoining.current = false;
+      voicePresenceConfirmed.current = false;
+      voiceRef.current?.destroy();
+    };
+  }, []);
 
   // The party ended or this member was dropped: release the microphone right away.
   const partyGone = ended || state === null || state?.party.status === "ended";
   useEffect(() => {
     if (!partyGone) return;
+    voiceJoinSeq.current++;
     voiceJoining.current = false;
+    voicePresenceConfirmed.current = false;
     const current = voiceRef.current;
     if (current && (current.state.joined || current.state.joining)) current.leave();
   }, [partyGone]);
@@ -343,15 +353,19 @@ function Room({ code, name }: { code: string; name: string }) {
 
   const joinVoice = async () => {
     if (voiceJoining.current || partyGone) return;
+    const seq = ++voiceJoinSeq.current;
     voiceJoining.current = true;
     voicePresenceConfirmed.current = false;
     try {
       const mesh_ = mesh();
       const iceServers = await fetchIceServers();
-      // Left, or the party ended, while the ICE servers loaded.
-      if (!voiceJoining.current) return;
+      // Left, unmounted, or the party ended while the ICE servers loaded.
+      if (seq !== voiceJoinSeq.current || !voiceJoining.current) return;
       const joinedVoice = await mesh_.join(iceServers);
-      if (!joinedVoice) return;
+      if (!joinedVoice || seq !== voiceJoinSeq.current) {
+        if (joinedVoice) mesh_.leave();
+        return;
+      }
       // Publish and confirm backend voice presence BEFORE starting peer offers so signals are never rejected.
       try {
         await setVoiceState(true, mesh_.state.muted);
@@ -360,7 +374,7 @@ function Room({ code, name }: { code: string; name: string }) {
         toast(errorMessage(error), "error");
         return;
       }
-      if (!voiceJoining.current) {
+      if (seq !== voiceJoinSeq.current || !voiceJoining.current) {
         mesh_.leave();
         void setVoiceState(false, false).catch(() => {});
         return;
@@ -370,10 +384,11 @@ function Room({ code, name }: { code: string; name: string }) {
     } catch {
       /* the panel shows the error */
     } finally {
-      voiceJoining.current = false;
+      if (seq === voiceJoinSeq.current) voiceJoining.current = false;
     }
   };
   const leaveVoice = () => {
+    voiceJoinSeq.current++;
     voiceJoining.current = false;
     voicePresenceConfirmed.current = false;
     voiceRef.current?.leave();

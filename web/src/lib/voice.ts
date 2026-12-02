@@ -91,11 +91,14 @@ export class VoiceMesh {
     return this.snapshot;
   }
 
+  private destroyed = false;
+
   /**
    * Starts the microphone and calls everyone in voice. Resolves true once joined, false when leave() or destroy()
    * cancelled it while the microphone was still starting. Throws a readable error when the microphone fails.
    */
   async join(iceServers?: RTCIceServer[]): Promise<boolean> {
+    if (this.destroyed) return false;
     if (this.snapshot.joined) return true;
     if (this.snapshot.joining) return false;
     if (iceServers?.length) this.iceServers = iceServers;
@@ -217,6 +220,7 @@ export class VoiceMesh {
   }
 
   destroy(): void {
+    this.destroyed = true;
     this.leave();
   }
 
