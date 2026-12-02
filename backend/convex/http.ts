@@ -1,12 +1,15 @@
 import { httpRouter } from "convex/server";
 import { internal } from "./_generated/api";
-import { httpAction } from "./_generated/server";
+import { httpAction, type ActionCtx } from "./_generated/server";
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 // A Convex document holds at most 1 MiB; larger Movie of the Night responses are relayed but not cached.
 const MAX_CACHED_BODY = 900_000;
 const MAX_QUERY = 1_000;
+const WEB_ORIGIN = "https://streamy.adityakinjawadekar.com";
+const WEB_DEV_ORIGIN = "http://localhost:5173";
+const CORS_ORIGINS = new Set([WEB_ORIGIN, WEB_DEV_ORIGIN, "http://127.0.0.1:5173", "http://localhost:4173"]);
 
 /** The TMDB v3 paths Streamy calls, with how long apps may cache each response. Anything else is refused. */
 const TMDB_ROUTES: [RegExp, number][] = [
@@ -28,6 +31,25 @@ const json = (body: string, status = 200, extra: Record<string, string> = {}) =>
 const failure = (message: string, status: number, extra: Record<string, string> = {}) =>
   json(JSON.stringify({ error: message }), status, { ...extra, "Cache-Control": "no-store" });
 
+function withCors(handler: (ctx: ActionCtx, request: Request) => Promise<Response> | Response) {
+  return httpAction(async (ctx, request) => {
+    let response: Response;
+    try {
+      response = await handler(ctx, request);
+    } catch {
+      response = failure("Request failed.", 500);
+    }
+    response.headers.append("Vary", "Origin");
+    const origin = request.headers.get("Origin");
+    if (origin && CORS_ORIGINS.has(origin)) {
+      response.headers.set("Access-Control-Allow-Origin", origin);
+      response.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      response.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    }
+    return response;
+  });
+}
+
 /** The query string sorted by name, so the same request always shares one cache entry. */
 function canonicalQuery(url: URL, drop: string[] = []): string {
   const params = [...url.searchParams.entries()].filter(([name]) => !drop.includes(name));
@@ -35,7 +57,7 @@ function canonicalQuery(url: URL, drop: string[] = []): string {
   return new URLSearchParams(params).toString();
 }
 
-const tmdb = httpAction(async (_ctx, request) => {
+const tmdb = withCors(async (_ctx, request) => {
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/tmdb\/3\//, "");
   const ttl = TMDB_ROUTES.find(([pattern]) => pattern.test(path))?.[1];
@@ -55,7 +77,7 @@ const tmdb = httpAction(async (_ctx, request) => {
   return json(body, 200, { "Cache-Control": `public, max-age=${Math.floor(ttl / 1000)}` });
 });
 
-const motn = httpAction(async (ctx, request) => {
+const motn = withCors(async (ctx, request) => {
   const url = new URL(request.url);
   const id = decodeURIComponent(url.pathname.replace(/^\/motn\/shows\//, ""));
   if (!MOTN_ROUTE.test(id)) return failure("Unsupported title identifier.", 404);
@@ -87,14 +109,13 @@ const motn = httpAction(async (ctx, request) => {
 });
 
 // MARK: Sign-in
-// The apps sign in with AuthKit's hosted page using PKCE. WorkOS sends the browser back here over HTTPS, and this
-// hands the code to the app through its URL scheme. Token exchange and refresh run here, so the WorkOS API key never
-// ships in an app.
+// The apps sign in with AuthKit's hosted page using PKCE. WorkOS returns here over HTTPS, and this hands the code
+// to the app's callback. Token exchange and refresh run here, so the WorkOS API key never ships in an app.
 
 const APP_CALLBACK = "streamy://auth/callback";
 const callbackURL = (request: Request) => `${new URL(request.url).origin}/auth/callback`;
 
-const authConfig = httpAction(async (_ctx, request) => {
+const authConfig = withCors(async (_ctx, request) => {
   const clientId = process.env.WORKOS_CLIENT_ID;
   if (!clientId) return failure("Sign-in is not configured.", 503);
   return json(JSON.stringify({ clientId, redirectUri: callbackURL(request) }), 200, { "Cache-Control": "no-store" });
@@ -107,7 +128,11 @@ const authCallback = httpAction(async (_ctx, request) => {
     const value = incoming.get(name);
     if (value) forward.set(name, value);
   }
-  return new Response(null, { status: 302, headers: { Location: `${APP_CALLBACK}?${forward}`, "Cache-Control": "no-store" } });
+  const state = incoming.get("state");
+  let destination = APP_CALLBACK;
+  if (state?.startsWith("web:")) destination = `${WEB_ORIGIN}/auth/callback`;
+  if (state?.startsWith("webdev:")) destination = `${WEB_DEV_ORIGIN}/auth/callback`;
+  return new Response(null, { status: 302, headers: { Location: `${destination}?${forward}`, "Cache-Control": "no-store" } });
 });
 
 type WorkOSAuth = {
@@ -151,14 +176,14 @@ async function readBody(request: Request): Promise<Record<string, unknown> | nul
   }
 }
 
-const authToken = httpAction(async (_ctx, request) => {
+const authToken = withCors(async (_ctx, request) => {
   const body = await readBody(request);
   const code = body?.code, codeVerifier = body?.codeVerifier;
   if (typeof code !== "string" || typeof codeVerifier !== "string") return failure("Missing code.", 400);
   return workosAuthenticate({ grant_type: "authorization_code", code, code_verifier: codeVerifier });
 });
 
-const authRefresh = httpAction(async (_ctx, request) => {
+const authRefresh = withCors(async (_ctx, request) => {
   const body = await readBody(request);
   const refreshToken = body?.refreshToken;
   if (typeof refreshToken !== "string") return failure("Missing refresh token.", 400);
@@ -166,10 +191,17 @@ const authRefresh = httpAction(async (_ctx, request) => {
 });
 
 const http = httpRouter();
+const preflight = withCors(() => new Response(null, { status: 204 }));
 http.route({ path: "/auth/config", method: "GET", handler: authConfig });
 http.route({ path: "/auth/callback", method: "GET", handler: authCallback });
 http.route({ path: "/auth/token", method: "POST", handler: authToken });
 http.route({ path: "/auth/refresh", method: "POST", handler: authRefresh });
 http.route({ pathPrefix: "/tmdb/3/", method: "GET", handler: tmdb });
 http.route({ pathPrefix: "/motn/shows/", method: "GET", handler: motn });
+for (const path of ["/auth/config", "/auth/token", "/auth/refresh"]) {
+  http.route({ path, method: "OPTIONS", handler: preflight });
+}
+for (const pathPrefix of ["/tmdb/3/", "/motn/shows/"]) {
+  http.route({ pathPrefix, method: "OPTIONS", handler: preflight });
+}
 export default http;

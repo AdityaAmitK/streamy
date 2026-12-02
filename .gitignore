@@ -5,3 +5,5 @@ build/
 DerivedData/
 .DS_Store
 ios/*.xcodeproj/
+web/node_modules/
+web/dist/

@@ -162,6 +162,8 @@ struct StreamyCommands: Commands {
                 Divider()
             }
             WatchalongMenu(store: store)
+            Button("Watch Party…") { WatchPartyStore.shared.isPresented = true }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
             Divider()
             // Hiding Streamy cannot hide the separate player window, and music mode is a view of this window's page.
             Button("Play in Background") { NSApp.hide(nil) }

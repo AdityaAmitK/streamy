@@ -77,4 +77,64 @@ export default defineSchema({
     month: v.string(),
     count: v.number(),
   }).index("by_service_month", ["service", "month"]),
+
+  watchParties: defineTable({
+    code: v.string(),
+    hostSubject: v.string(),
+    hostName: v.string(),
+    title: v.string(),
+    mediaUrl: v.string(),
+    service: v.optional(v.string()),
+    posterUrl: v.optional(v.string()),
+    isPlaying: v.boolean(),
+    positionSec: v.number(),
+    playbackRate: v.number(),
+    stateVersion: v.number(),
+    updatedAt: v.number(),
+    updatedBy: v.string(),
+    allowParticipantControl: v.boolean(),
+    status: v.union(v.literal("active"), v.literal("ended")),
+    createdAt: v.number(),
+  })
+    .index("by_code", ["code"])
+    .index("by_status_updated", ["status", "updatedAt"]),
+
+  watchPartyMembers: defineTable({
+    partyId: v.id("watchParties"),
+    peerId: v.string(),
+    subject: v.string(),
+    displayName: v.string(),
+    platform: v.string(),
+    role: v.union(v.literal("host"), v.literal("participant")),
+    voiceJoined: v.boolean(),
+    voiceMuted: v.boolean(),
+    reportedPositionSec: v.optional(v.number()),
+    reportedPlaying: v.optional(v.boolean()),
+    lastSeenAt: v.number(),
+  })
+    .index("by_party", ["partyId"])
+    .index("by_party_peer", ["partyId", "peerId"])
+    .index("by_last_seen", ["lastSeenAt"]),
+
+  watchPartyMessages: defineTable({
+    partyId: v.id("watchParties"),
+    subject: v.string(),
+    displayName: v.string(),
+    platform: v.string(),
+    kind: v.union(v.literal("chat"), v.literal("system"), v.literal("reaction")),
+    body: v.string(),
+    createdAt: v.number(),
+  }).index("by_party_created", ["partyId", "createdAt"]),
+
+  watchPartySignals: defineTable({
+    partyId: v.id("watchParties"),
+    fromPeerId: v.string(),
+    toPeerId: v.string(),
+    kind: v.union(v.literal("offer"), v.literal("answer"), v.literal("ice"), v.literal("bye")),
+    payload: v.string(),
+    createdAt: v.number(),
+  })
+    .index("by_party_to", ["partyId", "toPeerId", "createdAt"])
+    .index("by_party_from", ["partyId", "fromPeerId"])
+    .index("by_created", ["createdAt"]),
 });

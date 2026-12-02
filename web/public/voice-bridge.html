@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Streamy Voice Bridge</title>
+<meta name="robots" content="noindex">
+<style>
+  html, body { margin: 0; background: transparent; color: #9aa1b3; font: 12px/1.4 -apple-system, system-ui, sans-serif; }
+  #status { padding: 8px; opacity: .6; }
+</style>
+</head>
+<body>
+<div id="status" aria-live="polite">Voice bridge idle</div>
+<script>
+/*
+ * Streamy Voice Bridge — loaded by the Mac and iOS apps in a hidden WKWebView so native clients join the same
+ * WebRTC voice mesh as Streamy Web. It runs the same Perfect Negotiation logic as web/src/lib/voice.ts.
+ *
+ * Native → page:  window.__streamyVoice.init({ peerId, iceServers }), join(), leave(), setMuted(bool),
+ *                 setDeafened(bool), setPeers([peerId]), handleSignal({ id, fromPeerId, kind, payload })
+ * Page → native:  webkit.messageHandlers.streamyVoice.postMessage({ type: "ready" | "signal" | "state" | "speaking", ... })
+ *   signal:   { toPeerId, kind, payload }   (native relays it with watchParty:sendSignal)
+ *   state:    { joined, muted, deafened, peers: { [peerId]: { state, speaking } }, error? }
+ *   speaking: { peerId, speaking }          (peerId is our own id for the local microphone)
+ *
+ * Signal kinds (matching watchParty:sendSignal): "offer" / "answer" (JSON RTCSessionDescriptionInit),
+ * "ice" (JSON RTCIceCandidateInit), "bye" (""). Payloads are always JSON strings.
+ * Polite peer: myPeerId < remotePeerId.
+ */
+(function () {
+  "use strict";
+
+  var SPEAKING_LEVEL = 0.035;
+  var SPEAKING_HOLD_MS = 350;
+  var DEFAULT_ICE = [
+    { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
+    { urls: "stun:stun.cloudflare.com:3478" }
+  ];
+
+  var myPeerId = null;
+  var iceServers = DEFAULT_ICE;
+  var peers = new Map();
+  var wanted = new Set();
+  var stream = null;
+  var context = null;
+  var localMeter = null;
+  var meterTimer = null;
+  var lastLoud = new Map();
+  var state = { joined: false, muted: false, deafened: false, speaking: false, error: undefined };
+  var statusEl = document.getElementById("status");
+
+  function post(message) {
+    try {
+      var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.streamyVoice;
+      if (handler) handler.postMessage(message);
+      else if (window.parent !== window) window.parent.postMessage(Object.assign({ source: "streamy-voice" }, message), "*");
+    } catch (error) {
+      console.warn("[voice-bridge] post failed", error);
+    }
+  }
+
+  function sendSignal(toPeerId, kind, payload) {
+    post({ type: "signal", toPeerId: toPeerId, kind: kind, payload: payload });
+  }
+
+  function publish() {
+    var peerStates = {};
+    peers.forEach(function (peer, id) { peerStates[id] = { state: peer.pc.connectionState, speaking: peer.speaking }; });
+    if (state.joined) wanted.forEach(function (id) { if (!peerStates[id]) peerStates[id] = { state: "waiting", speaking: false }; });
+    var message = { type: "state", joined: state.joined, muted: state.muted, deafened: state.deafened, peers: peerStates };
+    if (state.error) message.error = state.error;
+    post(message);
+    statusEl.textContent = state.joined ? "In voice · " + Object.keys(peerStates).length + " peer(s)" : (state.error || "Voice bridge idle");
+  }
+
+  // MARK: Speaking indicator
+
+  function makeMeter(mediaStream) {
+    if (!context) return null;
+    try {
+      var source = context.createMediaStreamSource(mediaStream);
+      var analyser = context.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.4;
+      source.connect(analyser);
+      var data = new Uint8Array(analyser.fftSize);
+      return {
+        stop: function () { try { source.disconnect(); } catch (e) {} },
+        level: function () {
+          analyser.getByteTimeDomainData(data);
+          var sum = 0;
+          for (var i = 0; i < data.length; i++) { var s = (data[i] - 128) / 128; sum += s * s; }
+          return Math.sqrt(sum / data.length);
+        }
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function loud(key, level, now) {
+    if (level > SPEAKING_LEVEL) lastLoud.set(key, now);
+    return now - (lastLoud.get(key) || 0) < SPEAKING_HOLD_MS;
+  }
+
+  function measure() {
+    var now = Date.now();
+    var changed = false;
+    var speaking = !state.muted && !!localMeter && loud("__self", localMeter.level(), now);
+    if (speaking !== state.speaking) {
+      state.speaking = speaking;
+      post({ type: "speaking", peerId: myPeerId, speaking: speaking });
+    }
+    peers.forEach(function (peer) {
+      var next = !!peer.meter && loud(peer.id, peer.meter.level(), now);
+      if (next !== peer.speaking) {
+        peer.speaking = next;
+        changed = true;
+        post({ type: "speaking", peerId: peer.id, speaking: next });
+      }
+    });
+    if (changed) publish();
+  }
+
+  // MARK: Connections
+
+  function connect(id) {
+    var existing = peers.get(id);
+    if (existing) return existing;
+    var pc = new RTCPeerConnection({ iceServers: iceServers });
+    var audio = new Audio();
+    audio.autoplay = true;
+    audio.muted = state.deafened;
+    audio.setAttribute("playsinline", "");
+    document.body.appendChild(audio);
+    var peer = {
+      id: id, polite: myPeerId < id, pc: pc, makingOffer: false, ignoreOffer: false, settingRemoteAnswer: false,
+      candidates: [], queue: Promise.resolve(), audio: audio, meter: null, speaking: false
+    };
+    peers.set(id, peer);
+    if (stream) stream.getTracks().forEach(function (track) { pc.addTrack(track, stream); });
+
+    pc.onnegotiationneeded = function () {
+      peer.makingOffer = true;
+      pc.setLocalDescription()
+        .then(function () { if (pc.localDescription) sendSignal(id, pc.localDescription.type, JSON.stringify(pc.localDescription)); })
+        .catch(function (error) { console.warn("[voice-bridge] offer failed", error); })
+        .then(function () { peer.makingOffer = false; });
+    };
+    pc.onicecandidate = function (event) {
+      if (event.candidate) sendSignal(id, "ice", JSON.stringify(event.candidate.toJSON()));
+    };
+    pc.ontrack = function (event) {
+      var remote = event.streams[0] || new MediaStream([event.track]);
+      audio.srcObject = remote;
+      var playing = audio.play();
+      if (playing && playing.catch) playing.catch(function () {});
+      if (peer.meter) peer.meter.stop();
+      peer.meter = makeMeter(remote);
+    };
+    pc.onconnectionstatechange = function () {
+      if (pc.connectionState === "failed" && pc.restartIce) pc.restartIce();
+      publish();
+    };
+    publish();
+    return peer;
+  }
+
+  function apply(peer, kind, payload) {
+    var pc = peer.pc;
+    if (pc.signalingState === "closed") return Promise.resolve();
+    if (kind === "offer" || kind === "answer" || kind === "description") {
+      var description = payload;
+      if (!description || !description.type) return Promise.resolve();
+      var readyForOffer = !peer.makingOffer && (pc.signalingState === "stable" || peer.settingRemoteAnswer);
+      var collision = description.type === "offer" && !readyForOffer;
+      peer.ignoreOffer = !peer.polite && collision;
+      if (peer.ignoreOffer) return Promise.resolve();
+      peer.settingRemoteAnswer = description.type === "answer";
+      return pc.setRemoteDescription(description).then(function () {
+        peer.settingRemoteAnswer = false;
+        var buffered = peer.candidates.splice(0);
+        return buffered.reduce(function (chain, candidate) {
+          return chain.then(function () { return pc.addIceCandidate(candidate).catch(function () {}); });
+        }, Promise.resolve());
+      }).then(function () {
+        if (description.type !== "offer") return;
+        return pc.setLocalDescription().then(function () {
+          if (pc.localDescription) sendSignal(peer.id, pc.localDescription.type, JSON.stringify(pc.localDescription));
+        });
+      });
+    }
+    if (kind === "ice" || kind === "candidate") {
+      if (!payload) return Promise.resolve();
+      if (!pc.remoteDescription) { peer.candidates.push(payload); return Promise.resolve(); }
+      return pc.addIceCandidate(payload).catch(function (error) { if (!peer.ignoreOffer) throw error; });
+    }
+    return Promise.resolve();
+  }
+
+  function drop(id) {
+    var peer = peers.get(id);
+    if (!peer) return;
+    if (peer.meter) peer.meter.stop();
+    peer.pc.onnegotiationneeded = peer.pc.onicecandidate = peer.pc.ontrack = peer.pc.onconnectionstatechange = null;
+    peer.pc.close();
+    peer.audio.srcObject = null;
+    peer.audio.remove();
+    peers.delete(id);
+    lastLoud.delete(id);
+  }
+
+  function teardown() {
+    Array.from(peers.keys()).forEach(drop);
+    clearInterval(meterTimer);
+    meterTimer = null;
+    if (localMeter) localMeter.stop();
+    localMeter = null;
+    if (stream) stream.getTracks().forEach(function (track) { track.stop(); });
+    stream = null;
+    if (context) context.close().catch(function () {});
+    context = null;
+  }
+
+  // MARK: Native API
+
+  window.__streamyVoice = {
+    init: function (options) {
+      options = options || {};
+      if (options.peerId) myPeerId = String(options.peerId);
+      if (Array.isArray(options.iceServers) && options.iceServers.length) iceServers = options.iceServers;
+      post({ type: "ready" });
+      publish();
+    },
+
+    join: function () {
+      if (!myPeerId) { state.error = "Call init({ peerId }) before join()."; publish(); return Promise.resolve(false); }
+      if (state.joined) return Promise.resolve(true);
+      state.error = undefined;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        state.error = "Microphone is unavailable in this view.";
+        publish();
+        return Promise.resolve(false);
+      }
+      return navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false
+      }).then(function (media) {
+        stream = media;
+        stream.getAudioTracks().forEach(function (track) { track.enabled = !state.muted; });
+        var Context = window.AudioContext || window.webkitAudioContext;
+        context = Context ? new Context() : null;
+        if (context && context.resume) context.resume().catch(function () {});
+        localMeter = makeMeter(stream);
+        meterTimer = setInterval(measure, 120);
+        state.joined = true;
+        wanted.forEach(connect);
+        publish();
+        return true;
+      }).catch(function (error) {
+        teardown();
+        state.joined = false;
+        state.error = error && error.name === "NotAllowedError"
+          ? "Microphone access is blocked. Allow it in Settings, then join again."
+          : (error && error.message) || "Couldn’t start voice.";
+        publish();
+        return false;
+      });
+    },
+
+    leave: function () {
+      peers.forEach(function (peer) { sendSignal(peer.id, "bye", ""); });
+      teardown();
+      state.joined = false;
+      state.speaking = false;
+      publish();
+    },
+
+    setMuted: function (muted) {
+      state.muted = !!muted;
+      if (stream) stream.getAudioTracks().forEach(function (track) { track.enabled = !state.muted; });
+      if (state.muted && state.speaking) { state.speaking = false; post({ type: "speaking", peerId: myPeerId, speaking: false }); }
+      publish();
+    },
+
+    setDeafened: function (deafened) {
+      state.deafened = !!deafened;
+      peers.forEach(function (peer) { peer.audio.muted = state.deafened; });
+      publish();
+    },
+
+    setPeers: function (peerIds) {
+      wanted = new Set((peerIds || []).map(String).filter(function (id) { return id && id !== myPeerId; }));
+      if (!state.joined) { publish(); return; }
+      wanted.forEach(connect);
+      Array.from(peers.keys()).forEach(function (id) { if (!wanted.has(id)) drop(id); });
+      publish();
+    },
+
+    handleSignal: function (signal) {
+      if (!signal || !state.joined || signal.fromPeerId === myPeerId) return;
+      var from = String(signal.fromPeerId);
+      if (signal.kind === "bye") { drop(from); publish(); return; }
+      var payload = signal.payload;
+      if (typeof payload === "string") {
+        try { payload = payload ? JSON.parse(payload) : null; } catch (e) { return; }
+      }
+      var peer = connect(from);
+      peer.queue = peer.queue
+        .then(function () { return apply(peer, signal.kind, payload); })
+        .catch(function (error) { console.warn("[voice-bridge] signal failed", error); });
+    }
+  };
+
+  window.addEventListener("pagehide", function () { if (state.joined) window.__streamyVoice.leave(); });
+  post({ type: "ready" });
+})();
+</script>
+</body>
+</html>

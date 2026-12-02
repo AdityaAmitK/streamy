@@ -1,0 +1,75 @@
+import { useEffect, type ReactNode } from "react";
+import { Compass } from "lucide-react";
+import { CommandPalette } from "./components/CommandPalette";
+import { PlayRequests } from "./components/PlayRequests";
+import { Shell } from "./components/Shell";
+import { Empty, Toasts } from "./components/ui";
+import { Link, ParamsProvider, match, useLocation } from "./lib/router";
+import { startSync } from "./lib/sync";
+import { AuthCallback } from "./views/AuthCallback";
+import { Download } from "./views/Download";
+import { Home } from "./views/Home";
+import { History, Watchlist } from "./views/Library";
+import { PartyLobby } from "./views/PartyLobby";
+import { PartyRoom } from "./views/PartyRoom";
+import { Search } from "./views/Search";
+import { Settings } from "./views/Settings";
+import { Title } from "./views/Title";
+
+const routes: [string, () => ReactNode][] = [
+  ["/", () => <Home />],
+  ["/search", () => <Search />],
+  ["/watchlist", () => <Watchlist />],
+  ["/history", () => <History />],
+  ["/title/:mediaType/:id", () => <Title />],
+  ["/party", () => <PartyLobby />],
+  ["/party/:code", () => <PartyRoom />],
+  ["/download", () => <Download />],
+  ["/settings", () => <Settings />],
+  ["/auth/callback", () => <AuthCallback />],
+];
+
+function NotFound() {
+  return (
+    <div className="center-screen">
+      <Empty
+        icon={<Compass />}
+        title="This page doesn’t exist"
+        action={
+          <Link to="/" className="btn primary">
+            Go home
+          </Link>
+        }
+      >
+        Check the link, or head back home.
+      </Empty>
+    </div>
+  );
+}
+
+export function App() {
+  const { path } = useLocation();
+  useEffect(() => startSync(), []);
+
+  let page: ReactNode = <NotFound />;
+  let params: Record<string, string> = {};
+  for (const [pattern, render] of routes) {
+    const found = match(pattern, path);
+    if (found) {
+      params = found;
+      page = render();
+      break;
+    }
+  }
+
+  return (
+    <Shell>
+      <PlayRequests />
+      <ParamsProvider value={params} key={path.startsWith("/party/") || path.startsWith("/title/") ? path : undefined}>
+        {page}
+      </ParamsProvider>
+      <CommandPalette />
+      <Toasts />
+    </Shell>
+  );
+}

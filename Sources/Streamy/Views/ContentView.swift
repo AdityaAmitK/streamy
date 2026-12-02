@@ -288,6 +288,21 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { store.showsSources }, set: { store.showsSources = $0 })) { SourcesView(store: store) }
         .sheet(isPresented: Binding(get: { store.showsDiagnostics }, set: { store.showsDiagnostics = $0 })) { PlaybackDiagnostics(store: store) }
         .sheet(isPresented: Binding(get: { store.showsShortcuts }, set: { store.showsShortcuts = $0 })) { ShortcutsView() }
+        .sheet(isPresented: Bindable(WatchPartyStore.shared).isPresented) {
+            let controller = store.selectedController
+            WatchPartyView(
+                store: WatchPartyStore.shared,
+                currentTitle: store.showsLibrary ? "" : (controller.video.pageTitle.isEmpty ? controller.title : controller.video.pageTitle),
+                currentURL: store.showsLibrary ? nil : controller.currentURL,
+                currentService: store.showsLibrary ? nil : store.selectedService,
+                currentPosition: controller.video.position,
+                currentPlaying: controller.video.playing
+            )
+            .frame(minWidth: 420, minHeight: 540)
+        }
+        .onOpenURL { url in
+            _ = WatchPartyStore.shared.handleDeepLink(url)
+        }
         .onChange(of: store.selectedService) { _, _ in focusMode = false; sidebarOpen = false }
         .onChange(of: store.miniPlayer) { _, mini in if mini { sidebarOpen = false } }
         // When watching ends with the sidebar pinned, the docked sidebar replaces the drawer instead of doubling it.
@@ -302,6 +317,27 @@ struct ContentView: View {
         .background(.windowBackground)
         .onAppear {
             store.beginWindowSession(restoresSession: restoresSession, startService: defaultStartService, visibleServices: servicesInSidebar)
+            WatchPartyStore.shared.onOpenMedia = { url, service in
+                if let service {
+                    store.open(url, in: service)
+                } else if let detected = LinkHandoff.service(for: url) {
+                    store.open(url, in: detected)
+                } else {
+                    ExternalLinks.openInSafari(url)
+                }
+            }
+            WatchPartyStore.shared.onApplyPlayback = { playing, position, _ in
+                let controller = store.selectedController
+                guard controller.video.hasVideo else { return }
+                if abs(controller.video.position - position) > 1.5 {
+                    store.playbackCommand("position", value: position)
+                }
+                if playing && !controller.video.playing {
+                    store.playbackCommand("play")
+                } else if !playing && controller.video.playing {
+                    store.playbackCommand("pause")
+                }
+            }
         }
         .onChange(of: store.selectedService) { _, newValue in lastSelectedService = newValue.rawValue }
         .onChange(of: visibleServices) { _, _ in
@@ -353,6 +389,19 @@ struct ContentView: View {
                 }
             } header: { SidebarHeader("Sources") }
             Section {
+                Button { WatchPartyStore.shared.isPresented = true } label: {
+                    HStack {
+                        Label("Watch Party", systemImage: "person.2.wave.2.fill")
+                        Spacer(minLength: 4)
+                        if let code = WatchPartyStore.shared.party?.code {
+                            Text(code)
+                                .font(.caption2.monospaced().weight(.semibold))
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.18), in: Capsule())
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
                 Button { store.showsSources = true } label: { Label("Manage Sources…", systemImage: "slider.horizontal.3") }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
             }

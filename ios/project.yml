@@ -52,11 +52,14 @@ targets:
           - YouTubeSearch.swift
           - YouTubeSubscriptions.swift
           - Onboarding.swift
+          - WatchPartyStore.swift
+          - WatchPartyVoiceBridge.swift
       - path: ../Sources/Streamy/Views
         includes:
           - WelcomeFlow.swift
           - PlayOnDeviceMenu.swift
           - LiveSportsViews.swift
+          - WatchPartyView.swift
       # The page script that finds, reports and isolates the main video (video mode in the in-app player).
       - path: ../Sources/Streamy/Web
         includes:
@@ -80,6 +83,10 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false
+        NSMicrophoneUsageDescription: Streamy uses your microphone for Watch Party voice calls.
+        CFBundleURLTypes:
+          - CFBundleURLName: Streamy links
+            CFBundleURLSchemes: [streamy]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aditya.streamy.mobile

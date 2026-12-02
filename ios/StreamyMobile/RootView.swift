@@ -40,6 +40,17 @@ struct RootView: View {
         }
         .tabViewStyle(.tabBarOnly)
         .fullScreenCover(item: Bindable(InAppPlayer.shared).session) { InAppPlayerScreen(session: $0) }
+        .sheet(isPresented: Bindable(WatchPartyStore.shared).isPresented) {
+            WatchPartyView(store: WatchPartyStore.shared)
+        }
+        .onOpenURL { url in
+            _ = WatchPartyStore.shared.handleDeepLink(url)
+        }
+        .onAppear {
+            WatchPartyStore.shared.onOpenMedia = { url, _ in
+                NativePlayback.open(url)
+            }
+        }
         // A compact size class puts the tab bar at the bottom on iPad too, with no sidebar; each screen gets the real
         // size class back so iPad layouts stay roomy.
         .environment(\.horizontalSizeClass, .compact)

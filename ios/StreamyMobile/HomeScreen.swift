@@ -48,6 +48,11 @@ struct HomeScreen: View {
             .navigationTitle("Home")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button { WatchPartyStore.shared.isPresented = true } label: {
+                        Label("Watch Party", systemImage: WatchPartyStore.shared.isInParty ? "person.2.wave.2.fill" : "person.2.wave.2")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { tab = .history } label: { Label("History", systemImage: "clock.arrow.circlepath") }
                 }
             }

@@ -609,6 +609,9 @@ final class WebViewStore {
             sessions.recordVideo(service: service, state: state, url: state.pageURL ?? controller.currentURL, title: state.pageTitle.isEmpty ? controller.title : state.pageTitle)
             history.record(service: service, url: state.pageURL ?? controller.currentURL, title: state.pageTitle.isEmpty ? controller.title : state.pageTitle, state: state)
         }
+        if service == selectedService, state.hasVideo {
+            WatchPartyStore.shared.reportLocalPlayback(url: state.pageURL ?? controller.currentURL, playing: state.playing, position: state.position)
+        }
         let started = state.playing && playingSources.insert(service).inserted
         if !state.playing { playingSources.remove(service) }
         // The explicitly selected watchalong is allowed to play alongside the main source.
