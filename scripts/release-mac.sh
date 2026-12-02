@@ -33,11 +33,8 @@ BUILD_NUMBER="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Content
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-echo "Notarizing the app…"
-ditto -c -k --keepParent "$APP" "$WORK/Streamy.zip"
-xcrun notarytool submit "$WORK/Streamy.zip" --keychain-profile "$NOTARY_PROFILE" --wait
-xcrun stapler staple "$APP"
-
+# Single-pass notarization: Apple notarizes Streamy.app inside the signed DMG in one submission,
+# avoiding a redundant ~141 MB Streamy.zip upload and wait.
 echo "Packing and notarizing the disk image…"
 mkdir -p "$RELEASES"
 DMG="$RELEASES/Streamy-$BUILD_NUMBER.dmg"
@@ -68,7 +65,8 @@ end tell
 APPLESCRIPT
 sync
 hdiutil detach "$MOUNT" -quiet
-hdiutil convert "$WORK/rw.dmg" -format UDZO -o "$DMG" -ov -quiet
+# Fast zlib compression (level 1) builds the DMG much faster while staying compact for upload.
+hdiutil convert "$WORK/rw.dmg" -format UDZO -imagekey zlib-level=1 -o "$DMG" -ov -quiet
 codesign --timestamp -s "$IDENTITY" "$DMG"
 xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
 xcrun stapler staple "$DMG"

@@ -39,13 +39,30 @@ if [[ "$WITH_PLAYER" == "1" ]]; then
     echo "Streamy Player needs the pinned castLabs ECS release: run 'npm ci' in player-host/ (or set STREAMY_WITHOUT_PLAYER=1)." >&2
     exit 1
   }
-  # Builds, VMP-signs (when requested), and code-signs the player inside out, then verifies it.
-  STREAMY_VMP_PYTHON="$VMP_PYTHON" "$PLAYER_DIR/scripts/build-app.sh"
+  # Skip rebuilding and re-signing the ~300 MB Electron player when player-host inputs and signing flags haven't changed.
+  PLAYER_STAMP_FILE="$PLAYER_DIR/build/.stamp"
+  PLAYER_STAMP="$(
+    {
+      printf 'id=%s\nhardened=%s\nevs=%s\n' "${STREAMY_SIGNING_IDENTITY:-}" "${STREAMY_HARDENED_RUNTIME:-0}" "${STREAMY_EVS_SIGN:-0}"
+      find "$PLAYER_DIR/src" "$PLAYER_DIR/resources" "$PLAYER_DIR/scripts" "$PLAYER_DIR/package.json" "$PLAYER_DIR/package-lock.json" "$PLAYER_DIR/tsconfig.json" -type f 2>/dev/null \
+        | LC_ALL=C sort | xargs shasum -a 256
+    } | shasum -a 256 | awk '{print $1}'
+  )"
+  if [[ "${STREAMY_REBUILD_PLAYER:-0}" == "1" || ! -d "$PLAYER_APP" || "$(cat "$PLAYER_STAMP_FILE" 2>/dev/null || true)" != "$PLAYER_STAMP" ]]; then
+    # Builds, VMP-signs (when requested), and code-signs the player inside out, then verifies it.
+    STREAMY_VMP_PYTHON="$VMP_PYTHON" "$PLAYER_DIR/scripts/build-app.sh"
+    mkdir -p "$(dirname "$PLAYER_STAMP_FILE")"
+    printf '%s\n' "$PLAYER_STAMP" > "$PLAYER_STAMP_FILE"
+  else
+    echo "Reusing cached signed Streamy Player.app (unchanged)."
+  fi
 fi
 
 swift build -c release
 
-"$ROOT/scripts/generate-app-icon.sh"
+if [[ ! -f "$ROOT/Resources/AppIcon.icns" || "$ROOT/scripts/generate-app-icon.swift" -nt "$ROOT/Resources/AppIcon.icns" ]]; then
+  "$ROOT/scripts/generate-app-icon.sh"
+fi
 
 BIN_DIR="$(swift build -c release --show-bin-path)"
 
