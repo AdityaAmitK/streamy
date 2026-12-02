@@ -14,7 +14,7 @@ The only home of each Streamy account's data, plus the catalog relay for every S
 - `GET /motn/shows/<movie|tv>/<id>`: Movie of the Night lookups, cached seven days, capped per UTC month by
   `MOTN_MONTHLY_CAP` (default 900).
 
-Production: `https://outstanding-ocelot-249.convex.site` (set in `Sources/Streamy/Models/StreamyRelay.swift`).
+Production (self-hosted on VPS): `https://streamy-site.adityakinjawadekar.com` / `https://streamy-api.adityakinjawadekar.com` (set in `Sources/Streamy/Models/StreamyRelay.swift` and `web/src/lib/config.ts`).
 
 ```sh
 npm ci

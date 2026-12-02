@@ -5,7 +5,7 @@ import Foundation
 /// relay is not set.
 enum StreamyRelay {
     /// HTTP routes (`/tmdb`, `/motn`, `/auth`).
-    static let baseURL: URL? = URL(string: "https://outstanding-ocelot-249.convex.site")
+    static let baseURL: URL? = URL(string: "https://streamy-site.adityakinjawadekar.com")
     /// Convex functions (`/api/query`, `/api/mutation`).
-    static let apiURL: URL? = URL(string: "https://outstanding-ocelot-249.convex.cloud")
+    static let apiURL: URL? = URL(string: "https://streamy-api.adityakinjawadekar.com")
 }

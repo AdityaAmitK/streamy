@@ -1,6 +1,6 @@
 export const SITE_URL = "https://streamy.adityakinjawadekar.com";
-export const RELAY_URL = "https://outstanding-ocelot-249.convex.site";
-export const CONVEX_URL = "https://outstanding-ocelot-249.convex.cloud";
+export const RELAY_URL = "https://streamy-site.adityakinjawadekar.com";
+export const CONVEX_URL = "https://streamy-api.adityakinjawadekar.com";
 export const TMDB_IMAGE = "https://image.tmdb.org/t/p";
 
 export const isLocalhost = typeof location !== "undefined" && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);

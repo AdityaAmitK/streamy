@@ -38,7 +38,7 @@ final class AdGuardBlocker {
         "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com", "accounts.google.com",
         "sonyliv.com", "sonypictures.com", "sliv.in", "wzrkt.com", "clevertap.com",
         "zee5.com", "fancode.com", "hotstar.com", "jiohotstar.com",
-        "primevideo.com", "amazon.com", "amazon.in", "amazon.co.uk", "aiv-cdn.net", "aiv-delivery.net", "media-amazon.com",
+        "primevideo.com", "amazon.com", "amazon.in", "amazon.co.uk", "amazonvideo.com", "pv-cdn.net", "aiv-cdn.net", "aiv-delivery.net", "media-amazon.com", "ssl-images-amazon.com",
         "akamaized.net", "cloudfront.net", "fastly.net", "apple.com", "icloud.com",
         "recaptcha.net", "gstatic.com", "googleapis.com", "firebaseio.com",
     ]
