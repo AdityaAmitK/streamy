@@ -82,6 +82,7 @@ export default defineSchema({
     code: v.string(),
     hostSubject: v.string(),
     hostName: v.string(),
+    hostPeerId: v.string(),
     title: v.string(),
     mediaUrl: v.string(),
     service: v.optional(v.string()),
@@ -92,12 +93,15 @@ export default defineSchema({
     stateVersion: v.number(),
     updatedAt: v.number(),
     updatedBy: v.string(),
+    updatedByPeerId: v.string(),
     allowParticipantControl: v.boolean(),
     status: v.union(v.literal("active"), v.literal("ended")),
     createdAt: v.number(),
+    endedAt: v.optional(v.number()),
   })
     .index("by_code", ["code"])
-    .index("by_status_updated", ["status", "updatedAt"]),
+    .index("by_status_created", ["status", "createdAt"])
+    .index("by_status_ended", ["status", "endedAt", "updatedAt"]),
 
   watchPartyMembers: defineTable({
     partyId: v.id("watchParties"),

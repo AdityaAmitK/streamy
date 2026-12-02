@@ -326,11 +326,14 @@ struct ContentView: View {
                     ExternalLinks.openInSafari(url)
                 }
             }
-            WatchPartyStore.shared.onApplyPlayback = { playing, position, _ in
+            WatchPartyStore.shared.onApplyPlayback = { playing, position, rate in
                 let controller = store.selectedController
                 guard controller.video.hasVideo else { return }
                 if abs(controller.video.position - position) > 1.5 {
                     store.playbackCommand("position", value: position)
+                }
+                if rate > 0 {
+                    store.playbackCommand("rate", value: rate)
                 }
                 if playing && !controller.video.playing {
                     store.playbackCommand("play")

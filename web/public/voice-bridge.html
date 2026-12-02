@@ -17,28 +17,35 @@
  * Streamy Voice Bridge — loaded by the Mac and iOS apps in a hidden WKWebView so native clients join the same
  * WebRTC voice mesh as Streamy Web. It runs the same Perfect Negotiation logic as web/src/lib/voice.ts.
  *
- * Native → page:  window.__streamyVoice.init({ peerId, iceServers }), join(), leave(), setMuted(bool),
+ * Native → page:  window.__streamyVoice.init({ peerId, iceServers, protocolVersion }), join(), leave(), setMuted(bool),
  *                 setDeafened(bool), setPeers([peerId]), handleSignal({ id, fromPeerId, kind, payload })
+ *   init() is idempotent: it updates the peer id and ICE servers and never restarts capture or re-posts "ready".
  * Page → native:  webkit.messageHandlers.streamyVoice.postMessage({ type: "ready" | "signal" | "state" | "speaking", ... })
+ *   ready:    { protocolVersion }       (posted exactly once, when the page loads)
  *   signal:   { toPeerId, kind, payload }   (native relays it with watchParty:sendSignal)
- *   state:    { joined, muted, deafened, peers: { [peerId]: { state, speaking } }, error? }
+ *   state:    { protocolVersion, joined, joining, muted, deafened, peers: { [peerId]: { state, speaking } }, error? }
  *   speaking: { peerId, speaking }          (peerId is our own id for the local microphone)
  *
  * Signal kinds (matching watchParty:sendSignal): "offer" / "answer" (JSON RTCSessionDescriptionInit),
  * "ice" (JSON RTCIceCandidateInit), "bye" (""). Payloads are always JSON strings.
+ * Signals that arrive while join() waits for the microphone are buffered and applied once voice is live.
  * Polite peer: myPeerId < remotePeerId.
  */
 (function () {
   "use strict";
 
+  var PROTOCOL_VERSION = 1;
   var SPEAKING_LEVEL = 0.035;
   var SPEAKING_HOLD_MS = 350;
+  var MAX_QUEUED_CANDIDATES = 64;
+  var MAX_PENDING_SIGNALS = 256;
   var DEFAULT_ICE = [
     { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
     { urls: "stun:stun.cloudflare.com:3478" }
   ];
 
   var myPeerId = null;
+  var remoteProtocolVersion = null;
   var iceServers = DEFAULT_ICE;
   var peers = new Map();
   var wanted = new Set();
@@ -47,7 +54,10 @@
   var localMeter = null;
   var meterTimer = null;
   var lastLoud = new Map();
-  var state = { joined: false, muted: false, deafened: false, speaking: false, error: undefined };
+  var joinGeneration = 0;
+  var joinPromise = null;
+  var pendingSignals = [];
+  var state = { joined: false, joining: false, muted: false, deafened: false, speaking: false, error: undefined };
   var statusEl = document.getElementById("status");
 
   function post(message) {
@@ -68,10 +78,22 @@
     var peerStates = {};
     peers.forEach(function (peer, id) { peerStates[id] = { state: peer.pc.connectionState, speaking: peer.speaking }; });
     if (state.joined) wanted.forEach(function (id) { if (!peerStates[id]) peerStates[id] = { state: "waiting", speaking: false }; });
-    var message = { type: "state", joined: state.joined, muted: state.muted, deafened: state.deafened, peers: peerStates };
+    var message = {
+      type: "state", protocolVersion: PROTOCOL_VERSION, joined: state.joined, joining: state.joining,
+      muted: state.muted, deafened: state.deafened, peers: peerStates
+    };
     if (state.error) message.error = state.error;
     post(message);
-    statusEl.textContent = state.joined ? "In voice · " + Object.keys(peerStates).length + " peer(s)" : (state.error || "Voice bridge idle");
+    statusEl.textContent = state.joined
+      ? "In voice · " + Object.keys(peerStates).length + " peer(s)"
+      : state.joining ? "Joining voice…" : (state.error || "Voice bridge idle");
+  }
+
+  /** The DTLS fingerprint in an SDP. A different one means the remote side built a new RTCPeerConnection. */
+  function fingerprintOf(sdp) {
+    if (typeof sdp !== "string") return null;
+    var match = sdp.match(/^a=fingerprint:(.+)$/m);
+    return match ? match[1].trim().toLowerCase() : null;
   }
 
   // MARK: Speaking indicator
@@ -125,7 +147,7 @@
 
   // MARK: Connections
 
-  function connect(id) {
+  function connect(id, carriedCandidates) {
     var existing = peers.get(id);
     if (existing) return existing;
     var pc = new RTCPeerConnection({ iceServers: iceServers });
@@ -136,7 +158,8 @@
     document.body.appendChild(audio);
     var peer = {
       id: id, polite: myPeerId < id, pc: pc, makingOffer: false, ignoreOffer: false, settingRemoteAnswer: false,
-      candidates: [], queue: Promise.resolve(), audio: audio, meter: null, speaking: false
+      candidates: (carriedCandidates || []).slice(-MAX_QUEUED_CANDIDATES), queue: Promise.resolve(), audio: audio,
+      meter: null, speaking: false, fingerprint: null
     };
     peers.set(id, peer);
     if (stream) stream.getTracks().forEach(function (track) { pc.addTrack(track, stream); });
@@ -167,6 +190,11 @@
     return peer;
   }
 
+  function queueCandidate(peer, candidate) {
+    peer.candidates.push(candidate);
+    if (peer.candidates.length > MAX_QUEUED_CANDIDATES) peer.candidates.splice(0, peer.candidates.length - MAX_QUEUED_CANDIDATES);
+  }
+
   function apply(peer, kind, payload) {
     var pc = peer.pc;
     if (pc.signalingState === "closed") return Promise.resolve();
@@ -180,10 +208,17 @@
       peer.settingRemoteAnswer = description.type === "answer";
       return pc.setRemoteDescription(description).then(function () {
         peer.settingRemoteAnswer = false;
+        var fingerprint = fingerprintOf(description.sdp);
+        if (fingerprint) peer.fingerprint = fingerprint;
+        // Candidates held back (before the first description, or from an ICE restart) are tried now; ones that
+        // still don't fit this description are dropped.
         var buffered = peer.candidates.splice(0);
         return buffered.reduce(function (chain, candidate) {
           return chain.then(function () { return pc.addIceCandidate(candidate).catch(function () {}); });
         }, Promise.resolve());
+      }, function (error) {
+        peer.settingRemoteAnswer = false;
+        throw error;
       }).then(function () {
         if (description.type !== "offer") return;
         return pc.setLocalDescription().then(function () {
@@ -193,8 +228,13 @@
     }
     if (kind === "ice" || kind === "candidate") {
       if (!payload) return Promise.resolve();
-      if (!pc.remoteDescription) { peer.candidates.push(payload); return Promise.resolve(); }
-      return pc.addIceCandidate(payload).catch(function (error) { if (!peer.ignoreOffer) throw error; });
+      if (!pc.remoteDescription) { queueCandidate(peer, payload); return Promise.resolve(); }
+      return pc.addIceCandidate(payload).catch(function (error) {
+        if (peer.ignoreOffer) return;
+        // Most often a candidate from an ICE restart that beat its offer here: keep it for the next description.
+        queueCandidate(peer, payload);
+        console.warn("[voice-bridge] candidate held for the next description", error);
+      });
     }
     return Promise.resolve();
   }
@@ -223,6 +263,37 @@
     context = null;
   }
 
+  function process(signal) {
+    var from = String(signal.fromPeerId);
+    if (signal.kind === "bye") { drop(from); publish(); return; }
+    var payload = signal.payload;
+    if (typeof payload === "string") {
+      try { payload = payload ? JSON.parse(payload) : null; } catch (e) { return; }
+    }
+    var existing = peers.get(from);
+    if (existing && signal.kind === "offer" && payload && payload.type === "offer") {
+      // The remote side left and came back (new DTLS identity), or this connection is dead: start over cleanly.
+      var incoming = fingerprintOf(payload.sdp);
+      var connectionState = existing.pc.connectionState;
+      var dead = connectionState === "failed" || connectionState === "closed" || connectionState === "disconnected";
+      var replaced = !!incoming && !!existing.fingerprint && incoming !== existing.fingerprint;
+      if (dead || replaced) {
+        var carried = existing.candidates.slice();
+        drop(from);
+        connect(from, carried);
+      }
+    }
+    var peer = connect(from);
+    peer.queue = peer.queue
+      .then(function () { return apply(peer, signal.kind, payload); })
+      .catch(function (error) { console.warn("[voice-bridge] signal failed", error); });
+  }
+
+  function flushPendingSignals() {
+    var buffered = pendingSignals.splice(0);
+    buffered.forEach(process);
+  }
+
   // MARK: Native API
 
   window.__streamyVoice = {
@@ -230,23 +301,35 @@
       options = options || {};
       if (options.peerId) myPeerId = String(options.peerId);
       if (Array.isArray(options.iceServers) && options.iceServers.length) iceServers = options.iceServers;
-      post({ type: "ready" });
+      if (options.protocolVersion !== undefined) remoteProtocolVersion = Number(options.protocolVersion) || null;
+      if (remoteProtocolVersion && remoteProtocolVersion > PROTOCOL_VERSION) {
+        console.warn("[voice-bridge] native protocol " + remoteProtocolVersion + " is newer than " + PROTOCOL_VERSION);
+      }
       publish();
     },
 
     join: function () {
       if (!myPeerId) { state.error = "Call init({ peerId }) before join()."; publish(); return Promise.resolve(false); }
       if (state.joined) return Promise.resolve(true);
+      if (state.joining && joinPromise) return joinPromise;
       state.error = undefined;
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         state.error = "Microphone is unavailable in this view.";
         publish();
         return Promise.resolve(false);
       }
-      return navigator.mediaDevices.getUserMedia({
+      var generation = ++joinGeneration;
+      state.joining = true;
+      publish();
+      joinPromise = navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: false
       }).then(function (media) {
+        if (generation !== joinGeneration) {
+          // leave() ran while the microphone prompt was open: release it right away.
+          media.getTracks().forEach(function (track) { track.stop(); });
+          return false;
+        }
         stream = media;
         stream.getAudioTracks().forEach(function (track) { track.enabled = !state.muted; });
         var Context = window.AudioContext || window.webkitAudioContext;
@@ -254,24 +337,37 @@
         if (context && context.resume) context.resume().catch(function () {});
         localMeter = makeMeter(stream);
         meterTimer = setInterval(measure, 120);
+        state.joining = false;
         state.joined = true;
-        wanted.forEach(connect);
+        wanted.forEach(function (id) { connect(id); });
+        flushPendingSignals();
         publish();
         return true;
       }).catch(function (error) {
+        if (generation !== joinGeneration) return false;
         teardown();
+        pendingSignals = [];
+        state.joining = false;
         state.joined = false;
         state.error = error && error.name === "NotAllowedError"
           ? "Microphone access is blocked. Allow it in Settings, then join again."
           : (error && error.message) || "Couldn’t start voice.";
         publish();
         return false;
+      }).then(function (result) {
+        if (generation === joinGeneration) joinPromise = null;
+        return result;
       });
+      return joinPromise;
     },
 
     leave: function () {
+      joinGeneration++;
+      joinPromise = null;
+      pendingSignals = [];
       peers.forEach(function (peer) { sendSignal(peer.id, "bye", ""); });
       teardown();
+      state.joining = false;
       state.joined = false;
       state.speaking = false;
       publish();
@@ -293,28 +389,25 @@
     setPeers: function (peerIds) {
       wanted = new Set((peerIds || []).map(String).filter(function (id) { return id && id !== myPeerId; }));
       if (!state.joined) { publish(); return; }
-      wanted.forEach(connect);
+      wanted.forEach(function (id) { connect(id); });
       Array.from(peers.keys()).forEach(function (id) { if (!wanted.has(id)) drop(id); });
       publish();
     },
 
     handleSignal: function (signal) {
-      if (!signal || !state.joined || signal.fromPeerId === myPeerId) return;
-      var from = String(signal.fromPeerId);
-      if (signal.kind === "bye") { drop(from); publish(); return; }
-      var payload = signal.payload;
-      if (typeof payload === "string") {
-        try { payload = payload ? JSON.parse(payload) : null; } catch (e) { return; }
+      if (!signal || signal.fromPeerId === myPeerId) return;
+      if (state.joining && !state.joined) {
+        pendingSignals.push(signal);
+        if (pendingSignals.length > MAX_PENDING_SIGNALS) pendingSignals.splice(0, pendingSignals.length - MAX_PENDING_SIGNALS);
+        return;
       }
-      var peer = connect(from);
-      peer.queue = peer.queue
-        .then(function () { return apply(peer, signal.kind, payload); })
-        .catch(function (error) { console.warn("[voice-bridge] signal failed", error); });
+      if (!state.joined) return;
+      process(signal);
     }
   };
 
-  window.addEventListener("pagehide", function () { if (state.joined) window.__streamyVoice.leave(); });
-  post({ type: "ready" });
+  window.addEventListener("pagehide", function () { if (state.joined || state.joining) window.__streamyVoice.leave(); });
+  post({ type: "ready", protocolVersion: PROTOCOL_VERSION });
 })();
 </script>
 </body>

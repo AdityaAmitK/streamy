@@ -638,6 +638,7 @@ struct YouTubeNativePlayerScreen: View {
     let onFallbackToWeb: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
+    @State private var partyTimeObserver: Any?
     @State private var resourceLoader: YouTubeHLSResourceLoader?
     @State private var statusObservation: NSKeyValueObservation?
     @State private var title = "YouTube"
@@ -709,6 +710,32 @@ struct YouTubeNativePlayerScreen: View {
             }
             self.player = avPlayer
             isLoading = false
+            // Wire bidirectional Watch Party sync to native AVPlayer.
+            WatchPartyStore.shared.onApplyPlayback = { [weak avPlayer] playing, position, rate in
+                guard let avPlayer else { return }
+                let currentSec = avPlayer.currentTime().seconds
+                if !currentSec.isFinite || abs(currentSec - position) > 1.5 {
+                    let cm = CMTime(seconds: max(0, position), preferredTimescale: 600)
+                    avPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+                let targetRate = Float(min(2.0, max(0.5, rate > 0 ? rate : 1.0)))
+                if playing {
+                    avPlayer.playImmediately(atRate: targetRate)
+                } else {
+                    avPlayer.pause()
+                }
+            }
+            let streamURL = url
+            partyTimeObserver = avPlayer.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600), queue: .main) { [weak avPlayer] time in
+                MainActor.assumeIsolated {
+                    guard let avPlayer else { return }
+                    let pos = time.seconds.isFinite ? max(0, time.seconds) : 0
+                    let dur = avPlayer.currentItem?.duration.seconds ?? 0
+                    let safeDur = dur.isFinite ? max(0, dur) : 0
+                    let playing = avPlayer.timeControlStatus == .playing
+                    WatchPartyStore.shared.reportLocalPlayback(url: streamURL, playing: playing, position: pos, duration: safeDur)
+                }
+            }
             avPlayer.play()
         } catch {
             isLoading = false
@@ -717,6 +744,11 @@ struct YouTubeNativePlayerScreen: View {
     }
 
     private func stopPlayback() {
+        if let obs = partyTimeObserver, let player {
+            player.removeTimeObserver(obs)
+        }
+        partyTimeObserver = nil
+        WatchPartyStore.shared.onApplyPlayback = nil
         statusObservation?.invalidate()
         statusObservation = nil
         player?.pause()

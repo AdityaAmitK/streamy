@@ -610,7 +610,7 @@ final class WebViewStore {
             history.record(service: service, url: state.pageURL ?? controller.currentURL, title: state.pageTitle.isEmpty ? controller.title : state.pageTitle, state: state)
         }
         if service == selectedService, state.hasVideo {
-            WatchPartyStore.shared.reportLocalPlayback(url: state.pageURL ?? controller.currentURL, playing: state.playing, position: state.position)
+            WatchPartyStore.shared.reportLocalPlayback(url: state.pageURL ?? controller.currentURL, playing: state.playing, position: state.position, duration: state.duration)
         }
         let started = state.playing && playingSources.insert(service).inserted
         if !state.playing { playingSources.remove(service) }

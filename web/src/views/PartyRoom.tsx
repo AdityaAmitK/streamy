@@ -11,10 +11,10 @@ import {
   ServerClock,
   appLink,
   errorMessage,
+  fetchIceServers,
   inviteLink,
   isHost as computeIsHost,
   joinParty,
-  leaveOnUnload,
   partyPeerId,
   playbackOf,
   rememberPeer,
@@ -182,13 +182,17 @@ function Room({ code, name }: { code: string; name: string }) {
   const amHost = computeIsHost(state ?? null, peerId);
   const canControl = amHost || !!state?.party.allowParticipantControl;
   const canControlRef = useLatest(canControl);
+  const stateRef = useLatest(state);
   const adapterRef = useRef<PlayerAdapter | null>(null);
   const sync = useMemo(
     () =>
       new PlaybackSync(clock, {
         canControl: () => canControlRef.current,
         send: (next) => {
-          void convex.mutation(api.watchParty.syncPlayback, { code, peerId, ...next }).catch((error) => toast(errorMessage(error), "error"));
+          const baseVersion = stateRef.current?.party.stateVersion;
+          void convex
+            .mutation(api.watchParty.syncPlayback, { code, peerId, baseVersion, ...next })
+            .catch((error) => toast(errorMessage(error), "error"));
         },
         denied: () => toast("Only the host can control playback in this party.", "info"),
       }),
@@ -201,8 +205,9 @@ function Room({ code, name }: { code: string; name: string }) {
   useEffect(() => {
     if (!state) return;
     clock.sample(state.serverNow);
-    sync.update(playbackOf(state.party));
-  }, [state, clock, sync]);
+    // Compare peers, not accounts: the same account on the Mac and here must still follow each other.
+    sync.update(playbackOf(state.party), state.party.updatedByPeerId === peerId);
+  }, [state, clock, sync, peerId]);
 
   const mediaUrl = state?.party.mediaUrl ?? "";
   const media = useMemo(() => (mediaUrl ? detectMedia(mediaUrl) : null), [mediaUrl]);
@@ -232,16 +237,11 @@ function Room({ code, name }: { code: string; name: string }) {
     return () => clearInterval(id);
   }, [joined, ended, code, peerId, sync]);
 
-  useEffect(() => {
-    if (!joined) return;
-    const onHide = () => leaveOnUnload(code, peerId);
-    window.addEventListener("pagehide", onHide);
-    return () => {
-      window.removeEventListener("pagehide", onHide);
-    };
-  }, [joined, code, peerId]);
+  // Closing or refreshing the tab doesn't leave: the server drops members whose heartbeat stops (about 2 minutes), so a
+  // refresh or an iOS tab switch keeps the party and the host role. Only the Leave button leaves on purpose.
 
   const leave = async () => {
+    voiceJoining.current = false;
     voiceRef.current?.leave();
     try {
       await convex.mutation(api.watchParty.leave, { code, peerId });
@@ -289,6 +289,7 @@ function Room({ code, name }: { code: string; name: string }) {
   // MARK: Voice
   const [voice, setVoice] = useState<VoiceSnapshot>({ joined: false, joining: false, muted: false, deafened: false, speaking: false, peers: {} });
   const voiceRef = useRef<VoiceMesh | null>(null);
+  const voiceJoining = useRef(false);
   const mesh = useCallback(() => {
     voiceRef.current ??= new VoiceMesh(
       peerId,
@@ -301,37 +302,60 @@ function Room({ code, name }: { code: string; name: string }) {
 
   useEffect(() => () => voiceRef.current?.destroy(), []);
 
+  // The party ended or this member was dropped: release the microphone right away.
+  const partyGone = ended || state === null || state?.party.status === "ended";
+  useEffect(() => {
+    if (!partyGone) return;
+    voiceJoining.current = false;
+    const current = voiceRef.current;
+    if (current && (current.state.joined || current.state.joining)) current.leave();
+  }, [partyGone]);
+
   const voicePeers = (state?.members ?? []).filter((m) => m.voiceJoined && m.peerId !== peerId).map((m) => m.peerId);
   const voicePeerKey = voicePeers.sort().join(",");
   useEffect(() => {
     voiceRef.current?.setPeers(voicePeerKey ? voicePeerKey.split(",") : []);
   }, [voicePeerKey, voice.joined]);
 
+  // Signals are only taken (and acknowledged) while voice is joined or starting; until then they wait on the server.
+  const voiceActive = voice.joined || voice.joining;
   const handled = useRef(new Set<string>());
   useEffect(() => {
+    const current = voiceRef.current;
+    if (!voiceActive || !current?.accepting) return;
     const list = (signalsQuery.data ?? []) as Signal[];
     const fresh = list.filter((s) => !handled.current.has(s.id));
     if (!fresh.length) return;
     for (const signal of fresh) {
       handled.current.add(signal.id);
-      voiceRef.current?.handleSignal(signal);
+      current.handleSignal(signal);
     }
     void convex.mutation(api.watchParty.ackSignals, { code, peerId, signalIds: fresh.map((s) => s.id) }).catch(() => {});
-  }, [signalsQuery.data, code, peerId]);
+  }, [signalsQuery.data, code, peerId, voiceActive]);
 
   const setVoiceState = (voiceJoined: boolean, voiceMuted: boolean) =>
     convex.mutation(api.watchParty.setVoiceState, { code, peerId, voiceJoined, voiceMuted }).catch((error) => toast(errorMessage(error), "error"));
 
   const joinVoice = async () => {
+    if (voiceJoining.current || partyGone) return;
+    voiceJoining.current = true;
     try {
-      await mesh().join();
-      voiceRef.current?.setPeers(voicePeers);
-      await setVoiceState(true, voiceRef.current?.state.muted ?? false);
+      const mesh_ = mesh();
+      const iceServers = await fetchIceServers();
+      // Left, or the party ended, while the ICE servers loaded.
+      if (!voiceJoining.current) return;
+      const joinedVoice = await mesh_.join(iceServers);
+      if (!joinedVoice) return;
+      mesh_.setPeers(voicePeers);
+      await setVoiceState(true, mesh_.state.muted);
     } catch {
       /* the panel shows the error */
+    } finally {
+      voiceJoining.current = false;
     }
   };
   const leaveVoice = () => {
+    voiceJoining.current = false;
     voiceRef.current?.leave();
     void setVoiceState(false, false);
   };
@@ -382,16 +406,19 @@ function Room({ code, name }: { code: string; name: string }) {
   const [changing, setChanging] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const setAllowControl = (allow: boolean) =>
-    convex.mutation(api.watchParty.updateSettings, { code, allowParticipantControl: allow }).catch((error) => toast(errorMessage(error), "error"));
+    convex
+      .mutation(api.watchParty.updateSettings, { code, peerId, allowParticipantControl: allow })
+      .catch((error) => toast(errorMessage(error), "error"));
   const makeHost = (member: Member) =>
     convex
-      .mutation(api.watchParty.updateSettings, { code, newHostSubject: member.subject })
+      .mutation(api.watchParty.updateSettings, { code, peerId, newHostPeerId: member.peerId })
       .then(() => toast(`${member.displayName} is now the host.`, "success"))
       .catch((error) => toast(errorMessage(error), "error"));
   const endParty = async () => {
     try {
+      voiceJoining.current = false;
       voiceRef.current?.leave();
-      await convex.mutation(api.watchParty.end, { code });
+      await convex.mutation(api.watchParty.end, { code, peerId });
       rememberPeer(code, peerId, false);
       toast("Party ended for everyone.");
       navigate("/party");
@@ -583,10 +610,22 @@ function Room({ code, name }: { code: string; name: string }) {
           currentTitle={party.title}
           onClose={() => setChanging(false)}
           onSave={async (mediaUrl, title) => {
-            const service = serviceForURL(mediaUrl)?.id ?? (detectMedia(mediaUrl).kind === "youtube" ? "youtube" : undefined);
-            const args: Record<string, unknown> = { code, peerId, isPlaying: false, positionSec: 0, playbackRate: 1, title, mediaUrl };
-            if (service) args.service = service;
-            await convex.mutation(api.watchParty.syncPlayback, args);
+            const detected = detectMedia(mediaUrl);
+            const service = serviceForURL(mediaUrl)?.id ?? (detected.kind === "youtube" ? "youtube" : undefined);
+            const posterUrl = detected.kind === "youtube" ? `https://i.ytimg.com/vi/${detected.videoId}/hqdefault.jpg` : undefined;
+            // service and posterUrl always replace the old ones; undefined (a direct video) clears stale metadata.
+            await convex.mutation(api.watchParty.syncPlayback, {
+              code,
+              peerId,
+              baseVersion: party.stateVersion,
+              isPlaying: false,
+              positionSec: 0,
+              playbackRate: 1,
+              title,
+              mediaUrl,
+              service,
+              posterUrl,
+            });
             setChanging(false);
             toast("Now playing for everyone: " + title, "success");
           }}

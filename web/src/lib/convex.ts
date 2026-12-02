@@ -9,6 +9,7 @@ import { readString, uuid, writeString } from "./storage";
 type Args = Record<string, any>;
 const q = <R = any>(name: string) => makeFunctionReference<"query", Args, R>(name) as FunctionReference<"query", "public", Args, R>;
 const m = <R = any>(name: string) => makeFunctionReference<"mutation", Args, R>(name) as FunctionReference<"mutation", "public", Args, R>;
+const a = <R = any>(name: string) => makeFunctionReference<"action", Args, R>(name) as FunctionReference<"action", "public", Args, R>;
 
 export interface Device {
   deviceId: string;
@@ -55,6 +56,7 @@ export const api = {
     sendSignal: m("watchParty:sendSignal"),
     signals: q("watchParty:signals"),
     ackSignals: m("watchParty:ackSignals"),
+    getIceServers: a("watchParty:getIceServers"),
   },
 };
 

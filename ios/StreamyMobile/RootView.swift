@@ -48,7 +48,20 @@ struct RootView: View {
         }
         .onAppear {
             WatchPartyStore.shared.onOpenMedia = { url, _ in
-                NativePlayback.open(url)
+                let openNow = {
+                    if !InAppPlayer.shared.openForWatchParty(url) {
+                        NativePlayback.open(url)
+                    }
+                }
+                if WatchPartyStore.shared.isPresented {
+                    WatchPartyStore.shared.isPresented = false
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(350))
+                        openNow()
+                    }
+                } else {
+                    openNow()
+                }
             }
         }
         // A compact size class puts the tab bar at the bottom on iPad too, with no sidebar; each screen gets the real

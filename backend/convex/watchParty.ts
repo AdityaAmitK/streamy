@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { action, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { subjectOf } from "./account";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -8,7 +8,9 @@ const MINUTE = 60_000;
 const MEMBER_TIMEOUT = 2 * MINUTE;
 const SIGNAL_TIMEOUT = 5 * MINUTE;
 const EMPTY_PARTY_TIMEOUT = 10 * MINUTE;
-const PARTY_TIMEOUT = 6 * 60 * MINUTE;
+const DAY = 24 * 60 * MINUTE;
+const ENDED_PARTY_BATCH = 5;
+const ENDED_PARTY_CHILD_BATCH = 10;
 
 const memberArgs = {
   peerId: v.string(),
@@ -86,12 +88,10 @@ async function requireMember(ctx: ReadCtx, code: string, peerId: string) {
   return { party, member, subject };
 }
 
-async function requireHost(ctx: MutationCtx, code: string) {
-  const subject = await subjectOf(ctx);
-  const party = requireActive(await partyByCode(ctx, code));
-  if (party.hostSubject !== subject) throw new Error("Only the host can do this.");
-  const host = await partyMembers(ctx, party._id).filter((q) => q.eq(q.field("role"), "host")).first();
-  if (!host || host.subject !== subject) throw new Error("The host is no longer in the watch party.");
+async function requireHost(ctx: MutationCtx, code: string, peerId: string) {
+  const { party, member: host } = await requireMember(ctx, code, peerId);
+  requireActive(party);
+  if (host.role !== "host") throw new Error("Only the host can do this.");
   return { party, host };
 }
 
@@ -128,10 +128,14 @@ function incomingSignals(ctx: ReadCtx, partyId: Id<"watchParties">, peerId: stri
     .withIndex("by_party_to", (q) => q.eq("partyId", partyId).eq("toPeerId", peerId));
 }
 
-async function deletePeerSignals(ctx: MutationCtx, partyId: Id<"watchParties">, peerId: string) {
+async function deleteIncomingSignals(ctx: MutationCtx, partyId: Id<"watchParties">, peerId: string) {
   for (const signal of await incomingSignals(ctx, partyId, peerId).collect()) {
     await ctx.db.delete(signal._id);
   }
+}
+
+async function deletePeerSignals(ctx: MutationCtx, partyId: Id<"watchParties">, peerId: string) {
+  await deleteIncomingSignals(ctx, partyId, peerId);
   const outgoing = await ctx.db.query("watchPartySignals")
     .withIndex("by_party_from", (q) => q.eq("partyId", partyId).eq("fromPeerId", peerId)).collect();
   for (const signal of outgoing) await ctx.db.delete(signal._id);
@@ -140,7 +144,9 @@ async function deletePeerSignals(ctx: MutationCtx, partyId: Id<"watchParties">, 
 async function promoteHost(ctx: MutationCtx, member: Member) {
   await ctx.db.patch(member._id, { role: "host" });
   // Preserve the timestamp that anchors playback while changing the party's host.
-  await ctx.db.patch(member.partyId, { hostSubject: member.subject, hostName: member.displayName });
+  await ctx.db.patch(member.partyId, {
+    hostSubject: member.subject, hostName: member.displayName, hostPeerId: member.peerId,
+  });
 }
 
 export const create = mutation({
@@ -168,6 +174,7 @@ export const create = mutation({
       code,
       hostSubject: subject,
       hostName: displayName,
+      hostPeerId: peerId,
       title,
       mediaUrl,
       service,
@@ -178,6 +185,7 @@ export const create = mutation({
       stateVersion: 1,
       updatedAt: now,
       updatedBy: subject,
+      updatedByPeerId: peerId,
       allowParticipantControl: args.allowParticipantControl ?? false,
       status: "active",
       createdAt: now,
@@ -212,7 +220,7 @@ export const join = mutation({
       await ctx.db.insert("watchPartyMembers", {
         partyId, peerId, ...author, role, voiceJoined: false, voiceMuted: false, lastSeenAt,
       });
-      if (role === "host") await ctx.db.patch(partyId, { hostSubject: subject, hostName: displayName });
+      if (role === "host") await ctx.db.patch(partyId, { hostSubject: subject, hostName: displayName, hostPeerId: peerId });
       await addMessage(ctx, partyId, author, "system", `${displayName} joined the watch party.`);
     }
     return { partyId, code: party.code, peerId };
@@ -228,17 +236,17 @@ export const leave = mutation({
     if (party.status === "active" && member.role === "host") {
       const nextHost = await partyMembers(ctx, party._id).first();
       if (nextHost) await promoteHost(ctx, nextHost);
-      else await ctx.db.patch(party._id, { status: "ended" });
+      else await ctx.db.patch(party._id, { status: "ended", endedAt: Date.now() });
     }
     return null;
   },
 });
 
 export const end = mutation({
-  args: { code: v.string() },
-  handler: async (ctx, { code }) => {
-    const { party, host } = await requireHost(ctx, code);
-    await ctx.db.patch(party._id, { status: "ended" });
+  args: partyPeerArgs,
+  handler: async (ctx, { code, peerId }) => {
+    const { party, host } = await requireHost(ctx, code, peerId);
+    await ctx.db.patch(party._id, { status: "ended", endedAt: Date.now() });
     await addMessage(ctx, party._id, host, "system", `${host.displayName} ended the watch party.`);
     return null;
   },
@@ -279,6 +287,7 @@ export const syncPlayback = mutation({
     ...partyPeerArgs,
     isPlaying: v.boolean(),
     positionSec: v.number(),
+    baseVersion: v.optional(v.number()),
     playbackRate: v.optional(v.number()),
     title: v.optional(v.string()),
     mediaUrl: v.optional(v.string()),
@@ -288,36 +297,42 @@ export const syncPlayback = mutation({
     const { party, member, subject } = await requireMember(ctx, args.code, args.peerId);
     requireActive(party);
     if (!party.allowParticipantControl && member.role !== "host") throw new Error("Only the host can control playback.");
+    if (args.baseVersion !== undefined && party.stateVersion > args.baseVersion) {
+      return { stateVersion: party.stateVersion, updatedAt: party.updatedAt, applied: false };
+    }
     const positionSec = validatePosition(args.positionSec);
     const stateVersion = party.stateVersion + 1;
     const updatedAt = Date.now();
     const patch: Partial<Party> = {
-      isPlaying: args.isPlaying, positionSec, stateVersion, updatedAt, updatedBy: subject,
+      isPlaying: args.isPlaying, positionSec, stateVersion, updatedAt, updatedBy: subject, updatedByPeerId: args.peerId,
     };
     if (args.playbackRate !== undefined) patch.playbackRate = validateRate(args.playbackRate);
     if (args.title !== undefined) patch.title = boundedText(args.title, "title", 300);
     if (args.mediaUrl !== undefined) patch.mediaUrl = validateUrl(args.mediaUrl, "media URL");
+    if (patch.mediaUrl !== undefined && patch.mediaUrl !== party.mediaUrl) {
+      patch.service = undefined;
+      patch.posterUrl = undefined;
+    }
     if (args.service !== undefined) patch.service = boundedText(args.service, "service", 64);
     if (args.posterUrl !== undefined) patch.posterUrl = validateUrl(args.posterUrl, "poster URL");
     await ctx.db.patch(party._id, patch);
     await ctx.db.patch(member._id, {
       reportedPositionSec: positionSec, reportedPlaying: args.isPlaying, lastSeenAt: updatedAt,
     });
-    return { stateVersion, updatedAt };
+    return { stateVersion, updatedAt, applied: true };
   },
 });
 
 export const updateSettings = mutation({
-  args: { code: v.string(), allowParticipantControl: v.optional(v.boolean()), newHostSubject: v.optional(v.string()) },
-  handler: async (ctx, { code, allowParticipantControl, newHostSubject }) => {
-    const { party, host } = await requireHost(ctx, code);
-    if (newHostSubject !== undefined) {
-      const subject = boundedText(newHostSubject, "host subject", 128);
-      const activeSince = Date.now() - MEMBER_TIMEOUT;
-      if (host.subject !== subject || host.lastSeenAt < activeSince) {
-        const target = await partyMembers(ctx, party._id)
-          .filter((q) => q.and(q.eq(q.field("subject"), subject), q.gte(q.field("lastSeenAt"), activeSince))).first();
-        if (!target) throw new Error("The new host must be an active member of the watch party.");
+  args: { ...partyPeerArgs, allowParticipantControl: v.optional(v.boolean()), newHostPeerId: v.optional(v.string()) },
+  handler: async (ctx, { code, peerId, allowParticipantControl, newHostPeerId }) => {
+    const { party, host } = await requireHost(ctx, code, peerId);
+    if (newHostPeerId !== undefined) {
+      const target = await memberByPeer(ctx, party._id, newHostPeerId);
+      if (!target || target.lastSeenAt < Date.now() - MEMBER_TIMEOUT) {
+        throw new Error("The new host must be an active member of the watch party.");
+      }
+      if (target._id !== host._id) {
         await ctx.db.patch(host._id, { role: "participant" });
         await promoteHost(ctx, target);
       }
@@ -365,7 +380,7 @@ export const setVoiceState = mutation({
     const { party, member } = await requireMember(ctx, code, peerId);
     requireActive(party);
     await ctx.db.patch(member._id, { voiceJoined, voiceMuted, lastSeenAt: Date.now() });
-    if (!voiceJoined) await deletePeerSignals(ctx, party._id, peerId);
+    if (!voiceJoined) await deleteIncomingSignals(ctx, party._id, peerId);
     return null;
   },
 });
@@ -373,10 +388,14 @@ export const setVoiceState = mutation({
 export const sendSignal = mutation({
   args: { code: v.string(), fromPeerId: v.string(), toPeerId: v.string(), kind: signalKind, payload: v.string() },
   handler: async (ctx, { code, fromPeerId, toPeerId, kind, payload }) => {
-    const { party } = await requireMember(ctx, code, fromPeerId);
+    const { party, member: fromMember } = await requireMember(ctx, code, fromPeerId);
     requireActive(party);
     if (payload.length > 32_768) throw new Error("Signal payload is too long.");
-    if (!(await memberByPeer(ctx, party._id, toPeerId))) throw new Error("The signal recipient is no longer in the watch party.");
+    const toMember = await memberByPeer(ctx, party._id, toPeerId);
+    if (!toMember) throw new Error("The signal recipient is no longer in the watch party.");
+    if (kind !== "bye" && (!fromMember.voiceJoined || !toMember.voiceJoined)) {
+      throw new Error("Both peers must join voice before exchanging signals.");
+    }
     await ctx.db.insert("watchPartySignals", { partyId: party._id, fromPeerId, toPeerId, kind, payload, createdAt: Date.now() });
     return null;
   },
@@ -403,16 +422,37 @@ export const ackSignals = mutation({
   },
 });
 
+export const getIceServers = action({
+  args: {},
+  handler: async (ctx) => {
+    if (!(await ctx.auth.getUserIdentity())) throw new Error("Not signed in.");
+    const iceServers: { urls: string | string[]; username?: string; credential?: string }[] = [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:stun1.l.google.com:19302" },
+    ];
+    const { TURN_URLS, TURN_USERNAME, TURN_CREDENTIAL } = process.env;
+    if (TURN_URLS && TURN_USERNAME && TURN_CREDENTIAL) {
+      iceServers.push({
+        urls: TURN_URLS.split(",").map((url) => url.trim()).filter(Boolean),
+        username: TURN_USERNAME,
+        credential: TURN_CREDENTIAL,
+      });
+    }
+    return { iceServers };
+  },
+});
+
 export const prune = internalMutation({
   args: {},
   handler: async (ctx) => {
     const now = Date.now();
+    const activeSince = now - MEMBER_TIMEOUT;
     const expiredSignals = await ctx.db.query("watchPartySignals")
       .withIndex("by_created", (q) => q.lt("createdAt", now - SIGNAL_TIMEOUT)).take(100);
     for (const signal of expiredSignals) await ctx.db.delete(signal._id);
 
     const expiredMembers = await ctx.db.query("watchPartyMembers")
-      .withIndex("by_last_seen", (q) => q.lt("lastSeenAt", now - MEMBER_TIMEOUT)).take(100);
+      .withIndex("by_last_seen", (q) => q.lt("lastSeenAt", activeSince)).take(100);
     const removedHosts = new Set<Id<"watchParties">>();
     for (const member of expiredMembers) {
       await deletePeerSignals(ctx, member.partyId, member.peerId);
@@ -426,11 +466,37 @@ export const prune = internalMutation({
       if (nextHost) await promoteHost(ctx, nextHost);
     }
 
+    const cutoff = now - DAY;
     const idleParties = ctx.db.query("watchParties")
-      .withIndex("by_status_updated", (q) => q.eq("status", "active").lt("updatedAt", now - EMPTY_PARTY_TIMEOUT));
+      .withIndex("by_status_ended", (q) => q.eq("status", "active").eq("endedAt", undefined)
+        .lt("updatedAt", now - EMPTY_PARTY_TIMEOUT))
+      .filter((q) => q.gte(q.field("createdAt"), cutoff));
     for await (const party of idleParties) {
-      if (party.updatedAt < now - PARTY_TIMEOUT || !(await partyMembers(ctx, party._id).first())) {
-        await ctx.db.patch(party._id, { status: "ended" });
+      if (!(await partyMembers(ctx, party._id).first())) {
+        await ctx.db.patch(party._id, { status: "ended", endedAt: now });
+      }
+    }
+    const oldParties = ctx.db.query("watchParties")
+      .withIndex("by_status_created", (q) => q.eq("status", "active").lt("createdAt", cutoff));
+    for await (const party of oldParties) {
+      const activeMember = await partyMembers(ctx, party._id)
+        .filter((q) => q.gte(q.field("lastSeenAt"), activeSince)).first();
+      if (!activeMember) await ctx.db.patch(party._id, { status: "ended", endedAt: now });
+    }
+
+    const endedParties = await ctx.db.query("watchParties")
+      .withIndex("by_status_ended", (q) => q.eq("status", "ended").lt("endedAt", cutoff))
+      .filter((q) => q.or(q.neq(q.field("endedAt"), undefined), q.lt(q.field("updatedAt"), cutoff)))
+      .take(ENDED_PARTY_BATCH);
+    for (const party of endedParties) {
+      const members = await partyMembers(ctx, party._id).take(ENDED_PARTY_CHILD_BATCH);
+      const messages = await ctx.db.query("watchPartyMessages")
+        .withIndex("by_party_created", (q) => q.eq("partyId", party._id)).take(ENDED_PARTY_CHILD_BATCH);
+      const signals = await ctx.db.query("watchPartySignals")
+        .withIndex("by_party_to", (q) => q.eq("partyId", party._id)).take(ENDED_PARTY_CHILD_BATCH);
+      for (const row of [...members, ...messages, ...signals]) await ctx.db.delete(row._id);
+      if ([members, messages, signals].every((rows) => rows.length < ENDED_PARTY_CHILD_BATCH)) {
+        await ctx.db.delete(party._id);
       }
     }
   },

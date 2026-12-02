@@ -49,6 +49,16 @@ final class InAppPlayer {
         return true
     }
 
+    /// Always opens Watch Party URLs inside Streamy's in-app player so bidirectional playback sync works on iOS.
+    func openForWatchParty(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return false }
+        let service = StreamingService.allCases.first { $0.owns(host: url.host ?? "") }
+        let target = service.map { Self.playbackURL(for: url, service: $0) } ?? url
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        session = Session(url: target, service: service)
+        return true
+    }
+
     /// Starts the title straight away where the service has a playback address for it (Netflix title pages need a
     /// click on Play; /watch/<id> plays).
     static func playbackURL(for url: URL, service: StreamingService) -> URL {
@@ -98,6 +108,26 @@ struct InAppPlayerScreen: View {
             }
         }
         .preferredColorScheme(.dark)
+        .onAppear {
+            guard !usesNativeYouTube else { return }
+            WatchPartyStore.shared.onApplyPlayback = { [model] playing, position, rate in
+                guard model.hasVideo else { return }
+                if abs(model.position - position) > 1.5 {
+                    model.command("position", value: position)
+                }
+                if rate > 0 {
+                    model.setPlaybackRate(rate)
+                }
+                if playing && !model.playing {
+                    model.command("play")
+                } else if !playing && model.playing {
+                    model.command("pause")
+                }
+            }
+        }
+        .onDisappear {
+            if !usesNativeYouTube { WatchPartyStore.shared.onApplyPlayback = nil }
+        }
         .onDisappear { hotstarFPS.stopNative() }
     }
 
@@ -430,6 +460,10 @@ final class PlayerPageModel {
         if videoMode && hasCaptions && !captionsEnabled && captionsAutoEnabledFor != videoKey {
             captionsAutoEnabledFor = videoKey
             command("captions")
+        }
+        if hasVideo {
+            let pageURL = (state["pageURL"] as? String).flatMap(URL.init(string:)) ?? webView?.url
+            WatchPartyStore.shared.reportLocalPlayback(url: pageURL, playing: playing, position: position, duration: duration)
         }
     }
 

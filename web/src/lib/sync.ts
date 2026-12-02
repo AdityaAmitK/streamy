@@ -1,4 +1,4 @@
-import { session } from "./auth";
+import { currentSessionEpoch, session } from "./auth";
 import { api, convex, errorMessage, whileAuthenticated, type SyncChange } from "./convex";
 import { Store } from "./store";
 import { readJSON, uuid, writeJSON } from "./storage";
@@ -140,10 +140,15 @@ let stopFeed: (() => void) | null = null;
 function subscribe() {
   stopFeed?.();
   const since = cursor;
+  const feedOwner = owner;
+  const feedEpoch = currentSessionEpoch();
+  const stale = () => owner !== feedOwner || currentSessionEpoch() !== feedEpoch;
   const sub = convex.onUpdate(
     api.sync.changes,
     { since },
     (page) => {
+      // A page for an account that is no longer signed in never touches the current library.
+      if (stale()) return;
       if (!page.length) {
         publish("synced");
         return;
@@ -152,8 +157,11 @@ function subscribe() {
       if (cursor !== since) queueMicrotask(subscribe);
     },
     (error) => {
+      if (stale()) return;
       publish("error", errorMessage(error));
-      setTimeout(subscribe, 10_000);
+      setTimeout(() => {
+        if (!stale()) subscribe();
+      }, 10_000);
     },
   );
   stopFeed = () => sub();
@@ -174,6 +182,10 @@ async function push() {
   if (owner === "anon" || pushing || !pending.length) return;
   pushing = true;
   editedDuringPush = new Set();
+  // Everything below belongs to this account and session; if either changes mid-flight, stop and leave the queue alone.
+  const accountId = owner;
+  const epoch = currentSessionEpoch();
+  const switched = () => owner !== accountId || currentSessionEpoch() !== epoch;
   const queue = [...pending];
   const items = queue.map((k) => {
     const [type, itemId] = k.split(SEP);
@@ -184,13 +196,16 @@ async function push() {
   });
   try {
     for (let start = 0; start < items.length; start += 100) {
+      if (switched()) return;
       await convex.mutation(api.sync.push, { items: items.slice(start, start + 100) });
     }
+    if (switched()) return;
     const sent = new Set(queue);
     pending = pending.filter((k) => !sent.has(k) || editedDuringPush.has(k));
     persist();
     if (library.get().status !== "synced") publish("synced");
   } catch (error) {
+    if (switched()) return;
     publish(navigator.onLine ? "error" : "offline", `Couldn’t save changes: ${errorMessage(error)}`);
     schedulePush(30_000);
   } finally {

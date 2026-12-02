@@ -1,5 +1,4 @@
-import { session } from "./auth";
-import { CONVEX_URL, shareOrigin } from "./config";
+import { DEFAULT_ICE_SERVERS, shareOrigin } from "./config";
 import { api, convex, errorMessage } from "./convex";
 import { Store } from "./store";
 import { randomId } from "./storage";
@@ -16,9 +15,13 @@ export interface Party {
   isPlaying: boolean;
   playbackRate?: number;
   updatedAt: number;
+  /** Bumped by every playback change; sent back as `baseVersion` so stale writes are rejected. */
+  stateVersion: number;
+  /** The peer (not the account) that made the last playback change, so one account on two devices still syncs. */
+  updatedByPeerId: string;
   allowParticipantControl?: boolean;
   hostSubject?: string | null;
-  hostPeerId?: string | null;
+  hostPeerId: string;
   hostName?: string | null;
   endedAt?: number | null;
   ended?: boolean;
@@ -85,19 +88,12 @@ export const normalizeCode = (text: string) => {
 export const memberSeenAt = (m: Member) => m.heartbeatAt ?? m.lastSeenAt ?? m.lastSeen ?? m.joinedAt;
 
 export function isHost(state: PartyState | null, peerId: string): boolean {
-  if (!state) return false;
-  const me = state.members.find((m) => m.peerId === peerId);
-  if (me?.role) return me.role === "host";
-  if (me?.isHost !== undefined) return !!me.isHost;
-  if (state.party.hostPeerId) return state.party.hostPeerId === peerId;
-  return !!state.party.hostSubject && me?.subject === state.party.hostSubject;
+  const myMember = state?.members.find((m) => m.peerId === peerId);
+  return myMember?.role === "host";
 }
 
-export function memberIsHost(state: PartyState, member: Member): boolean {
-  if (member.role) return member.role === "host";
-  if (member.isHost !== undefined) return !!member.isHost;
-  if (state.party.hostPeerId) return state.party.hostPeerId === member.peerId;
-  return !!state.party.hostSubject && member.subject === state.party.hostSubject;
+export function memberIsHost(_state: PartyState, member: Member): boolean {
+  return member.role === "host";
 }
 
 export function playbackOf(party: Party): Playback {
@@ -182,10 +178,14 @@ export class PlaybackSync {
     if (adapter) this.apply(true);
   }
 
-  update(playback: Playback) {
+  /**
+   * New shared state from the server. `echo` marks a change this peer made itself: the player is already there, so it
+   * isn't forced back (the regular drift check still runs).
+   */
+  update(playback: Playback, echo = false) {
     this.playback = playback;
     if (this.optimistic && playback.updatedAt >= this.optimistic.updatedAt - 250) this.optimistic = null;
-    this.apply(true);
+    if (!echo) this.apply(true);
   }
 
   authority(): Playback | null {
@@ -323,19 +323,16 @@ export function newPeerId() {
   return `web-${randomId(10)}`;
 }
 
-/** Leaves even while the page unloads, when the WebSocket may already be gone. */
-export function leaveOnUnload(code: string, peerId: string) {
-  const token = session.get()?.accessToken;
+/** TURN/STUN servers for voice from `watchParty:getIceServers`, falling back to public STUN. */
+export async function fetchIceServers(): Promise<RTCIceServer[]> {
   try {
-    void fetch(`${CONVEX_URL}/api/mutation`, {
-      method: "POST",
-      keepalive: true,
-      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify({ path: "watchParty:leave", args: { code, peerId }, format: "json" }),
-    });
-  } catch {
-    /* best effort */
+    const result = (await convex.action(api.watchParty.getIceServers, {})) as RTCIceServer[] | { iceServers?: RTCIceServer[] } | null;
+    const servers = Array.isArray(result) ? result : result?.iceServers;
+    if (servers?.length) return servers;
+  } catch (error) {
+    console.warn("[party] couldn’t load ICE servers; using public STUN", error);
   }
+  return DEFAULT_ICE_SERVERS;
 }
 
 export async function createParty(input: {

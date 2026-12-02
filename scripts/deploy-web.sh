@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # Builds the Streamy Web App in web/ and deploys web/dist/ to https://streamy.adityakinjawadekar.com
-# on the owner's VPS (/var/www/streamy), preserving Mac downloads (Streamy*.dmg, *.delta, appcast.xml).
+# on the owner's VPS (/var/www/streamy), leaving Mac downloads (Streamy*.dmg, *.delta, appcast.xml) untouched.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VPS="root@187.127.129.8"
-VPS_KEY="$HOME/hostinger_vps"
-VPS_DIR="/var/www/streamy"
+VPS="${STREAMY_VPS:-root@187.127.129.8}"
+VPS_KEY="${STREAMY_VPS_KEY:-$HOME/hostinger_vps}"
+VPS_DIR="${STREAMY_VPS_DIR:-/var/www/streamy}"
 
 cd "$ROOT/web"
 npm ci --no-audit --no-fund
 npm run build
 
-# Copy built SPA files without deleting Mac release binaries or Sparkle appcast.
-rsync -avz \
+# Upload SPA build and clean stale hashed assets while preserving Mac release binaries and Sparkle appcast.
+rsync -avz --delete \
   --exclude='Streamy*.dmg' \
   --exclude='*.delta' \
   --exclude='appcast.xml' \

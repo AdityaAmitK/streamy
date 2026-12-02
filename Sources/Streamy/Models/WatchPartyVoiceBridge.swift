@@ -1,22 +1,28 @@
 import Foundation
 import Observation
 import WebKit
-#if os(iOS)
+#if os(macOS)
+import AppKit
+#else
 import AVFoundation
+import UIKit
 #endif
 
 /// Platform-agnostic WebRTC voice bridge for macOS and iOS.
 ///
-/// Loads `https://streamy.adityakinjawadekar.com/voice-bridge.html` in a lightweight `WKWebView` so
+/// Loads `https://streamy.adityakinjawadekar.com/voice-bridge.html` in a 1x1 window-attached `WKWebView` so
 /// macOS and iOS join the exact same WebRTC Opus mesh as Streamy Web without shipping a native C++ WebRTC binary.
 @MainActor
 @Observable
 final class WatchPartyVoiceBridge: NSObject {
     static let bridgeURL = URL(string: "https://streamy.adityakinjawadekar.com/voice-bridge.html")!
     private static let allowedHost = "streamy.adityakinjawadekar.com"
+    private static let allowedPath = "/voice-bridge.html"
     private static let handlerName = "streamyVoice"
+    private static let protocolVersion = 1
 
     private(set) var isReady = false
+    private(set) var isJoining = false
     private(set) var isJoined = false
     private(set) var isMuted = false
     private(set) var isDeafened = false
@@ -25,27 +31,43 @@ final class WatchPartyVoiceBridge: NSObject {
     private(set) var peerStates: [String: String] = [:]
 
     @ObservationIgnored var onSignal: (@MainActor (_ toPeerId: String, _ kind: String, _ payload: String) -> Void)?
+    /// Fires when the bridge finishes joining or leaves voice so presence is published only after mic capture succeeds.
+    @ObservationIgnored var onJoinedChanged: (@MainActor (_ joined: Bool) -> Void)?
 
     @ObservationIgnored private var webView: WKWebView?
     @ObservationIgnored private var myPeerId: String?
+    @ObservationIgnored private var iceServers: [[String: Any]] = [
+        ["urls": "stun:stun.l.google.com:19302"],
+        ["urls": "stun:stun1.l.google.com:19302"],
+    ]
     @ObservationIgnored private var pendingPeers: [String] = []
     @ObservationIgnored private var pendingSignals: [[String: Any]] = []
     @ObservationIgnored private var wantsJoin = false
+    @ObservationIgnored private var didDispatchJoin = false
+    @ObservationIgnored private var loadTimeoutTask: Task<Void, Never>?
     @ObservationIgnored private var messageProxy: MessageProxy?
 
     private final class MessageProxy: NSObject, WKScriptMessageHandler {
         weak var owner: WatchPartyVoiceBridge?
         init(owner: WatchPartyVoiceBridge) { self.owner = owner }
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            let isMain = message.frameInfo.isMainFrame
+            let scheme = message.frameInfo.securityOrigin.protocol.lowercased()
+            let host = message.frameInfo.securityOrigin.host.lowercased()
+            guard isMain && scheme == "https" && host == WatchPartyVoiceBridge.allowedHost else { return }
+            let body = message.body
             Task { @MainActor [weak owner] in
-                owner?.handleScriptMessage(message.body)
+                owner?.handleScriptMessage(body)
             }
         }
     }
 
     func prepare(peerId: String) {
         myPeerId = peerId
-        guard webView == nil else { return }
+        guard webView == nil else {
+            attachToWindowIfNeeded()
+            return
+        }
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -61,24 +83,46 @@ final class WatchPartyVoiceBridge: NSObject {
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
         view.uiDelegate = self
         view.navigationDelegate = self
+        #if os(macOS)
+        view.alphaValue = 0.01
+        #else
+        view.alpha = 0.01
+        view.isUserInteractionEnabled = false
+        #endif
         webView = view
+        attachToWindowIfNeeded()
+
+        loadTimeoutTask?.cancel()
+        loadTimeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, let self, !self.isReady else { return }
+            self.isJoining = false
+            self.wantsJoin = false
+            self.error = "Voice bridge timed out. Check your connection and try again."
+        }
         view.load(URLRequest(url: Self.bridgeURL))
     }
 
-    func join(peerId: String, peers: [String]) {
+    func join(peerId: String, peers: [String], iceServers: [[String: Any]]? = nil) {
         error = nil
         myPeerId = peerId
+        if let iceServers, !iceServers.isEmpty { self.iceServers = iceServers }
         pendingPeers = peers
         wantsJoin = true
+        isJoining = true
+        didDispatchJoin = false
         configureAudioSession(active: true)
         prepare(peerId: peerId)
         if isReady {
-            flushJoin()
+            dispatchJoinOnce()
         }
     }
 
     func leave() {
+        let wasJoined = isJoined
         wantsJoin = false
+        isJoining = false
+        didDispatchJoin = false
         isJoined = false
         isMuted = false
         isDeafened = false
@@ -88,15 +132,18 @@ final class WatchPartyVoiceBridge: NSObject {
         pendingSignals = []
         evalCall("leave", arg: nil)
         configureAudioSession(active: false)
+        if wasJoined { onJoinedChanged?(false) }
     }
 
     func teardown() {
+        loadTimeoutTask?.cancel(); loadTimeoutTask = nil
         leave()
         if let view = webView {
             view.configuration.userContentController.removeScriptMessageHandler(forName: Self.handlerName)
             view.stopLoading()
             view.uiDelegate = nil
             view.navigationDelegate = nil
+            view.removeFromSuperview()
         }
         webView = nil
         messageProxy = nil
@@ -129,16 +176,18 @@ final class WatchPartyVoiceBridge: NSObject {
         evalCall("handleSignal", arg: dict)
     }
 
-    private func flushJoin() {
-        guard let peerId = myPeerId else { return }
+    private func dispatchJoinOnce() {
+        guard !didDispatchJoin, let peerId = myPeerId else { return }
+        didDispatchJoin = true
         evalCall("init", arg: [
             "peerId": peerId,
-            "iceServers": [
-                ["urls": "stun:stun.l.google.com:19302"],
-                ["urls": "stun:stun1.l.google.com:19302"],
-            ],
+            "protocolVersion": Self.protocolVersion,
+            "iceServers": iceServers,
         ])
         evalCall("join", arg: nil)
+    }
+
+    private func flushAfterJoined() {
         if !pendingPeers.isEmpty {
             evalCall("setPeers", arg: pendingPeers)
         }
@@ -147,6 +196,23 @@ final class WatchPartyVoiceBridge: NSObject {
         for signal in queued {
             evalCall("handleSignal", arg: signal)
         }
+    }
+
+    /// Attaches the 1x1 bridge web view to an active window so WebKit does not throttle capture or audio timers.
+    private func attachToWindowIfNeeded() {
+        guard let view = webView, view.superview == nil else { return }
+        #if os(macOS)
+        if let host = NSApp.keyWindow?.contentView ?? NSApp.windows.first?.contentView {
+            view.frame = CGRect(x: -2, y: -2, width: 1, height: 1)
+            host.addSubview(view)
+        }
+        #else
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        if let host = scene?.windows.first(where: { $0.isKeyWindow }) ?? scene?.windows.first {
+            view.frame = CGRect(x: -2, y: -2, width: 1, height: 1)
+            host.addSubview(view)
+        }
+        #endif
     }
 
     private func evalCall(_ method: String, arg: Any?) {
@@ -172,8 +238,9 @@ final class WatchPartyVoiceBridge: NSObject {
         guard let dict = body as? [String: Any], let type = dict["type"] as? String else { return }
         switch type {
         case "ready":
+            loadTimeoutTask?.cancel(); loadTimeoutTask = nil
             isReady = true
-            if wantsJoin { flushJoin() }
+            if wantsJoin { dispatchJoinOnce() }
         case "signal":
             if let toPeerId = dict["toPeerId"] as? String,
                let kind = dict["kind"] as? String,
@@ -181,11 +248,16 @@ final class WatchPartyVoiceBridge: NSObject {
                 onSignal?(toPeerId, kind, payload)
             }
         case "state":
-            if let joined = dict["joined"] as? Bool { isJoined = joined }
+            let wasJoined = isJoined
+            if let joined = dict["joined"] as? Bool {
+                isJoined = joined
+                if joined { isJoining = false }
+            }
             if let muted = dict["muted"] as? Bool { isMuted = muted }
             if let deafened = dict["deafened"] as? Bool { isDeafened = deafened }
             if let err = dict["error"] as? String, !err.isEmpty {
                 error = err
+                isJoining = false
             } else if dict["error"] is NSNull {
                 error = nil
             }
@@ -198,6 +270,12 @@ final class WatchPartyVoiceBridge: NSObject {
                 }
                 peerStates = nextStates
                 speakingPeers = nextSpeaking
+            }
+            if !wasJoined && isJoined {
+                flushAfterJoined()
+                onJoinedChanged?(true)
+            } else if wasJoined && !isJoined {
+                onJoinedChanged?(false)
             }
         case "speaking":
             if let peerId = dict["peerId"] as? String, let speaking = dict["speaking"] as? Bool {
@@ -212,9 +290,10 @@ final class WatchPartyVoiceBridge: NSObject {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         if active {
-            try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
+            try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
             try? session.setActive(true)
         } else {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
             try? session.setCategory(.playback, mode: .moviePlayback)
         }
         #endif
@@ -229,18 +308,40 @@ extension WatchPartyVoiceBridge: WKUIDelegate, WKNavigationDelegate {
         type: WKMediaCaptureType,
         decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
     ) {
+        let isHTTPS = origin.protocol.lowercased() == "https"
         let host = origin.host.lowercased()
         let isMic = (type == .microphone)
-        decisionHandler(host == Self.allowedHost && isMic ? .grant : .deny)
+        decisionHandler(frame.isMainFrame && isHTTPS && host == Self.allowedHost && isMic ? .grant : .deny)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url,
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == Self.allowedHost,
+              url.path == Self.allowedPath else {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
     }
 
     nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         let message = error.localizedDescription
-        Task { @MainActor in self.error = "Voice bridge failed: \(message)" }
+        Task { @MainActor in
+            self.isJoining = false
+            self.error = "Voice bridge failed: \(message)"
+        }
     }
 
     nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         let message = error.localizedDescription
-        Task { @MainActor in self.error = "Voice bridge unreachable: \(message)" }
+        Task { @MainActor in
+            self.isJoining = false
+            self.error = "Voice bridge unreachable: \(message)"
+        }
     }
 }

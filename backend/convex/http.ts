@@ -113,6 +113,11 @@ const motn = withCors(async (ctx, request) => {
 // to the app's callback. Token exchange and refresh run here, so the WorkOS API key never ships in an app.
 
 const APP_CALLBACK = "streamy://auth/callback";
+const DEV_CALLBACK_ORIGINS = [
+  ["webdev:", WEB_DEV_ORIGIN],
+  ["webdev4173:", "http://localhost:4173"],
+  ["webdev127:", "http://127.0.0.1:5173"],
+];
 const callbackURL = (request: Request) => `${new URL(request.url).origin}/auth/callback`;
 
 const authConfig = withCors(async (_ctx, request) => {
@@ -123,15 +128,20 @@ const authConfig = withCors(async (_ctx, request) => {
 
 const authCallback = httpAction(async (_ctx, request) => {
   const incoming = new URL(request.url).searchParams;
+  const state = incoming.get("state");
+  if (!state?.trim()) return failure("Missing sign-in state.", 400);
   const forward = new URLSearchParams();
   for (const name of ["code", "state", "error", "error_description"]) {
     const value = incoming.get(name);
     if (value) forward.set(name, value);
   }
-  const state = incoming.get("state");
+  const devOrigin = DEV_CALLBACK_ORIGINS.find(([prefix]) => state.startsWith(prefix))?.[1];
   let destination = APP_CALLBACK;
-  if (state?.startsWith("web:")) destination = `${WEB_ORIGIN}/auth/callback`;
-  if (state?.startsWith("webdev:")) destination = `${WEB_DEV_ORIGIN}/auth/callback`;
+  if (state.startsWith("web:")) destination = `${WEB_ORIGIN}/auth/callback`;
+  if (devOrigin) {
+    if (process.env.ALLOW_DEV_OAUTH !== "true") return failure("Development sign-in is disabled.", 400);
+    destination = `${devOrigin}/auth/callback`;
+  }
   return new Response(null, { status: 302, headers: { Location: `${destination}?${forward}`, "Cache-Control": "no-store" } });
 });
 

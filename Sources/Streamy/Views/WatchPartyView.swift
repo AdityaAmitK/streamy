@@ -50,7 +50,7 @@ struct WatchPartyView: View {
             Text(store.party.map { "Watch Party · \($0.code)" } ?? "Watch Party")
                 .font(.headline)
             Spacer()
-            if let invite = store.inviteURL {
+            if let invite = store.inviteURL, store.party?.isActive == true {
                 Button {
                     copyToClipboard(invite.absoluteString)
                     copiedLink = true
@@ -87,6 +87,21 @@ struct WatchPartyView: View {
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                }
+
+                if let code = store.disconnectedCode {
+                    HStack {
+                        Text("Disconnected from party \(code).")
+                            .font(.callout)
+                        Spacer()
+                        Button("Rejoin") {
+                            Task { await store.joinParty(code: code) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(12)
+                    .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                 }
 
                 if let err = store.error {
@@ -162,6 +177,20 @@ struct WatchPartyView: View {
 
     private func activePartyBody(_ party: WatchPartyRoom) -> some View {
         VStack(spacing: 0) {
+            if !party.isActive {
+                HStack {
+                    Label("This Watch Party has ended.", systemImage: "flag.checkered")
+                        .font(.callout.weight(.semibold))
+                    Spacer()
+                    Button("Leave") { Task { await store.leaveParty() } }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                }
+                .padding(12)
+                .background(.red.opacity(0.14))
+                Divider()
+            }
+
             // Media & Playback Sync Bar
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top) {
@@ -173,33 +202,58 @@ struct WatchPartyView: View {
                     Button("Open Player") { store.openPartyMediaInPlayer() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .disabled(!party.isActive)
                 }
 
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
                     HStack(spacing: 12) {
                         Button {
                             let target = store.expectedPositionSec(at: ctx.date)
-                            Task { await store.syncPlayback(isPlaying: !party.isPlaying, positionSec: target, playbackRate: party.playbackRate) }
+                            Task {
+                                await store.syncPlayback(
+                                    isPlaying: !party.isPlaying,
+                                    positionSec: target,
+                                    playbackRate: party.playbackRate,
+                                    baseVersion: party.stateVersion
+                                )
+                            }
                         } label: {
                             Image(systemName: party.isPlaying ? "pause.fill" : "play.fill")
                                 .frame(width: 28, height: 28)
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(!store.canControlPlayback)
+                        .accessibilityLabel(party.isPlaying ? "Pause party playback" : "Play party playback")
 
                         Button {
                             let target = max(0, store.expectedPositionSec(at: ctx.date) - 10)
-                            Task { await store.syncPlayback(isPlaying: party.isPlaying, positionSec: target, playbackRate: party.playbackRate) }
+                            Task {
+                                await store.syncPlayback(
+                                    isPlaying: party.isPlaying,
+                                    positionSec: target,
+                                    playbackRate: party.playbackRate,
+                                    baseVersion: party.stateVersion
+                                )
+                            }
                         } label: { Image(systemName: "gobackward.10") }
                         .buttonStyle(.bordered)
                         .disabled(!store.canControlPlayback)
+                        .accessibilityLabel("Seek back 10 seconds")
 
                         Button {
                             let target = store.expectedPositionSec(at: ctx.date) + 10
-                            Task { await store.syncPlayback(isPlaying: party.isPlaying, positionSec: target, playbackRate: party.playbackRate) }
+                            Task {
+                                await store.syncPlayback(
+                                    isPlaying: party.isPlaying,
+                                    positionSec: target,
+                                    playbackRate: party.playbackRate,
+                                    baseVersion: party.stateVersion
+                                )
+                            }
                         } label: { Image(systemName: "goforward.10") }
                         .buttonStyle(.bordered)
                         .disabled(!store.canControlPlayback)
+                        .accessibilityLabel("Seek forward 10 seconds")
 
                         Text(formatTime(store.expectedPositionSec(at: ctx.date)))
                             .font(.callout.monospacedDigit())
@@ -207,7 +261,7 @@ struct WatchPartyView: View {
 
                         Spacer()
 
-                        if store.isHost {
+                        if store.isHost && party.isActive {
                             Toggle("Everyone controls", isOn: Binding(
                                 get: { party.allowParticipantControl },
                                 set: { val in Task { await store.updateAllowParticipantControl(val) } }
@@ -215,6 +269,7 @@ struct WatchPartyView: View {
                             .toggleStyle(.switch)
                             .controlSize(.mini)
                             .labelsHidden()
+                            .accessibilityLabel("Allow all participants to control playback")
                             .help("Allow all participants to play, pause, and seek")
                         }
                     }
@@ -226,8 +281,10 @@ struct WatchPartyView: View {
             Divider()
 
             // Voice Call Bar
-            voiceBar
-            Divider()
+            if party.isActive {
+                voiceBar
+                Divider()
+            }
 
             // Participants strip
             ScrollView(.horizontal, showsIndicators: false) {
@@ -306,9 +363,10 @@ struct WatchPartyView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .disabled(!party.isActive)
                     }
                     Spacer()
-                    if store.isHost {
+                    if store.isHost && party.isActive {
                         Button("End", role: .destructive) { Task { await store.endParty() } }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -321,10 +379,11 @@ struct WatchPartyView: View {
                 HStack(spacing: 8) {
                     TextField("Message party…", text: $chatText)
                         .textFieldStyle(.roundedBorder)
+                        .disabled(!party.isActive)
                         .onSubmit(sendChat)
                     Button("Send", action: sendChat)
                         .buttonStyle(.borderedProminent)
-                        .disabled(chatText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(!party.isActive || chatText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .padding(12)
@@ -346,7 +405,7 @@ struct WatchPartyView: View {
                 .buttonStyle(.bordered)
                 .tint(store.voice.isMuted ? .red : .accentColor)
                 .controlSize(.small)
-                .accessibilityLabel(store.voice.isMuted ? "Unmute" : "Mute")
+                .accessibilityLabel(store.voice.isMuted ? "Unmute microphone" : "Mute microphone")
 
                 Button {
                     store.toggleDeafen()
@@ -356,13 +415,20 @@ struct WatchPartyView: View {
                 .buttonStyle(.bordered)
                 .tint(store.voice.isDeafened ? .orange : .secondary)
                 .controlSize(.small)
-                .accessibilityLabel(store.voice.isDeafened ? "Undeafen" : "Deafen")
+                .accessibilityLabel(store.voice.isDeafened ? "Undeafen audio" : "Deafen audio")
 
                 Button("Leave Voice", role: .destructive) {
                     Task { await store.leaveVoice() }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+            } else if store.voice.isJoining {
+                ProgressView().controlSize(.small)
+                Text("Connecting voice…").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") { Task { await store.leaveVoice() } }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
             } else {
                 Label("Voice Call", systemImage: "phone.fill")
                     .font(.caption.weight(.semibold))

@@ -4,6 +4,7 @@
  *
  * Signal kinds (matching `watchParty:sendSignal`): "offer" / "answer" (payload: JSON RTCSessionDescriptionInit),
  * "ice" (payload: JSON RTCIceCandidateInit), "bye" (payload: ""). Payloads are always JSON strings.
+ * Signals that arrive while `join()` waits for the microphone are buffered and applied once voice is live.
  */
 
 export type PeerConnectionState = RTCPeerConnectionState | "waiting";
@@ -44,6 +45,8 @@ interface Peer {
   audio: HTMLAudioElement;
   meter?: Meter;
   speaking: boolean;
+  /** DTLS fingerprint of the last remote description; a new one means the remote rebuilt its connection. */
+  fingerprint: string | null;
 }
 
 interface Meter {
@@ -53,6 +56,13 @@ interface Meter {
 
 const SPEAKING_LEVEL = 0.035;
 const SPEAKING_HOLD_MS = 350;
+const MAX_QUEUED_CANDIDATES = 64;
+const MAX_PENDING_SIGNALS = 256;
+
+function fingerprintOf(sdp: string | undefined): string | null {
+  const match = sdp?.match(/^a=fingerprint:(.+)$/m);
+  return match ? match[1].trim().toLowerCase() : null;
+}
 
 export class VoiceMesh {
   private peers = new Map<string, Peer>();
@@ -63,35 +73,58 @@ export class VoiceMesh {
   private meterTimer: ReturnType<typeof setInterval> | undefined;
   private lastLoud = new Map<string, number>();
   private snapshot: VoiceSnapshot = { joined: false, joining: false, muted: false, deafened: false, speaking: false, peers: {} };
+  /** Bumped by every join and leave, so a microphone that arrives after leave() is released at once. */
+  private joinGeneration = 0;
+  private pendingSignals: IncomingSignal[] = [];
+  private iceServers: RTCIceServer[];
 
   constructor(
     private readonly myPeerId: string,
     private readonly send: SendSignal,
     private readonly onChange: (snapshot: VoiceSnapshot) => void,
-    private readonly iceServers: RTCIceServer[],
-  ) {}
+    iceServers: RTCIceServer[],
+  ) {
+    this.iceServers = iceServers;
+  }
 
   get state(): VoiceSnapshot {
     return this.snapshot;
   }
 
-  async join(): Promise<void> {
-    if (this.snapshot.joined || this.snapshot.joining) return;
+  /**
+   * Starts the microphone and calls everyone in voice. Resolves true once joined, false when leave() or destroy()
+   * cancelled it while the microphone was still starting. Throws a readable error when the microphone fails.
+   */
+  async join(iceServers?: RTCIceServer[]): Promise<boolean> {
+    if (this.snapshot.joined) return true;
+    if (this.snapshot.joining) return false;
+    if (iceServers?.length) this.iceServers = iceServers;
+    const generation = ++this.joinGeneration;
     this.update({ joining: true, error: undefined });
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("This browser can’t use a microphone here. Open Streamy over HTTPS.");
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: false,
       });
-      for (const track of this.stream.getAudioTracks()) track.enabled = !this.snapshot.muted;
+      if (generation !== this.joinGeneration) {
+        // Left (or torn down) while the microphone prompt was open: release it right away.
+        for (const track of stream.getTracks()) track.stop();
+        return false;
+      }
+      this.stream = stream;
+      for (const track of stream.getAudioTracks()) track.enabled = !this.snapshot.muted;
       this.context = new AudioContext();
       void this.context.resume();
-      this.localMeter = this.meter(this.stream) ?? null;
+      this.localMeter = this.meter(stream) ?? null;
       this.meterTimer = setInterval(() => this.measure(), 120);
       this.update({ joined: true, joining: false });
       for (const id of this.wanted) this.connect(id);
+      for (const signal of this.pendingSignals.splice(0)) this.process(signal);
+      return true;
     } catch (error) {
+      if (generation !== this.joinGeneration) return false;
+      this.pendingSignals = [];
       this.teardown();
       const name = (error as DOMException)?.name;
       const message =
@@ -108,6 +141,8 @@ export class VoiceMesh {
   }
 
   leave(): void {
+    this.joinGeneration++;
+    this.pendingSignals = [];
     for (const peer of this.peers.values()) void this.safeSend(peer.id, "bye", "");
     this.teardown();
     this.update({ joined: false, joining: false, speaking: false, peers: {} });
@@ -132,14 +167,28 @@ export class VoiceMesh {
     this.publishPeers();
   }
 
+  /** True while signals should be delivered (joined, or waiting for the microphone). */
+  get accepting(): boolean {
+    return this.snapshot.joined || this.snapshot.joining;
+  }
+
   handleSignal(signal: IncomingSignal): void {
-    if (!this.snapshot.joined || signal.fromPeerId === this.myPeerId) return;
+    if (signal.fromPeerId === this.myPeerId) return;
+    if (this.snapshot.joining && !this.snapshot.joined) {
+      this.pendingSignals.push(signal);
+      if (this.pendingSignals.length > MAX_PENDING_SIGNALS) this.pendingSignals.splice(0, this.pendingSignals.length - MAX_PENDING_SIGNALS);
+      return;
+    }
+    if (!this.snapshot.joined) return;
+    this.process(signal);
+  }
+
+  private process(signal: IncomingSignal): void {
     if (signal.kind === "bye") {
       this.drop(signal.fromPeerId);
       this.publishPeers();
       return;
     }
-    const peer = this.connect(signal.fromPeerId);
     let payload: unknown = signal.payload;
     if (typeof payload === "string") {
       try {
@@ -148,6 +197,20 @@ export class VoiceMesh {
         return;
       }
     }
+    const existing = this.peers.get(signal.fromPeerId);
+    const offer = payload as RTCSessionDescriptionInit | null;
+    if (existing && signal.kind === "offer" && offer?.type === "offer") {
+      // The remote side left and came back (new DTLS identity), or this connection is dead: start over cleanly.
+      const incoming = fingerprintOf(offer.sdp);
+      const dead = ["failed", "closed", "disconnected"].includes(existing.pc.connectionState);
+      const replaced = !!incoming && !!existing.fingerprint && incoming !== existing.fingerprint;
+      if (dead || replaced) {
+        const carried = existing.candidates.slice();
+        this.drop(signal.fromPeerId);
+        this.connect(signal.fromPeerId, carried);
+      }
+    }
+    const peer = this.connect(signal.fromPeerId);
     // Signals for one peer apply strictly in order.
     peer.queue = peer.queue.then(() => this.apply(peer, signal.kind, payload)).catch((error) => console.warn("[voice] signal failed", error));
   }
@@ -158,7 +221,7 @@ export class VoiceMesh {
 
   // MARK: Connections
 
-  private connect(id: string): Peer {
+  private connect(id: string, carriedCandidates: RTCIceCandidateInit[] = []): Peer {
     const existing = this.peers.get(id);
     if (existing) return existing;
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
@@ -173,10 +236,11 @@ export class VoiceMesh {
       makingOffer: false,
       ignoreOffer: false,
       settingRemoteAnswer: false,
-      candidates: [],
+      candidates: carriedCandidates.slice(-MAX_QUEUED_CANDIDATES),
       queue: Promise.resolve(),
       audio,
       speaking: false,
+      fingerprint: null,
     };
     this.peers.set(id, peer);
     for (const track of this.stream?.getTracks() ?? []) pc.addTrack(track, this.stream!);
@@ -221,8 +285,14 @@ export class VoiceMesh {
       peer.ignoreOffer = !peer.polite && collision;
       if (peer.ignoreOffer) return;
       peer.settingRemoteAnswer = description.type === "answer";
-      await pc.setRemoteDescription(description);
-      peer.settingRemoteAnswer = false;
+      try {
+        await pc.setRemoteDescription(description);
+      } finally {
+        peer.settingRemoteAnswer = false;
+      }
+      peer.fingerprint = fingerprintOf(description.sdp) ?? peer.fingerprint;
+      // Candidates held back (before the first description, or from an ICE restart) are tried now; ones that still
+      // don't fit this description are dropped.
       for (const candidate of peer.candidates.splice(0)) await pc.addIceCandidate(candidate).catch(() => {});
       if (description.type === "offer") {
         await pc.setLocalDescription();
@@ -233,15 +303,23 @@ export class VoiceMesh {
       if (!candidate) return;
       // Candidates that arrive before the offer/answer wait until there is a remote description.
       if (!pc.remoteDescription) {
-        peer.candidates.push(candidate);
+        this.queueCandidate(peer, candidate);
         return;
       }
       try {
         await pc.addIceCandidate(candidate);
       } catch (error) {
-        if (!peer.ignoreOffer) throw error;
+        if (peer.ignoreOffer) return;
+        // Most often a candidate from an ICE restart that beat its offer here: keep it for the next description.
+        this.queueCandidate(peer, candidate);
+        console.warn("[voice] candidate held for the next description", error);
       }
     }
+  }
+
+  private queueCandidate(peer: Peer, candidate: RTCIceCandidateInit) {
+    peer.candidates.push(candidate);
+    if (peer.candidates.length > MAX_QUEUED_CANDIDATES) peer.candidates.splice(0, peer.candidates.length - MAX_QUEUED_CANDIDATES);
   }
 
   private drop(id: string) {
