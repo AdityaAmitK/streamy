@@ -65,17 +65,20 @@ export const isInProgress = (item: HistoryItem) => {
 let owner = "anon";
 let rows: Rows = {};
 let pending: string[] = [];
+let pendingTimes: Record<string, number> = {};
 let cursor = 0;
 let editedDuringPush = new Set<string>();
 
 const key = (type: string, itemId: string) => `${type}${SEP}${itemId}`;
 const rowsKey = () => `streamy.library.${owner}`;
 const pendingKey = () => `streamy.pending.${owner}`;
+const pendingTimesKey = () => `streamy.pendingTimes.${owner}`;
 const cursorKey = () => `streamy.cursor.${owner}`;
 
 function persist() {
   writeJSON(rowsKey(), rows);
   writeJSON(pendingKey(), pending);
+  writeJSON(pendingTimesKey(), pendingTimes);
   if (owner !== "anon") writeJSON(cursorKey(), cursor);
 }
 
@@ -108,6 +111,7 @@ function load(nextOwner: string) {
   owner = nextOwner;
   rows = readJSON<Rows>(rowsKey(), {});
   pending = readJSON<string[]>(pendingKey(), []);
+  pendingTimes = readJSON<Record<string, number>>(pendingTimesKey(), {});
   cursor = owner === "anon" ? 0 : readJSON<number>(cursorKey(), 0);
   publish(owner === "anon" ? "local" : "loading");
 }
@@ -190,9 +194,10 @@ async function push() {
   const items = queue.map((k) => {
     const [type, itemId] = k.split(SEP);
     const row = rows[k];
+    const modified = row ? row.modified : (pendingTimes[k] ?? Date.now());
     return row
-      ? { type, itemId, data: row.data, deleted: false, modified: row.modified }
-      : { type, itemId, data: "", deleted: true, modified: Date.now() };
+      ? { type, itemId, data: row.data, deleted: false, modified }
+      : { type, itemId, data: "", deleted: true, modified };
   });
   try {
     for (let start = 0; start < items.length; start += 100) {
@@ -202,6 +207,9 @@ async function push() {
     if (switched()) return;
     const sent = new Set(queue);
     pending = pending.filter((k) => !sent.has(k) || editedDuringPush.has(k));
+    for (const k of sent) {
+      if (!editedDuringPush.has(k)) delete pendingTimes[k];
+    }
     persist();
     if (library.get().status !== "synced") publish("synced");
   } catch (error) {
@@ -216,9 +224,11 @@ async function push() {
 
 function edit(type: string, itemId: string, data: unknown | null) {
   const k = key(type, itemId);
+  const now = Date.now();
   if (data === null) delete rows[k];
-  else rows[k] = { type, itemId, data: JSON.stringify(data), modified: Date.now() };
+  else rows[k] = { type, itemId, data: JSON.stringify(data), modified: now };
   if (!pending.includes(k)) pending.push(k);
+  pendingTimes[k] = now;
   if (pushing) editedDuringPush.add(k);
   persist();
   publish();
@@ -311,10 +321,26 @@ export function startSync(): () => void {
   });
   const onOnline = () => schedulePush(0);
   window.addEventListener("online", onOnline);
-  // Another tab edited the same library.
+  // Another tab edited the same library: merge rows and pending queues with newest-timestamp wins.
   const onStorage = (event: StorageEvent) => {
-    if (event.key === rowsKey()) {
-      rows = readJSON<Rows>(rowsKey(), {});
+    if (event.key === rowsKey() || event.key === pendingKey() || event.key === pendingTimesKey()) {
+      const otherRows = readJSON<Rows>(rowsKey(), {});
+      const otherPending = readJSON<string[]>(pendingKey(), []);
+      const otherTimes = readJSON<Record<string, number>>(pendingTimesKey(), {});
+      const mergedKeys = new Set([...pending, ...otherPending]);
+      for (const k of mergedKeys) {
+        const localTime = pendingTimes[k] ?? rows[k]?.modified ?? 0;
+        const remoteTime = otherTimes[k] ?? otherRows[k]?.modified ?? 0;
+        if (remoteTime >= localTime) {
+          if (otherRows[k]) rows[k] = otherRows[k];
+          else delete rows[k];
+          pendingTimes[k] = remoteTime || localTime;
+        }
+      }
+      for (const [k, row] of Object.entries(otherRows)) {
+        if (!mergedKeys.has(k) && (!rows[k] || row.modified >= rows[k].modified)) rows[k] = row;
+      }
+      pending = [...mergedKeys];
       publish();
     }
   };

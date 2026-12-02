@@ -161,9 +161,23 @@ final class WatchPartyStore {
 
     let voice = WatchPartyVoiceBridge()
 
-    /// Hooks set by the host app (macOS `WebViewStore` or iOS `InAppPlayer`) to open media and apply remote playback sync.
+    /// Hooks set by the host app (macOS windows or iOS players) to open media and apply remote playback sync.
     @ObservationIgnored var onOpenMedia: (@MainActor (_ url: URL, _ service: StreamingService?) -> Void)?
-    @ObservationIgnored var onApplyPlayback: (@MainActor (_ playing: Bool, _ positionSec: Double, _ playbackRate: Double) -> Void)?
+    @ObservationIgnored private var playbackHandlers: [String: @MainActor (_ playing: Bool, _ positionSec: Double, _ playbackRate: Double) -> Bool] = [:]
+
+    func registerPlaybackHandler(id: String, apply: @escaping @MainActor (_ playing: Bool, _ positionSec: Double, _ playbackRate: Double) -> Bool) {
+        playbackHandlers[id] = apply
+    }
+
+    func unregisterPlaybackHandler(id: String) {
+        playbackHandlers.removeValue(forKey: id)
+    }
+
+    private func dispatchApplyPlayback(playing: Bool, positionSec: Double, playbackRate: Double) {
+        for handler in playbackHandlers.values {
+            if handler(playing, positionSec, playbackRate) { break }
+        }
+    }
 
     @ObservationIgnored private var activeCode: String?
     @ObservationIgnored private var stateSub: AnyCancellable?
@@ -180,24 +194,34 @@ final class WatchPartyStore {
     @ObservationIgnored private var lastReportedURL: URL?
     @ObservationIgnored private var lastReportedPosition: Double?
     @ObservationIgnored private var lastReportedPlaying: Bool?
+    @ObservationIgnored private var lastReportedDuration: Double = 0
     @ObservationIgnored private var processedSignalOrder: [String] = []
     @ObservationIgnored private var processedSignalSet: Set<String> = []
     @ObservationIgnored private var attemptedAutoRejoin = false
     @ObservationIgnored private var voiceJoinToken = UUID()
     @ObservationIgnored private var voicePresenceConfirmed = false
+    @ObservationIgnored private var pendingOutboundSignals: [(toPeerId: String, kind: String, payload: String)] = []
 
     /// Unique per-installation peer ID so the same account on Mac + iOS + Web can join one party cleanly.
     let peerId: String = DeviceDirectory.thisDeviceID
 
     private init() {
         voice.onSignal = { [weak self] toPeerId, kind, payload in
-            guard let self, let code = self.party?.code, self.voicePresenceConfirmed else { return }
+            guard let self, let code = self.party?.code else { return }
+            if !self.voicePresenceConfirmed {
+                if self.voice.isJoined || self.voice.isJoining {
+                    self.pendingOutboundSignals.append((toPeerId, kind, payload))
+                    if self.pendingOutboundSignals.count > 100 { self.pendingOutboundSignals.removeFirst() }
+                }
+                return
+            }
             Task { await self.sendSignal(code: code, toPeerId: toPeerId, kind: kind, payload: payload) }
         }
         voice.onJoinedChanged = { [weak self] joined in
             guard let self else { return }
             if !joined {
                 self.voicePresenceConfirmed = false
+                self.pendingOutboundSignals.removeAll()
                 if let code = self.party?.code, self.party?.isActive == true {
                     Task { _ = await self.publishVoicePresence(code: code, joined: false, muted: false) }
                 }
@@ -222,6 +246,11 @@ final class WatchPartyStore {
                     return
                 }
                 self.voicePresenceConfirmed = true
+                let queued = self.pendingOutboundSignals
+                self.pendingOutboundSignals.removeAll()
+                for sig in queued {
+                    await self.sendSignal(code: code, toPeerId: sig.toPeerId, kind: sig.kind, payload: sig.payload)
+                }
                 let voicePeers = self.members.filter { $0.voiceJoined && $0.peerId != self.peerId }.map(\.peerId)
                 self.voice.activatePeers(voicePeers)
             }
@@ -326,7 +355,39 @@ final class WatchPartyStore {
         return nil
     }
 
-    // MARK: - Deep links
+    private static func isYouTubeShort(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        let host = (url.host ?? "").lowercased()
+        guard host == "youtube.com" || host.hasSuffix(".youtube.com") else { return false }
+        return url.pathComponents.dropFirst().first?.lowercased() == "shorts"
+    }
+
+    /// True when a short non-Shorts video plays while the live party position is already past 20s (typical YouTube pre/mid-roll ad).
+    private func isLikelyAd(url: URL?, duration: Double) -> Bool {
+        guard !Self.isYouTubeShort(url) else { return false }
+        return duration > 0 && duration < 35 && expectedPositionSec() > 20
+    }
+
+    /// Immediately tears down voice and local party state when the user's account session ends.
+    func teardownForSessionLoss() {
+        voiceJoinToken = UUID()
+        voicePresenceConfirmed = false
+        pendingOutboundSignals.removeAll()
+        stopSubscriptions()
+        voice.teardown()
+        activeCode = nil
+        party = nil
+        members = []
+        messages = []
+        disconnectedCode = nil
+        isReconnecting = false
+        lastAppliedVersion = -1
+        pendingApplyPartyVersion = nil
+        lastOpenedMediaURL = nil
+        clockSamples.removeAll()
+        processedSignalOrder.removeAll()
+        processedSignalSet.removeAll()
+    }
 
     @discardableResult
     func handleDeepLink(_ url: URL) -> Bool {
@@ -439,6 +500,7 @@ final class WatchPartyStore {
         let currentCode = activeCode ?? party?.code
         voiceJoinToken = UUID()
         voicePresenceConfirmed = false
+        pendingOutboundSignals.removeAll()
         stopSubscriptions()
         voice.teardown()
         activeCode = nil
@@ -503,8 +565,10 @@ final class WatchPartyStore {
             if reply.applied != false {
                 lastAppliedVersion = max(lastAppliedVersion, reply.stateVersion)
                 if applyLocally && matchesPartyMedia(lastReportedURL) {
-                    onApplyPlayback?(isPlaying, max(0, positionSec), clampedRate)
+                    dispatchApplyPlayback(playing: isPlaying, positionSec: max(0, positionSec), playbackRate: clampedRate)
                 }
+            } else if applyLocally {
+                self.error = "Playback was updated by someone else. Try again."
             }
         } catch {
             self.error = error.localizedDescription
@@ -526,18 +590,22 @@ final class WatchPartyStore {
 
     /// Called by Mac/iOS video controllers as playback progresses; updates telemetry and pushes user-driven state changes.
     func reportLocalPlayback(url: URL?, playing: Bool, position: Double, duration: Double = 0) {
+        guard let party, party.isActive else { return }
+        guard matchesPartyMedia(url) else { return }
+
         lastReportedURL = url
         lastReportedPosition = position
         lastReportedPlaying = playing
+        lastReportedDuration = duration
 
-        guard let party, party.isActive else { return }
-        guard matchesPartyMedia(url) else { return }
+        // Never broadcast or force-seek during a pre-roll/mid-roll ad.
+        guard !isLikelyAd(url: url, duration: duration) else { return }
 
         // If a remote update arrived before the player finished loading, apply it now that video is ready.
         if let pendingVersion = pendingApplyPartyVersion, pendingVersion == party.stateVersion {
             pendingApplyPartyVersion = nil
             suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
-            onApplyPlayback?(party.isPlaying, expectedPositionSec(), party.playbackRate)
+            dispatchApplyPlayback(playing: party.isPlaying, positionSec: expectedPositionSec(), playbackRate: party.playbackRate)
             return
         }
 
@@ -547,14 +615,12 @@ final class WatchPartyStore {
                 let expected = expectedPositionSec()
                 if playing != party.isPlaying || (party.isPlaying && abs(position - expected) > 2.0) {
                     suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
-                    onApplyPlayback?(party.isPlaying, expected, party.playbackRate)
+                    dispatchApplyPlayback(playing: party.isPlaying, positionSec: expected, playbackRate: party.playbackRate)
                 }
             }
             return
         }
         guard Date() >= suppressLocalBroadcastUntil else { return }
-        // Ignore short pre-roll/mid-roll ads (< 16s) when the party is past 20s, while still allowing YouTube Shorts.
-        if duration > 0 && duration < 16 && party.positionSec > 20 { return }
 
         let expected = expectedPositionSec()
         let playChanged = (playing != party.isPlaying)
@@ -614,6 +680,7 @@ final class WatchPartyStore {
     func leaveVoice() async {
         voiceJoinToken = UUID()
         voicePresenceConfirmed = false
+        pendingOutboundSignals.removeAll()
         voice.leave()
         guard let code = party?.code else { return }
         _ = await publishVoicePresence(code: code, joined: false, muted: false)
@@ -722,14 +789,8 @@ final class WatchPartyStore {
                 if let playing = self.lastReportedPlaying, self.matchesPartyMedia(self.lastReportedURL) {
                     args["reportedPlaying"] = playing
                 }
-                do {
-                    try await client.mutation("watchParty:heartbeat", with: args)
-                } catch {
-                    let msg = error.localizedDescription.lowercased()
-                    if msg.contains("not a member") || msg.contains("not found") || msg.contains("ended") {
-                        self.handleMembershipLost(code: activeCode)
-                    }
-                }
+                // Transient network/auth errors are ignored here; actual membership loss is caught by the reactive `state` nil reply.
+                try? await client.mutation("watchParty:heartbeat", with: args)
             }
         }
 
@@ -739,6 +800,7 @@ final class WatchPartyStore {
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled, let self, let party = self.party, party.isActive,
                       self.matchesPartyMedia(self.lastReportedURL),
+                      !self.isLikelyAd(url: self.lastReportedURL, duration: self.lastReportedDuration),
                       let localPos = self.lastReportedPosition,
                       let localPlaying = self.lastReportedPlaying,
                       Date() >= self.suppressLocalBroadcastUntil else { continue }
@@ -747,7 +809,7 @@ final class WatchPartyStore {
                 let drifted = (party.isPlaying && localPlaying && abs(localPos - expected) > 2.0)
                 if playMismatch || drifted {
                     self.suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
-                    self.onApplyPlayback?(party.isPlaying, expected, party.playbackRate)
+                    self.dispatchApplyPlayback(playing: party.isPlaying, positionSec: expected, playbackRate: party.playbackRate)
                 }
             }
         }
@@ -836,10 +898,10 @@ final class WatchPartyStore {
             // Suppress echo by originating peer (device), not account, and only apply immediately if matching media is active.
             if reply.party.updatedByPeerId != peerId {
                 pendingApplyPartyVersion = reply.party.stateVersion
-                if matchesPartyMedia(lastReportedURL) {
+                if matchesPartyMedia(lastReportedURL) && !isLikelyAd(url: lastReportedURL, duration: lastReportedDuration) {
                     pendingApplyPartyVersion = nil
                     suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
-                    onApplyPlayback?(reply.party.isPlaying, expectedPositionSec(), reply.party.playbackRate)
+                    dispatchApplyPlayback(playing: reply.party.isPlaying, positionSec: expectedPositionSec(), playbackRate: reply.party.playbackRate)
                 }
             }
         }

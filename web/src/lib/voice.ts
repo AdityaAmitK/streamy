@@ -142,6 +142,7 @@ export class VoiceMesh {
 
   leave(): void {
     this.joinGeneration++;
+    this.wanted.clear();
     this.pendingSignals = [];
     for (const peer of this.peers.values()) void this.safeSend(peer.id, "bye", "");
     this.teardown();

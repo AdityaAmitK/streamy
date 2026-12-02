@@ -712,8 +712,8 @@ struct YouTubeNativePlayerScreen: View {
             isLoading = false
             // Wire bidirectional Watch Party sync to native AVPlayer.
             let streamURL = url
-            WatchPartyStore.shared.onApplyPlayback = { [weak avPlayer] playing, position, rate in
-                guard let avPlayer, WatchPartyStore.shared.matchesPartyMedia(streamURL) else { return }
+            WatchPartyStore.shared.registerPlaybackHandler(id: "ios-youtube-\(streamURL.absoluteString)") { [weak avPlayer] playing, position, rate in
+                guard let avPlayer, WatchPartyStore.shared.matchesPartyMedia(streamURL) else { return false }
                 let currentSec = avPlayer.currentTime().seconds
                 if !currentSec.isFinite || abs(currentSec - position) > 1.5 {
                     let cm = CMTime(seconds: max(0, position), preferredTimescale: 600)
@@ -725,6 +725,7 @@ struct YouTubeNativePlayerScreen: View {
                 } else {
                     avPlayer.pause()
                 }
+                return true
             }
             partyTimeObserver = avPlayer.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600), queue: .main) { [weak avPlayer] time in
                 MainActor.assumeIsolated {
@@ -749,7 +750,7 @@ struct YouTubeNativePlayerScreen: View {
             player.removeTimeObserver(obs)
         }
         partyTimeObserver = nil
-        WatchPartyStore.shared.onApplyPlayback = nil
+        WatchPartyStore.shared.unregisterPlaybackHandler(id: "ios-youtube-\(url.absoluteString)")
         statusObservation?.invalidate()
         statusObservation = nil
         player?.pause()

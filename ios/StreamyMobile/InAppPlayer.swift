@@ -114,9 +114,10 @@ struct InAppPlayerScreen: View {
         .onAppear {
             guard !usesNativeYouTube else { return }
             let sessionURL = session.url
-            WatchPartyStore.shared.onApplyPlayback = { [model] playing, position, rate in
+            let handlerID = "ios-inapp-\(session.id.uuidString)"
+            WatchPartyStore.shared.registerPlaybackHandler(id: handlerID) { [model] playing, position, rate in
                 guard model.hasVideo,
-                      WatchPartyStore.shared.matchesPartyMedia(model.webView?.url ?? sessionURL) else { return }
+                      WatchPartyStore.shared.matchesPartyMedia(model.webView?.url ?? sessionURL) else { return false }
                 if abs(model.position - position) > 1.5 {
                     model.command("position", value: position)
                 }
@@ -128,10 +129,13 @@ struct InAppPlayerScreen: View {
                 } else if !playing && model.playing {
                     model.command("pause")
                 }
+                return true
             }
         }
         .onDisappear {
-            if !usesNativeYouTube { WatchPartyStore.shared.onApplyPlayback = nil }
+            if !usesNativeYouTube {
+                WatchPartyStore.shared.unregisterPlaybackHandler(id: "ios-inapp-\(session.id.uuidString)")
+            }
         }
         .onDisappear { hotstarFPS.stopNative() }
     }

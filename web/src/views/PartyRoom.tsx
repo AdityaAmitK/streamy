@@ -154,7 +154,8 @@ function Room({ code, name }: { code: string; name: string }) {
   }, [code, peerId, name]);
 
   useEffect(() => {
-    if (!joined) void join();
+    // Always re-run join on mount (including after browser refresh) so stale voice presence is reset while keeping peerId & host role.
+    void join();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -313,6 +314,8 @@ function Room({ code, name }: { code: string; name: string }) {
 
   const voicePeers = (state?.members ?? []).filter((m) => m.voiceJoined && m.peerId !== peerId).map((m) => m.peerId);
   const voicePresenceConfirmed = useRef(false);
+  const voicePeersRef = useRef<string[]>(voicePeers);
+  voicePeersRef.current = voicePeers;
   const voicePeerKey = voicePeers.sort().join(",");
   useEffect(() => {
     if (!voice.joined || !voicePresenceConfirmed.current) return;
@@ -363,7 +366,7 @@ function Room({ code, name }: { code: string; name: string }) {
         return;
       }
       voicePresenceConfirmed.current = true;
-      mesh_.setPeers(voicePeers);
+      mesh_.setPeers(voicePeersRef.current);
     } catch {
       /* the panel shows the error */
     } finally {

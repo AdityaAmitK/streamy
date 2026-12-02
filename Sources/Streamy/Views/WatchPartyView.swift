@@ -199,10 +199,21 @@ struct WatchPartyView: View {
                         Text(party.mediaUrl).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
-                    Button("Open Player") { store.openPartyMediaInPlayer() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(!party.isActive)
+                    if party.resolvedService != nil {
+                        Button("Open Player") { store.openPartyMediaInPlayer() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!party.isActive)
+                    } else if let webURL = store.inviteURL {
+                        Link("Open on Web", destination: webURL)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+                if party.resolvedService == nil && party.isActive {
+                    Text("This media plays on Streamy Web. Open the link above to watch in sync.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in

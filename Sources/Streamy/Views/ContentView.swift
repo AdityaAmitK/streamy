@@ -232,6 +232,7 @@ struct ContentView: View {
     @AppStorage("sidebarPinned") private var sidebarPinned = true
     @AppStorage("viewingHintShown") private var viewingHintShown = false
     @State private var windowWidth: CGFloat = 1280
+    @State private var partyHandlerID = UUID().uuidString
     @AppStorage("automaticViewingMode") private var automaticViewing = true
 
     private var servicesInSidebar: [StreamingService] {
@@ -313,7 +314,10 @@ struct ContentView: View {
             viewingHintShown = true
             store.selectedController.showMessage("Viewing mode hides the sidebar. Press ⌘S to bring back navigation. ⌘/ lists every shortcut.")
         }
-        .onDisappear { store.flushHistory() }
+        .onDisappear {
+            store.flushHistory()
+            WatchPartyStore.shared.unregisterPlaybackHandler(id: partyHandlerID)
+        }
         .background(.windowBackground)
         .onAppear {
             store.beginWindowSession(restoresSession: restoresSession, startService: defaultStartService, visibleServices: servicesInSidebar)
@@ -325,10 +329,10 @@ struct ContentView: View {
                     store.open(url, in: detected)
                 }
             }
-            WatchPartyStore.shared.onApplyPlayback = { playing, position, rate in
+            WatchPartyStore.shared.registerPlaybackHandler(id: partyHandlerID) { playing, position, rate in
                 let controller = store.selectedController
                 guard controller.video.hasVideo,
-                      WatchPartyStore.shared.matchesPartyMedia(controller.video.pageURL ?? controller.currentURL) else { return }
+                      WatchPartyStore.shared.matchesPartyMedia(controller.video.pageURL ?? controller.currentURL) else { return false }
                 if abs(controller.video.position - position) > 1.5 {
                     store.playbackCommand("position", value: position)
                 }
@@ -340,6 +344,7 @@ struct ContentView: View {
                 } else if !playing && controller.video.playing {
                     store.playbackCommand("pause")
                 }
+                return true
             }
         }
         .onChange(of: store.selectedService) { _, newValue in lastSelectedService = newValue.rawValue }

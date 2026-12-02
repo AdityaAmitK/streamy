@@ -363,6 +363,7 @@
     leave: function () {
       joinGeneration++;
       joinPromise = null;
+      wanted.clear();
       pendingSignals = [];
       peers.forEach(function (peer) { sendSignal(peer.id, "bye", ""); });
       teardown();
