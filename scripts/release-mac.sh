@@ -7,7 +7,7 @@
 # through Streamy → Check for Updates… or the daily check.
 #
 # Needs: the Developer ID identity and provisioning profile below, the notarytool keychain profile "streamy-notary",
-# the castLabs EVS account (player VMP signing), and SSH access to the VPS with ~/hostinger_vps.
+# and SSH access to the VPS with ~/hostinger_vps.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,8 +23,7 @@ SITE="https://streamy.adityakinjawadekar.com"
 RELEASES="$ROOT/build/releases"
 SPARKLE_BIN="$ROOT/.build/artifacts/sparkle/Sparkle/bin"
 
-STREAMY_HARDENED_RUNTIME=1 STREAMY_EVS_SIGN=1 \
-  STREAMY_VMP_PYTHON="$ROOT/player-host/build/evs-venv/bin/python" \
+STREAMY_HARDENED_RUNTIME=1 \
   STREAMY_SIGNING_IDENTITY="$IDENTITY" STREAMY_PROVISIONING_PROFILE="$PROFILE" \
   bash scripts/build-app.sh
 

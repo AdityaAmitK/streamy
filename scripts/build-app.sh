@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Builds the release binary and assembles build/Streamy.app, with Streamy Player (the bundled
-# castLabs ECS Chromium engine, player-host/) at Contents/Helpers/Streamy Player.app.
+# Builds the release binary and assembles build/Streamy.app.
 #
 # Environment:
-#   STREAMY_SIGNING_IDENTITY  explicit certificate SHA-1 for both bundles; defaults to ad-hoc.
-#   STREAMY_EVS_SIGN          1 for a castLabs EVS production VMP signature on the player (owner's EVS account).
+#   STREAMY_SIGNING_IDENTITY  explicit certificate SHA-1 for the bundle; defaults to ad-hoc.
+#   STREAMY_WITH_PLAYER       1 to bundle Streamy Player (castLabs ECS Chromium, player-host/) at
+#                             Contents/Helpers/Streamy Player.app; off by default (every source uses WebKit).
+#   STREAMY_EVS_SIGN          1 for a castLabs EVS production VMP signature on the player (when STREAMY_WITH_PLAYER=1).
 #   STREAMY_VMP_PYTHON        python3 with `cryptography` and `macholib`, for the VMP integrity check.
-#   STREAMY_WITHOUT_PLAYER    1 to build without Streamy Player (every source then uses WebKit).
 #   STREAMY_PROVISIONING_PROFILE  provisioning profile for com.aditya.streamy with push. When set, it is embedded and the
 #                             app is signed with Resources/Streamy.entitlements so "Play On" pushes reach this Mac; it
 #                             needs STREAMY_SIGNING_IDENTITY from the same team. Without it, pushes stay off.
@@ -31,8 +31,8 @@ UPDATE_PUBLIC_KEY="kyd7YeAK3eYxYc3m7fxIoWazclb9R0SM8raCJwBMuqk="
 PLAYER_DIR="$ROOT/player-host"
 PLAYER_APP="$PLAYER_DIR/build/app/Streamy Player.app"
 VMP_PYTHON="${STREAMY_VMP_PYTHON:-python3}"
-WITH_PLAYER=1
-[[ "${STREAMY_WITHOUT_PLAYER:-0}" == "1" ]] && WITH_PLAYER=0
+WITH_PLAYER=0
+[[ "${STREAMY_WITH_PLAYER:-0}" == "1" ]] && WITH_PLAYER=1
 
 if [[ "$WITH_PLAYER" == "1" ]]; then
   [[ -d "$PLAYER_DIR/node_modules/electron/dist/Electron.app" ]] || {

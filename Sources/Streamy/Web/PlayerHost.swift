@@ -8,9 +8,9 @@ enum PlaybackEngine: String, Sendable {
     case webkit
     case chromium
 
-    /// Sources with runtime evidence on the Chromium engine. Others stay on WebKit (Netflix, for one,
-    /// documents UHD only in Safari). See docs/playback-engine-plan.md.
-    static let chromiumSources: [StreamingService] = [.jiohotstar]
+    /// Sources with runtime evidence on the Chromium engine. Empty while all sources stay on WebKit
+    /// (including JioHotstar, so native WebKit context menus, mini-player, and watchalong work).
+    static let chromiumSources: [StreamingService] = []
     static let changed = Notification.Name("StreamyPlaybackEngineChanged")
 
     static func key(for service: StreamingService) -> String { "engine.\(service.rawValue)" }
