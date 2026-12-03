@@ -154,6 +154,41 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return;
     }
 
+    if (msg.type === "PARTY_UI_STATE") {
+      const session = await getSession();
+      if (!session?.mediaTabId) {
+        sendResponse({ ok: false });
+        return;
+      }
+      const ok = await sendToTab(session.mediaTabId, {
+        type: "PARTY_UI_STATE",
+        code: session.code,
+        state: msg.state,
+      });
+      sendResponse({ ok });
+      return;
+    }
+
+    if (msg.type === "OVERLAY_ACTION") {
+      const session = await getSession();
+      if (!session?.partyTabId) {
+        sendResponse({ ok: false });
+        return;
+      }
+      if (msg.payload?.action === "focus_party_tab") {
+        try {
+          const tab = await chrome.tabs.get(session.partyTabId);
+          if (tab?.windowId) await chrome.windows.update(tab.windowId, { focused: true });
+          await chrome.tabs.update(session.partyTabId, { active: true });
+        } catch (_) {}
+        sendResponse({ ok: true });
+        return;
+      }
+      await notifyParty(session, { type: "OVERLAY_ACTION", payload: msg.payload });
+      sendResponse({ ok: true });
+      return;
+    }
+
     if (msg.type === "LEAVE_PARTY") {
       const session = await getSession();
       if (session?.mediaTabId) {

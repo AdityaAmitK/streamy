@@ -4,7 +4,7 @@ import { Empty, Modal, Notice, Switch } from "../components/ui";
 import { session, signIn } from "../lib/auth";
 import { DEFAULT_ICE_SERVERS } from "../lib/config";
 import { api, convex } from "../lib/convex";
-import { ExtensionBridge, extensionVersion, type ExtensionBridgeStatus } from "../lib/extension";
+import { ExtensionBridge, extensionVersion, type ExtensionBridgeStatus, type OverlayAction } from "../lib/extension";
 import { useConvexQuery, useLatest, useTicker, useTitle } from "../lib/hooks";
 import { detectMedia, formatClock, normalizeURL } from "../lib/media";
 import {
@@ -238,6 +238,7 @@ function Room({ code, name }: { code: string; name: string }) {
   );
   const onLocal = useCallback((event: Parameters<PlaybackSync["local"]>[0]) => sync.local(event), [sync]);
 
+  const onOverlayActionRef = useRef<(action: OverlayAction) => void>(() => {});
   const usesExtensionBridge = !!(extVersion && media && (media.kind === "service" || media.kind === "link"));
   useEffect(() => {
     if (!usesExtensionBridge || !joined || ended || !mediaUrl) {
@@ -246,7 +247,7 @@ function Room({ code, name }: { code: string; name: string }) {
       setExtStatus({ attached: false, hasVideo: false });
       return;
     }
-    const bridge = new ExtensionBridge(code, mediaUrl, onLocal, onReady);
+    const bridge = new ExtensionBridge(code, mediaUrl, onLocal, onReady, (a) => onOverlayActionRef.current(a));
     extBridgeRef.current = bridge;
     const unsub = bridge.status.subscribe(() => setExtStatus(bridge.status.get()));
     setExtStatus(bridge.status.get());
@@ -470,6 +471,54 @@ function Room({ code, name }: { code: string; name: string }) {
       throw error;
     }
   };
+
+  onOverlayActionRef.current = (act) => {
+    if (act.action === "toggle_play") {
+      const playing = sync.authority()?.isPlaying ?? state?.party.isPlaying ?? false;
+      sync.control({ isPlaying: !playing, positionSec: sync.target() });
+    } else if (act.action === "seek_rel") {
+      sync.control({ positionSec: Math.max(0, sync.target() + act.delta) });
+    } else if (act.action === "send_chat") {
+      const text = act.body.trim();
+      if (text) void sendMessage(text, "chat").catch(() => {});
+    } else if (act.action === "send_reaction") {
+      if (act.emoji) void sendMessage(act.emoji, "reaction").catch(() => {});
+    } else if (act.action === "voice_join") {
+      void joinVoice();
+    } else if (act.action === "voice_leave") {
+      leaveVoice();
+    } else if (act.action === "voice_mute") {
+      muteVoice(act.muted);
+    } else if (act.action === "voice_deafen") {
+      voiceRef.current?.setDeafened(act.deafened);
+    }
+  };
+
+  useEffect(() => {
+    if (!extBridgeRef.current || !state) return;
+    const voiceCount = state.members.filter((m) => m.voiceJoined).length;
+    extBridgeRef.current.sendOverlayState({
+      code,
+      title: state.party.title || "Watch Party",
+      isPlaying: sync.authority()?.isPlaying ?? state.party.isPlaying,
+      canControl,
+      memberCount: state.members.length,
+      voiceCount,
+      voice: {
+        joined: voice.joined,
+        joining: voice.joining,
+        muted: voice.muted,
+        deafened: voice.deafened,
+      },
+      messages: messages.slice(-40).map((m) => ({
+        id: m.id,
+        sender: m.displayName,
+        body: m.body,
+        kind: m.kind,
+        createdAt: m.createdAt,
+      })),
+    });
+  }, [state, messages, voice, canControl, code, sync, extStatus.attached]);
 
   // MARK: Host controls
   const [changing, setChanging] = useState(false);

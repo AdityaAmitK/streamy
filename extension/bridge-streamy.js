@@ -2,7 +2,7 @@
 // Announces extension presence and relays messages between the web app and background.js.
 
 (() => {
-  const VERSION = "1.0.0";
+  const VERSION = "1.1.0";
 
   function markPresent() {
     if (document.documentElement) {

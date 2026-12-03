@@ -74,6 +74,40 @@ export interface ExtensionBridgeStatus {
   hasVideo: boolean;
 }
 
+export interface PartyOverlayMessage {
+  id: string;
+  sender: string;
+  body: string;
+  kind: string;
+  createdAt: number;
+}
+
+export interface PartyOverlayState {
+  code: string;
+  title: string;
+  isPlaying: boolean;
+  canControl: boolean;
+  memberCount: number;
+  voiceCount: number;
+  voice: {
+    joined: boolean;
+    joining: boolean;
+    muted: boolean;
+    deafened: boolean;
+  };
+  messages: PartyOverlayMessage[];
+}
+
+export type OverlayAction =
+  | { action: "toggle_play" }
+  | { action: "seek_rel"; delta: number }
+  | { action: "send_chat"; body: string }
+  | { action: "send_reaction"; emoji: string }
+  | { action: "voice_join" }
+  | { action: "voice_leave" }
+  | { action: "voice_mute"; muted: boolean }
+  | { action: "voice_deafen"; deafened: boolean };
+
 /**
  * Bridges a Watch Party room on streamy.adityakinjawadekar.com with an OTT tab
  * controlled by the Streamy Watch Party Sync MV3 extension.
@@ -93,6 +127,8 @@ export class ExtensionBridge {
   private mediaUrl: string;
   private onLocal: (event: LocalEvent) => void;
   private onAdapterChange: (adapter: PlayerAdapter | null) => void;
+  private onOverlayAction?: (action: OverlayAction) => void;
+  private lastOverlayState: PartyOverlayState | null = null;
   private adapterAttached = false;
   private handleMessage: (event: MessageEvent) => void;
 
@@ -134,11 +170,13 @@ export class ExtensionBridge {
     mediaUrl: string,
     onLocal: (event: LocalEvent) => void,
     onAdapterChange: (adapter: PlayerAdapter | null) => void,
+    onOverlayAction?: (action: OverlayAction) => void,
   ) {
     this.code = code;
     this.mediaUrl = mediaUrl;
     this.onLocal = onLocal;
     this.onAdapterChange = onAdapterChange;
+    this.onOverlayAction = onOverlayAction;
 
     this.handleMessage = (event: MessageEvent) => {
       if (event.source !== window) return;
@@ -147,6 +185,11 @@ export class ExtensionBridge {
 
       if (data.type === "TAB_ATTACHED") {
         this.status.set({ ...this.status.get(), attached: true });
+        if (this.lastOverlayState) this.sendOverlayState(this.lastOverlayState);
+        return;
+      }
+      if (data.type === "OVERLAY_ACTION" && data.payload && this.onOverlayAction) {
+        this.onOverlayAction(data.payload as OverlayAction);
         return;
       }
       if (data.type === "TAB_DETACHED") {
@@ -203,6 +246,11 @@ export class ExtensionBridge {
 
   openMedia(url?: string) {
     this.post({ type: "OPEN_MEDIA", code: this.code, url: url || this.mediaUrl });
+  }
+
+  sendOverlayState(state: PartyOverlayState) {
+    this.lastOverlayState = state;
+    this.post({ type: "PARTY_UI_STATE", code: this.code, state });
   }
 
   destroy() {
