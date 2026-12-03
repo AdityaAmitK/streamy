@@ -1,0 +1,51 @@
+name: Build Streamy for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+      - 'windows-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          architecture: x64
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Build installer and portable app
+        shell: pwsh
+        env:
+          EVS_ACCOUNT_NAME: ${{ secrets.EVS_ACCOUNT_NAME }}
+          EVS_PASSWD: ${{ secrets.EVS_PASSWD }}
+        run: |
+          if ([bool]$env:EVS_ACCOUNT_NAME -ne [bool]$env:EVS_PASSWD) {
+            throw 'Set both EVS_ACCOUNT_NAME and EVS_PASSWD, or leave both unset.'
+          }
+          if ($env:EVS_ACCOUNT_NAME) {
+            python -m pip install castlabs-evs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:STREAMY_EVS_SIGN = '1'
+          }
+          npm run package:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Streamy-windows-x64
+          path: windows/release/*.exe
+          if-no-files-found: error

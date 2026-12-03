@@ -2,7 +2,7 @@ import { Store } from "./store";
 import type { LocalEvent, PlayerAdapter } from "./party";
 
 export const EXTENSION_DOWNLOAD_URL = "/streamy-extension.zip";
-export const LATEST_EXTENSION_VERSION = "1.1.0";
+export const LATEST_EXTENSION_VERSION = "1.2.0";
 
 function compareVersions(a: string, b: string): number {
   const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);

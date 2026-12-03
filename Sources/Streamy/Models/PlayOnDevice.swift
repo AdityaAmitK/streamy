@@ -1,5 +1,4 @@
 import Combine
-import ConvexMobile
 import Foundation
 import Observation
 #if canImport(UIKit)
@@ -27,7 +26,7 @@ struct StreamyDevice: Decodable, Identifiable, Hashable, Sendable {
     }
 }
 
-/// The account's devices, kept live from Convex, and this device's own entry (registered on each sign-in and launch,
+/// The account's devices, kept live from Streamy's backend, and this device's own entry (registered on each sign-in and launch,
 /// with its push token so a closed app can be woken).
 @MainActor @Observable
 final class DeviceDirectory {
@@ -70,25 +69,23 @@ final class DeviceDirectory {
     /// account is still connected; otherwise "Play On" would lose its targets until the next launch.
     private func watchDevices() {
         guard let client = AccountSync.shared.client else { return }
-        subscription = client.subscribe(to: "devices:list", yielding: [StreamyDevice].self)
-            .receive(on: DispatchQueue.main)
-            .sink(receiveCompletion: { [weak self] _ in
-                MainActor.assumeIsolated {
-                    AccountSync.shared.retrySoon { self?.watchDevices() }
-                }
-            }, receiveValue: { [weak self] list in MainActor.assumeIsolated { self?.devices = list } })
+        subscription = client.subscribe(to: "devices:list", onUpdate: { [weak self] (list: [StreamyDevice]) in
+            self?.devices = list
+        }, onError: { [weak self] _ in
+            AccountSync.shared.retrySoon { self?.watchDevices() }
+        })
     }
 
     func register() async {
         guard let client = AccountSync.shared.client else { return }
-        var device: [String: ConvexEncodable?] = ["deviceId": Self.thisDeviceID, "name": Self.name, "model": Self.model, "platform": Self.platform]
+        var device: [String: Any] = ["deviceId": Self.thisDeviceID, "name": Self.name, "model": Self.model, "platform": Self.platform]
         if let pushToken, let topic = Bundle.main.bundleIdentifier {
             device["pushToken"] = pushToken
             device["pushService"] = "apns"
             device["pushTopic"] = topic
             device["pushEnvironment"] = Self.pushEnvironment
         }
-        do { try await client.mutation("devices:register", with: device) }
+        do { try await client.callVoid("devices:register", args: device) }
         catch { AccountSync.log.error("Device registration failed: \(error.localizedDescription, privacy: .public)") }
     }
 
@@ -96,13 +93,13 @@ final class DeviceDirectory {
     func unregister() async {
         subscription = nil
         devices = []
-        try? await AccountSync.shared.client?.mutation("devices:remove", with: ["deviceId": Self.thisDeviceID])
+        try? await AccountSync.shared.client?.callVoid("devices:remove", args: ["deviceId": Self.thisDeviceID])
     }
 
     /// Removes another (e.g. uninstalled or old) device from the account.
     func remove(_ device: StreamyDevice) async {
         guard device.deviceId != Self.thisDeviceID else { return }
-        try? await AccountSync.shared.client?.mutation("devices:remove", with: ["deviceId": device.deviceId])
+        try? await AccountSync.shared.client?.callVoid("devices:remove", args: ["deviceId": device.deviceId])
     }
 
     // MARK: This device
@@ -156,7 +153,7 @@ final class DeviceDirectory {
 
     static func send(title: String, url: URL, to device: StreamyDevice) async throws {
         guard let client = AccountSync.shared.client else { return }
-        try await client.mutation("play:send", with: ["targetDeviceId": device.deviceId, "fromDeviceId": DeviceDirectory.thisDeviceID,
+        try await client.callVoid("play:send", args: ["targetDeviceId": device.deviceId, "fromDeviceId": DeviceDirectory.thisDeviceID,
                                                       "title": title, "url": url.absoluteString])
     }
 
@@ -168,15 +165,11 @@ final class DeviceDirectory {
     /// Watches for requests to this device, starting again after a failure (see `DeviceDirectory.watchDevices`).
     private static func watchRequests() {
         guard let client = AccountSync.shared.client else { return }
-        subscription = client.subscribe(to: "play:pending", with: ["deviceId": DeviceDirectory.thisDeviceID], yielding: [Request].self)
-            .receive(on: DispatchQueue.main)
-            .sink(receiveCompletion: { _ in
-                MainActor.assumeIsolated { AccountSync.shared.retrySoon { watchRequests() } }
-            }, receiveValue: { requests in
-                MainActor.assumeIsolated {
-                    for request in requests { handle(id: request.id, url: URL(string: request.url)) }
-                }
-            })
+        subscription = client.subscribe(to: "play:pending", args: ["deviceId": DeviceDirectory.thisDeviceID], onUpdate: { (requests: [Request]) in
+            for request in requests { handle(id: request.id, url: URL(string: request.url)) }
+        }, onError: { _ in
+            AccountSync.shared.retrySoon { watchRequests() }
+        })
     }
 
     /// Opens a request once and clears it from the account.
@@ -184,7 +177,7 @@ final class DeviceDirectory {
         guard !handled.contains(id) else { return }
         handled.insert(id)
         if let url { open?(url) }
-        Task { try? await AccountSync.shared.client?.mutation("play:done", with: ["id": id]) }
+        Task { try? await AccountSync.shared.client?.callVoid("play:done", args: ["id": id]) }
     }
 
     /// Reads a tapped push notification sent by the backend.

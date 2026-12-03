@@ -1,0 +1,21 @@
+[Unit]
+Description=Streamy API
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=streamy-api
+WorkingDirectory=/var/lib/streamy-api
+Environment=ADDR=127.0.0.1:8098
+Environment=DB_PATH=/var/lib/streamy-api/streamy.db
+EnvironmentFile=/etc/streamy-api.env
+ExecStart=/opt/streamy/bin/streamy-api
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -3,9 +3,9 @@ import { ArrowLeft, Check, Copy, Crown, Film, LogIn, LogOut, Pencil, Play, Power
 import { Empty, Modal, Notice, Switch } from "../components/ui";
 import { session, signIn } from "../lib/auth";
 import { DEFAULT_ICE_SERVERS } from "../lib/config";
-import { api, convex } from "../lib/convex";
+import { api, client } from "../lib/client";
 import { ExtensionBridge, extensionVersion, isExtensionOutdated, type ExtensionBridgeStatus, type OverlayAction } from "../lib/extension";
-import { useConvexQuery, useLatest, useTicker, useTitle } from "../lib/hooks";
+import { useLiveQuery, useLatest, useTicker, useTitle } from "../lib/hooks";
 import { detectMedia, formatClock, normalizeURL } from "../lib/media";
 import {
   PlaybackSync,
@@ -98,7 +98,7 @@ function SignInGate({ code }: { code: string }) {
 
 function NameGate({ code, name, setName, onContinue }: { code: string; name: string; setName: (v: string) => void; onContinue: () => void }) {
   useTitle(`Join ${code}`);
-  const preview = useConvexQuery(api.watchParty.preview, { code }, true);
+  const preview = useLiveQuery(api.watchParty.preview, { code }, true);
   const party = preview.data as { title?: string; hostName?: string } | null | undefined;
   return (
     <div className="center-screen">
@@ -161,10 +161,10 @@ function Room({ code, name }: { code: string; name: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const stateQuery = useConvexQuery(api.watchParty.state, joined && !ended ? { code, peerId } : null, true);
+  const stateQuery = useLiveQuery(api.watchParty.state, joined && !ended ? { code, peerId } : null, true);
   const state = stateQuery.data as PartyState | null | undefined;
-  const messagesQuery = useConvexQuery(api.watchParty.messages, joined && !ended ? { code, peerId } : null, true);
-  const signalsQuery = useConvexQuery(api.watchParty.signals, joined && !ended ? { code, peerId } : null, true);
+  const messagesQuery = useLiveQuery(api.watchParty.messages, joined && !ended ? { code, peerId } : null, true);
+  const signalsQuery = useLiveQuery(api.watchParty.signals, joined && !ended ? { code, peerId } : null, true);
 
   useEffect(() => {
     if (stateQuery.error && ENDED.test(stateQuery.error)) setEnded(true);
@@ -193,8 +193,14 @@ function Room({ code, name }: { code: string; name: string }) {
         canControl: () => canControlRef.current,
         send: (next) => {
           const baseVersion = stateRef.current?.party.stateVersion;
-          void convex
-            .mutation(api.watchParty.syncPlayback, { code, peerId, baseVersion, ...next })
+          void client
+            .callFast(api.watchParty.syncPlayback, {
+              code,
+              peerId,
+              baseVersion,
+              ...next,
+              clientUpdatedAt: Math.round(Date.now() + clock.offset),
+            })
             .catch((error) => toast(errorMessage(error), "error"));
         },
         denied: () => toast("Only the host can control playback in this party.", "info"),
@@ -265,7 +271,7 @@ function Room({ code, name }: { code: string; name: string }) {
       const adapter = adapterRef.current;
       const reportedPositionSec = adapter ? adapter.currentTime() : sync.target();
       const reportedPlaying = adapter ? !adapter.paused() : (sync.authority()?.isPlaying ?? false);
-      void convex.mutation(api.watchParty.heartbeat, { code, peerId, reportedPositionSec, reportedPlaying }).catch(() => {});
+      void client.mutation(api.watchParty.heartbeat, { code, peerId, reportedPositionSec, reportedPlaying }).catch(() => {});
     };
     beat();
     const id = setInterval(beat, 5000);
@@ -279,7 +285,7 @@ function Room({ code, name }: { code: string; name: string }) {
     voiceJoining.current = false;
     voiceRef.current?.leave();
     try {
-      await convex.mutation(api.watchParty.leave, { code, peerId });
+      await client.mutation(api.watchParty.leave, { code, peerId });
     } catch {
       /* already gone */
     }
@@ -291,7 +297,7 @@ function Room({ code, name }: { code: string; name: string }) {
   useEffect(
     () => () => {
       if (location.pathname.toUpperCase() !== `/PARTY/${code}`) {
-        void convex.mutation(api.watchParty.leave, { code, peerId }).catch(() => {});
+        void client.mutation(api.watchParty.leave, { code, peerId }).catch(() => {});
         rememberPeer(code, peerId, false);
       }
     },
@@ -329,7 +335,7 @@ function Room({ code, name }: { code: string; name: string }) {
   const mesh = useCallback(() => {
     voiceRef.current ??= new VoiceMesh(
       peerId,
-      (toPeerId, kind, payload) => convex.mutation(api.watchParty.sendSignal, { code, fromPeerId: peerId, toPeerId, kind, payload }),
+      (toPeerId, kind, payload) => client.mutation(api.watchParty.sendSignal, { code, fromPeerId: peerId, toPeerId, kind, payload }),
       setVoice,
       DEFAULT_ICE_SERVERS,
     );
@@ -379,11 +385,11 @@ function Room({ code, name }: { code: string; name: string }) {
       handled.current.add(signal.id);
       current.handleSignal(signal);
     }
-    void convex.mutation(api.watchParty.ackSignals, { code, peerId, signalIds: fresh.map((s) => s.id) }).catch(() => {});
+    void client.mutation(api.watchParty.ackSignals, { code, peerId, signalIds: fresh.map((s) => s.id) }).catch(() => {});
   }, [signalsQuery.data, code, peerId, voiceActive]);
 
   const setVoiceState = (voiceJoined: boolean, voiceMuted: boolean) =>
-    convex.mutation(api.watchParty.setVoiceState, { code, peerId, voiceJoined, voiceMuted });
+    client.mutation(api.watchParty.setVoiceState, { code, peerId, voiceJoined, voiceMuted });
 
   const joinVoice = async () => {
     if (voiceJoining.current || partyGone) return;
@@ -464,7 +470,7 @@ function Room({ code, name }: { code: string; name: string }) {
   const [chatError, setChatError] = useState<string | undefined>();
   const sendMessage = async (body: string, kind = "chat") => {
     try {
-      await convex.mutation(api.watchParty.sendMessage, { code, peerId, body, kind });
+      await client.mutation(api.watchParty.sendMessage, { code, peerId, body, kind });
       setChatError(undefined);
     } catch (error) {
       setChatError(errorMessage(error));
@@ -524,11 +530,11 @@ function Room({ code, name }: { code: string; name: string }) {
   const [changing, setChanging] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const setAllowControl = (allow: boolean) =>
-    convex
+    client
       .mutation(api.watchParty.updateSettings, { code, peerId, allowParticipantControl: allow })
       .catch((error) => toast(errorMessage(error), "error"));
   const makeHost = (member: Member) =>
-    convex
+    client
       .mutation(api.watchParty.updateSettings, { code, peerId, newHostPeerId: member.peerId })
       .then(() => toast(`${member.displayName} is now the host.`, "success"))
       .catch((error) => toast(errorMessage(error), "error"));
@@ -536,7 +542,7 @@ function Room({ code, name }: { code: string; name: string }) {
     try {
       voiceJoining.current = false;
       voiceRef.current?.leave();
-      await convex.mutation(api.watchParty.end, { code, peerId });
+      await client.mutation(api.watchParty.end, { code, peerId });
       rememberPeer(code, peerId, false);
       toast("Party ended for everyone.");
       navigate("/party");
@@ -737,7 +743,7 @@ function Room({ code, name }: { code: string; name: string }) {
             const service = serviceForURL(mediaUrl)?.id ?? (detected.kind === "youtube" ? "youtube" : undefined);
             const posterUrl = detected.kind === "youtube" ? `https://i.ytimg.com/vi/${detected.videoId}/hqdefault.jpg` : undefined;
             // service and posterUrl always replace the old ones; undefined (a direct video) clears stale metadata.
-            const res = (await convex.mutation(api.watchParty.syncPlayback, {
+            const res = (await client.mutation(api.watchParty.syncPlayback, {
               code,
               peerId,
               baseVersion: party.stateVersion,

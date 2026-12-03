@@ -101,14 +101,16 @@ private struct SharedVideo {
         }
         let edit: [String: Any] = ["type": "WatchlistItem", "itemId": id.uuidString, "data": String(decoding: payload, as: UTF8.self),
                                    "deleted": false, "modified": now.timeIntervalSince1970 * 1000]
-        var request = URLRequest(url: api.appendingPathComponent("api/mutation"))
+        var request = URLRequest(url: api.appendingPathComponent("v1/rpc"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["path": "sync:push", "args": ["items": [edit]], "format": "json"])
-        struct Reply: Decodable { let status: String; let errorMessage: String? }
-        let (data, _) = try await URLSession.shared.data(for: request)
-        let reply = try JSONDecoder().decode(Reply.self, from: data)
-        if reply.status != "success" { throw ShareError(reply.errorMessage ?? "Couldn't save to your watchlist.") }
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["fn": "sync:push", "args": ["items": [edit]]])
+        struct Failure: Decodable { let error: String }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw ShareError((try? JSONDecoder().decode(Failure.self, from: data))?.error ?? "Couldn't save to your watchlist.")
+        }
     }
 }

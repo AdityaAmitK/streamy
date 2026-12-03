@@ -1,5 +1,4 @@
 import Combine
-import ConvexMobile
 import Foundation
 import Observation
 import os
@@ -35,23 +34,7 @@ import os
     func resetSynced()
 }
 
-/// The Convex client is driven by its own Rust runtime and is safe to call from any task.
-extension ConvexClient: @unchecked @retroactive Sendable {}
-
-/// Hands the Streamy account's access token to Convex and renews it when Convex asks.
-final class StreamyConvexAuth: AuthProvider, @unchecked Sendable {
-    struct SignedOut: LocalizedError { var errorDescription: String? { "Not signed in." } }
-    func login(onIdToken: @Sendable @escaping (String?) -> Void) async throws -> String { try await token() }
-    func loginFromCache(onIdToken: @Sendable @escaping (String?) -> Void) async throws -> String { try await token() }
-    func logout() async throws {}
-    func extractIdToken(from authResult: String) -> String { authResult }
-    private func token() async throws -> String {
-        guard let token = await StreamyAccount.shared.validAccessToken() else { throw SignedOut() }
-        return token
-    }
-}
-
-/// The Streamy account (Convex) is the only home of the watchlist, history, followed series, synced settings and the
+/// The Streamy account (Streamy's backend) is the only home of the watchlist, history, followed series, synced settings and the
 /// device list. Each store keeps a local JSON copy so the app opens instantly and works offline; this keeps that copy
 /// in step with the account in both directions, live while the app runs.
 @MainActor @Observable
@@ -65,9 +48,7 @@ final class AccountSync {
     /// True from sign-in until this account's data has arrived (or loading gave up), so the app waits for it.
     private(set) var isLoading = false
 
-    @ObservationIgnored let client: ConvexClientWithAuth<String>? = StreamyRelay.apiURL.map {
-        ConvexClientWithAuth(deploymentUrl: $0.absoluteString, authProvider: StreamyConvexAuth())
-    }
+    @ObservationIgnored let client: StreamyBackendClient? = StreamyRelay.apiURL.map { StreamyBackendClient(baseURL: $0) }
     @ObservationIgnored private var sources: [String: SyncSource] = [:]
     @ObservationIgnored private var account: String?
     @ObservationIgnored private var changes: AnyCancellable?
@@ -102,7 +83,7 @@ final class AccountSync {
         guard id != account else { return }
         stop()
         account = id
-        guard let id, let client else {
+        guard let id, client != nil else {
             status = "Signed out"
             SyncChanges.handler = nil
             return
@@ -127,10 +108,10 @@ final class AccountSync {
             self.isLoading = false
             if self.status == "Connecting…" { self.status = "Waiting for a connection" }
         }
-        if case .failure(let error) = await client.loginFromCache() {
+        if await StreamyAccount.shared.validAccessToken() == nil {
             // Offline at launch or the session couldn't be renewed: nothing can sync yet, so try again shortly
             // instead of running unauthenticated for the rest of the session.
-            Self.log.error("Convex sign-in failed: \(error.localizedDescription, privacy: .public)")
+            Self.log.error("Account sign-in failed: no valid session")
             guard account == id else { return }
             loadingTimeout?.cancel()
             isLoading = false
@@ -192,7 +173,7 @@ final class AccountSync {
         retryTask?.cancel()
         isRunning = false
         isLoading = false
-        if account != nil { Task { [client] in await client?.logout() } }
+        client?.disconnect()
     }
 
     /// Runs `action` after a short pause if the same account is still connected. Live subscriptions end on their
@@ -221,20 +202,15 @@ final class AccountSync {
     private func subscribe(after cursor: Double) {
         guard let client, subscribedCursor != cursor else { return }
         subscribedCursor = cursor
-        changes = client.subscribe(to: "sync:changes", with: ["since": cursor], yielding: [Change].self)
-            .receive(on: DispatchQueue.main)
-            .sink(receiveCompletion: { [weak self] completion in
-                guard case .failure(let error) = completion else { return }
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    Self.log.error("Sync feed ended: \(error.localizedDescription, privacy: .public)")
-                    self.status = "Sync error: \(error.localizedDescription)"
-                    self.subscribedCursor = nil
-                    self.retrySoon { self.subscribe(after: UserDefaults.standard.double(forKey: Self.cursorKey)) }
-                }
-            }, receiveValue: { [weak self] page in
-                MainActor.assumeIsolated { self?.apply(page) }
-            })
+        changes = client.subscribe(to: "sync:changes", args: ["since": cursor], onUpdate: { [weak self] (page: [Change]) in
+            self?.apply(page)
+        }, onError: { [weak self] error in
+            guard let self else { return }
+            Self.log.error("Sync feed ended: \(error.localizedDescription, privacy: .public)")
+            self.status = "Sync error: \(error.localizedDescription)"
+            self.subscribedCursor = nil
+            self.retrySoon { self.subscribe(after: UserDefaults.standard.double(forKey: Self.cursorKey)) }
+        })
     }
 
     private func apply(_ page: [Change]) {
@@ -307,11 +283,11 @@ final class AccountSync {
         }
         let queue = pending
         guard !queue.isEmpty else { return }
-        var items: [ConvexEncodable?] = []
+        var items: [Any] = []
         for key in queue {
             let parts = key.split(separator: Self.separator, maxSplits: 1).map(String.init)
             guard parts.count == 2, let source = sources[parts[0]] else { continue }
-            let entry: [String: ConvexEncodable?]
+            let entry: [String: Any]
             if let payload = source.syncPayload(for: parts[1]) {
                 entry = ["type": parts[0], "itemId": parts[1], "data": String(decoding: payload.data, as: UTF8.self),
                          "deleted": false, "modified": payload.modified.timeIntervalSince1970 * 1000]
@@ -323,7 +299,7 @@ final class AccountSync {
         }
         do {
             for start in stride(from: 0, to: items.count, by: 100) {
-                try await client.mutation("sync:push", with: ["items": Array(items[start..<min(start + 100, items.count)])])
+                try await client.callVoid("sync:push", args: ["items": Array(items[start..<min(start + 100, items.count)])])
             }
             let sent = Set(queue)
             let edited = editedDuringPush

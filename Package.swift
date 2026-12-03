@@ -8,14 +8,12 @@ let package = Package(
         .executable(name: "Streamy", targets: ["Streamy"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/get-convex/convex-swift", exact: "0.8.2"),
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.7.1"),
     ],
     targets: [
         .executableTarget(
             name: "Streamy",
             dependencies: [
-                .product(name: "ConvexMobile", package: "convex-swift"),
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             path: "Sources/Streamy",

@@ -1,21 +1,21 @@
 import { useEffect, useState } from "react";
 import { MonitorPlay, PartyPopper, Play, X } from "lucide-react";
 import { openExternal, startPartyWith } from "../lib/actions";
-import { api, convex, deviceId, type PlayRequest } from "../lib/convex";
-import { useConvexQuery } from "../lib/hooks";
+import { api, client, deviceId, type PlayRequest } from "../lib/client";
+import { useLiveQuery } from "../lib/hooks";
 import { serviceForURL } from "../lib/services";
 import { navigate } from "../lib/router";
 import { ServiceBadge } from "./ui";
 
 /** Shows titles sent from Streamy on Mac or iOS with "Play On → this browser". */
 export function PlayRequests() {
-  const pending = useConvexQuery(api.play.pending, { deviceId: deviceId() }, true);
+  const pending = useLiveQuery(api.play.pending, { deviceId: deviceId() }, true);
   const [handled, setHandled] = useState<Set<string>>(new Set());
   const request = (pending.data ?? []).find((r: PlayRequest) => !handled.has(r.id));
 
   const finish = (r: PlayRequest) => {
     setHandled((prev) => new Set(prev).add(r.id));
-    void convex.mutation(api.play.done, { id: r.id }).catch(() => {});
+    void client.mutation(api.play.done, { id: r.id }).catch(() => {});
   };
 
   // A party invite opens straight in this tab.

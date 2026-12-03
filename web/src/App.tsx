@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { Compass } from "lucide-react";
 import { CommandPalette } from "./components/CommandPalette";
+import { PhoneVerificationGate } from "./components/PhoneVerification";
 import { PlayRequests } from "./components/PlayRequests";
 import { Shell } from "./components/Shell";
 import { Empty, Toasts } from "./components/ui";
@@ -10,6 +11,7 @@ import { AuthCallback } from "./views/AuthCallback";
 import { Download } from "./views/Download";
 import { Home } from "./views/Home";
 import { History, Watchlist } from "./views/Library";
+import { NativeAuth } from "./views/NativeAuth";
 import { PartyLobby } from "./views/PartyLobby";
 import { PartyRoom } from "./views/PartyRoom";
 import { Search } from "./views/Search";
@@ -49,7 +51,18 @@ function NotFound() {
 
 export function App() {
   const { path } = useLocation();
-  useEffect(() => startSync(), []);
+  const nativeBridge = path === "/auth/native";
+  useEffect(() => (nativeBridge ? undefined : startSync()), [nativeBridge]);
+
+  // The Mac/iOS sign-in bridge renders on its own, without the app chrome.
+  if (nativeBridge) {
+    return (
+      <>
+        <NativeAuth />
+        <Toasts />
+      </>
+    );
+  }
 
   let page: ReactNode = <NotFound />;
   let params: Record<string, string> = {};
@@ -65,6 +78,7 @@ export function App() {
   return (
     <Shell>
       <PlayRequests />
+      <PhoneVerificationGate />
       <ParamsProvider value={params} key={path.startsWith("/party/") || path.startsWith("/title/") ? path : undefined}>
         {page}
       </ParamsProvider>

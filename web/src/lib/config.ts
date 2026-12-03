@@ -1,6 +1,7 @@
 export const SITE_URL = "https://streamy.adityakinjawadekar.com";
-export const RELAY_URL = "https://streamy-site.adityakinjawadekar.com";
-export const CONVEX_URL = "https://streamy-api.adityakinjawadekar.com";
+/** Streamy's Go backend: auth config, RPC, the live WebSocket and the catalog relays. */
+export const API_URL = "https://streamy-api.adityakinjawadekar.com";
+export const WS_URL = API_URL.replace(/^http/, "ws") + "/v1/ws";
 export const TMDB_IMAGE = "https://image.tmdb.org/t/p";
 
 export const isLocalhost = typeof location !== "undefined" && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);

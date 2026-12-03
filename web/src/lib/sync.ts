@@ -1,5 +1,5 @@
 import { currentSessionEpoch, session } from "./auth";
-import { api, convex, errorMessage, whileAuthenticated, type SyncChange } from "./convex";
+import { api, client, errorMessage, whileAuthenticated, type SyncChange } from "./client";
 import { Store } from "./store";
 import { readJSON, uuid, writeJSON } from "./storage";
 
@@ -193,7 +193,7 @@ function subscribe() {
   const feedOwner = owner;
   const feedEpoch = currentSessionEpoch();
   const stale = () => owner !== feedOwner || currentSessionEpoch() !== feedEpoch;
-  const sub = convex.onUpdate(
+  const sub = client.onUpdate(
     api.sync.changes,
     { since },
     (page) => {
@@ -251,7 +251,7 @@ async function push() {
   try {
     for (let start = 0; start < items.length; start += 100) {
       if (switched()) return;
-      await convex.mutation(api.sync.push, { items: items.slice(start, start + 100) });
+      await client.mutation(api.sync.push, { items: items.slice(start, start + 100) });
     }
     if (switched()) return;
     // Re-read shared storage before clearing so edits saved by another tab whose storage event hasn't fired yet are never lost.

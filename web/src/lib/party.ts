@@ -1,5 +1,5 @@
 import { DEFAULT_ICE_SERVERS, shareOrigin } from "./config";
-import { api, convex, errorMessage } from "./convex";
+import { api, client, errorMessage } from "./client";
 import { Store } from "./store";
 import { randomId } from "./storage";
 
@@ -114,11 +114,15 @@ export function targetPosition(playback: Playback, clockOffsetMs: number, at = D
  */
 export class ServerClock {
   private samples: { offset: number; at: number }[] = [];
-  offset = 0;
+  private fallback = 0;
+  /** Server minus local clock (ms): the socket's RTT-compensated estimate once calibrated, else query samples. */
+  get offset(): number {
+    return client.clockCalibrated ? client.clockOffsetMs : this.fallback;
+  }
   sample(serverNow: number) {
     const now = Date.now();
     this.samples = [...this.samples.filter((s) => now - s.at < 60_000), { offset: serverNow - now, at: now }].slice(-12);
-    this.offset = Math.max(...this.samples.map((s) => s.offset));
+    this.fallback = Math.max(...this.samples.map((s) => s.offset));
   }
 }
 
@@ -141,6 +145,17 @@ export type LocalEvent = "play" | "pause" | "seek" | "rate";
 
 export const DRIFT_LIMIT_SEC = 1.5;
 const SUPPRESS_MS = 1200;
+/** Local-only drift check cadence (reads the player, no network). */
+const TICK_MS = 250;
+/** Drift above this is corrected by a gentle playbackRate nudge instead of a seek. */
+const NUDGE_START_SEC = 0.08;
+/** Hysteresis: once nudging, keep going until drift is back within this. */
+const NUDGE_STOP_SEC = 0.04;
+const NUDGE_MAX = 0.08;
+const NUDGE_MIN = 0.03;
+const NUDGE_GAIN = 0.25;
+/** Rate events this soon after our own nudge are the player catching up with it, not the user. */
+const NUDGE_ECHO_MS = 1500;
 
 /**
  * Keeps a local player on the party's shared playback state. Remote state is applied with an echo guard: events the
@@ -154,6 +169,10 @@ export class PlaybackSync {
   private optimistic: Playback | null = null;
   private suppressUntil = 0;
   private autoPlayAt = 0;
+  /** True while the player runs at a nudged rate; such rate changes are ours and never shared. */
+  private nudgingRate = false;
+  private nudgeRate = 0;
+  private nudgeAt = 0;
   private timer: ReturnType<typeof setInterval>;
 
   constructor(
@@ -164,7 +183,7 @@ export class PlaybackSync {
       denied: () => void;
     },
   ) {
-    this.timer = setInterval(() => this.apply(), 1000);
+    this.timer = setInterval(() => this.apply(), TICK_MS);
   }
 
   destroy() {
@@ -174,6 +193,7 @@ export class PlaybackSync {
 
   attach(adapter: PlayerAdapter | null) {
     this.adapter = adapter;
+    this.nudgingRate = false;
     this.needsGesture.set(false);
     if (adapter) this.apply(true);
   }
@@ -229,12 +249,23 @@ export class PlaybackSync {
     const target = targetPosition(authority, this.clock.offset);
     const duration = adapter.duration();
     const clamped = duration > 0 ? Math.min(target, Math.max(0, duration - 0.25)) : target;
-    const limit = adapter.buffering?.() ? DRIFT_LIMIT_SEC * 4 : DRIFT_LIMIT_SEC;
-    if (Math.abs(adapter.currentTime() - clamped) > limit) {
+    const buffering = !!adapter.buffering?.();
+    const limit = buffering ? DRIFT_LIMIT_SEC * 4 : DRIFT_LIMIT_SEC;
+    const drift = clamped - adapter.currentTime();
+    const absDrift = Math.abs(drift);
+    const running = authority.isPlaying && !adapter.paused() && !buffering;
+    if (absDrift > limit) {
       this.suppress();
       adapter.seek(clamped);
-    }
-    if (Math.abs(adapter.rate() - authority.playbackRate) > 0.01) {
+      this.setNudge(adapter, null, authority.playbackRate);
+    } else if (running && (absDrift > NUDGE_START_SEC || (this.nudgingRate && absDrift > NUDGE_STOP_SEC))) {
+      // Smooth catch-up: speed up / slow down slightly instead of a visible seek.
+      const sign = Math.sign(drift);
+      const delta = sign * Math.max(NUDGE_MIN, Math.min(NUDGE_MAX, absDrift * NUDGE_GAIN));
+      this.setNudge(adapter, Number((authority.playbackRate * (1 + delta)).toFixed(3)), authority.playbackRate);
+    } else if (this.nudgingRate) {
+      this.setNudge(adapter, null, authority.playbackRate);
+    } else if (Date.now() - this.nudgeAt >= NUDGE_ECHO_MS && Math.abs(adapter.rate() - authority.playbackRate) > 0.01) {
       this.suppress();
       adapter.setRate(authority.playbackRate);
     }
@@ -249,6 +280,22 @@ export class PlaybackSync {
     }
   }
 
+  /** Applies a nudged rate, or (`rate` null) restores the shared rate. Only touches the player when it changes. */
+  private setNudge(adapter: PlayerAdapter, rate: number | null, base: number) {
+    if (rate === null) {
+      if (!this.nudgingRate) return;
+      this.nudgingRate = false;
+      this.nudgeAt = Date.now();
+      adapter.setRate(base);
+      return;
+    }
+    if (this.nudgingRate && this.nudgeRate === rate) return;
+    this.nudgingRate = true;
+    this.nudgeRate = rate;
+    this.nudgeAt = Date.now();
+    adapter.setRate(rate);
+  }
+
   /** A player reported a change. Sends it if it really diverges from the party, or reverts it if not allowed. */
   local(event: LocalEvent) {
     const adapter = this.adapter;
@@ -256,6 +303,14 @@ export class PlaybackSync {
     if (!adapter || !authority || Date.now() < this.suppressUntil) return;
     // A browser that blocks autoplay pauses the player itself; that pause must never reach everyone else.
     if (event === "pause" && (this.needsGesture.get() || Date.now() - this.autoPlayAt < 3000)) return;
+    // Our own micro-nudges (and the restore after one) must never be echoed as a user rate change.
+    // A real user speed change (1.25×, 0.75×…) is far outside the nudge band, so it still goes through.
+    if (
+      event === "rate" &&
+      (this.nudgingRate || Date.now() - this.nudgeAt < NUDGE_ECHO_MS) &&
+      Math.abs(adapter.rate() / authority.playbackRate - 1) <= NUDGE_MAX + 0.005
+    )
+      return;
     const isPlaying = !adapter.paused();
     const positionSec = adapter.currentTime();
     const playbackRate = adapter.rate();
@@ -326,7 +381,7 @@ export function newPeerId() {
 /** TURN/STUN servers for voice from `watchParty:getIceServers`, falling back to public STUN. */
 export async function fetchIceServers(): Promise<RTCIceServer[]> {
   try {
-    const result = (await convex.action(api.watchParty.getIceServers, {})) as RTCIceServer[] | { iceServers?: RTCIceServer[] } | null;
+    const result = (await client.action(api.watchParty.getIceServers, {})) as RTCIceServer[] | { iceServers?: RTCIceServer[] } | null;
     const servers = Array.isArray(result) ? result : result?.iceServers;
     if (servers?.length) return servers;
   } catch (error) {
@@ -350,13 +405,13 @@ export async function createParty(input: {
   for (const k of Object.keys(args)) if (args[k] === undefined || args[k] === "") delete args[k];
   args.title = input.title || "Watch party";
   args.mediaUrl = input.mediaUrl;
-  const result = await convex.mutation(api.watchParty.create, args);
+  const result = await client.mutation(api.watchParty.create, args);
   rememberPeer(result.code, result.peerId ?? input.peerId, true);
   return result;
 }
 
 export async function joinParty(code: string, peerId: string, displayName: string) {
-  const result = await convex.mutation(api.watchParty.join, { code, peerId, displayName, platform: "web" });
+  const result = await client.mutation(api.watchParty.join, { code, peerId, displayName, platform: "web" });
   rememberPeer(result.code ?? code, result.peerId ?? peerId, true);
   return result as { partyId: string; code: string; peerId: string };
 }

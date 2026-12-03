@@ -9,7 +9,7 @@ import AppKit
 import UIKit
 #endif
 
-/// The person's Streamy account (WorkOS AuthKit through Streamy's backend). Signing in is optional for now; the
+/// The person's Streamy account (Firebase sign-in through Streamy's web bridge and backend). Signing in is optional for now; the
 /// session's refresh token stays in this device's Keychain and access tokens are renewed as they expire.
 @MainActor @Observable
 final class StreamyAccount {
@@ -17,6 +17,7 @@ final class StreamyAccount {
         let id: String
         let email: String
         let name: String?
+        var phoneNumber: String?
         var displayName: String { name?.isEmpty == false ? name! : email }
     }
 
@@ -45,28 +46,24 @@ final class StreamyAccount {
         error = nil
         defer { isSigningIn = false }
         do {
-            struct Config: Decodable { let clientId: String; let redirectUri: String }
-            let config: Config = try await get(base.appendingPathComponent("auth/config"))
+            struct Config: Decodable { let webAuthUrl: String }
+            let config: Config = try await get(base.appendingPathComponent("v1/auth/config"))
             let verifier = Self.randomString()
             let state = Self.randomString()
-            var components = URLComponents(string: "https://api.workos.com/user_management/authorize")!
-            components.queryItems = [
-                URLQueryItem(name: "response_type", value: "code"),
-                URLQueryItem(name: "client_id", value: config.clientId),
-                URLQueryItem(name: "redirect_uri", value: config.redirectUri),
-                // Straight to Google, which WorkOS asks to show its account picker (prompt=select_account) every time. Going
-                // through the AuthKit page instead reuses its last session and signs the previous account straight back in.
-                URLQueryItem(name: "provider", value: "GoogleOAuth"),
-                URLQueryItem(name: "code_challenge", value: Self.challenge(for: verifier)),
-                URLQueryItem(name: "code_challenge_method", value: "S256"),
+            // The web bridge signs in with Firebase (Google, plus phone verification when the backend asks for it) and
+            // comes back to streamy://auth/callback with a one-time code for this verifier.
+            guard var components = URLComponents(string: config.webAuthUrl) else { throw AccountError("Sign-in isn’t available right now.") }
+            components.queryItems = (components.queryItems ?? []) + [
                 URLQueryItem(name: "state", value: state),
+                URLQueryItem(name: "challenge", value: Self.challenge(for: verifier)),
             ]
-            let callback = try await authenticate(at: components.url!)
+            guard let authURL = components.url else { throw AccountError("Sign-in isn’t available right now.") }
+            let callback = try await authenticate(at: authURL)
             let returned = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
             func value(_ name: String) -> String? { returned.first { $0.name == name }?.value }
             if let failure = value("error") { throw AccountError(value("error_description") ?? failure) }
             guard value("state") == state, let code = value("code") else { throw AccountError("Sign-in was interrupted. Try again.") }
-            let session: StoredSession = try await post(base.appendingPathComponent("auth/token"),
+            let session: StoredSession = try await post(base.appendingPathComponent("v1/auth/token"),
                                                         body: ["code": code, "codeVerifier": verifier])
             save(session)
             await registerUser()
@@ -109,7 +106,7 @@ final class StreamyAccount {
         guard let base = StreamyRelay.baseURL, let stored = Keychain.read(),
               let saved = try? JSONDecoder().decode(StoredSession.self, from: stored) else { return nil }
         do {
-            let session: StoredSession = try await post(base.appendingPathComponent("auth/refresh"),
+            let session: StoredSession = try await post(base.appendingPathComponent("v1/auth/refresh"),
                                                         body: ["refreshToken": saved.refreshToken])
             save(session)
             return session.accessToken
@@ -134,16 +131,17 @@ final class StreamyAccount {
         guard let api = StreamyRelay.apiURL, let token = await validAccessToken(), let user else { return }
         var arguments: [String: String] = ["email": user.email]
         if let name = user.name { arguments["name"] = name }
-        var request = URLRequest(url: api.appendingPathComponent("api/mutation"))
+        var request = URLRequest(url: api.appendingPathComponent("v1/rpc"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: ["path": "users:store", "args": arguments, "format": "json"])
-        struct Reply: Decodable { let status: String; let errorMessage: String? }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["fn": "users:store", "args": arguments])
         do {
-            let (data, _) = try await URLSession.shared.data(for: request)
-            let reply = try JSONDecoder().decode(Reply.self, from: data)
-            if reply.status != "success" { error = reply.errorMessage ?? "Your account couldn't be saved." }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if !(200..<300).contains(status) {
+                error = (try? JSONDecoder().decode(ErrorReply.self, from: data))?.error ?? "Your account couldn't be saved."
+            }
         } catch {
             self.error = "Your account couldn't be saved: \(error.localizedDescription)"
         }

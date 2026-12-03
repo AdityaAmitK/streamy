@@ -2,9 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { ArrowUpCircle, CheckCircle2, Clapperboard, Link2, LogIn, PartyPopper, Puzzle, Users } from "lucide-react";
 import { Notice, ServiceBadge, Switch } from "../components/ui";
 import { session, signIn } from "../lib/auth";
-import { api } from "../lib/convex";
+import { api } from "../lib/client";
 import { LATEST_EXTENSION_VERSION, extensionVersion, isExtensionOutdated } from "../lib/extension";
-import { useConvexQuery, useDebounced, useTitle } from "../lib/hooks";
+import { useLiveQuery, useDebounced, useTitle } from "../lib/hooks";
 import { detectMedia, formatClock, normalizeURL } from "../lib/media";
 import { createParty, errorMessage, newPeerId, normalizeCode } from "../lib/party";
 import { displayName } from "../lib/prefs";
@@ -46,7 +46,7 @@ export function PartyLobby() {
   const debouncedUrl = useDebounced(mediaUrl, 400);
   const cleanCode = normalizeCode(code);
   const debouncedCode = useDebounced(cleanCode, 350);
-  const preview = useConvexQuery(api.watchParty.preview, debouncedCode.length === 6 ? { code: debouncedCode } : null, true);
+  const preview = useLiveQuery(api.watchParty.preview, debouncedCode.length === 6 ? { code: debouncedCode } : null, true);
 
   useEffect(() => {
     if (!name && user?.name) setName(user.name);

@@ -2,8 +2,8 @@ import { useState } from "react";
 import { LogIn, LogOut, Moon, Sun, Trash2, UserRound } from "lucide-react";
 import { Avatar, Notice, PlatformIcon, Switch, platformLabel } from "../components/ui";
 import { session, signIn, signOut } from "../lib/auth";
-import { api, convex, deviceId, errorMessage, type Device } from "../lib/convex";
-import { useConvexQuery, useTitle } from "../lib/hooks";
+import { api, client, deviceId, errorMessage, type Device } from "../lib/client";
+import { useLiveQuery, useTitle } from "../lib/hooks";
 import { relativeTime } from "../lib/media";
 import { COUNTRIES, country, countryName, displayName, theme } from "../lib/prefs";
 import { useStore } from "../lib/store";
@@ -17,12 +17,12 @@ export function Settings() {
   const region = useStore(country);
   const mode = useStore(theme);
   const name = useStore(displayName);
-  const devices = useConvexQuery(api.devices.list, user ? {} : null, true);
+  const devices = useLiveQuery(api.devices.list, user ? {} : null, true);
   const [busy, setBusy] = useState(false);
 
   const removeDevice = async (device: Device) => {
     try {
-      await convex.mutation(api.devices.remove, { deviceId: device.deviceId });
+      await client.mutation(api.devices.remove, { deviceId: device.deviceId });
       toast(`Signed out ${device.name}.`, "success");
     } catch (error) {
       toast(errorMessage(error), "error");

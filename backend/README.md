@@ -1,24 +1,45 @@
-# Streamy backend (Convex)
+# Streamy API
 
-The only home of each Streamy account's data, plus the catalog relay for every Streamy app.
+The Go API stores accounts, sync edits, devices, play requests, relay data, and watch parties in SQLite with WAL. A single server process fans out changes over WebSockets and holds WebRTC signals in memory for up to five minutes.
 
-- Accounts: WorkOS AuthKit (Google sign-in). `/auth/*` in `convex/http.ts` exchanges and refreshes tokens.
-- `sync.ts`: watchlist, history, followed series and synced settings, one `syncItems` row per item. Apps push edits
-  (newest `modified` wins) and subscribe to `sync:changes` after the last `seq` they applied.
-- `devices.ts`: every device signed in to an account. `play.ts`: "Play On" requests between them. Open apps
-  subscribe to `play:pending`; `push.ts` wakes closed Apple devices through APNs (`APNS_KEY`, `APNS_KEY_ID`,
-  `APNS_TEAM_ID`). Android and web will use Firebase Cloud Messaging (`pushService: "fcm"`).
-- Catalog relay: holds the TMDB and Movie of the Night keys, so users need none. Movie of the Night responses are
-  cached in `relayCache` (each lookup is paid); TMDB passes straight through with `Cache-Control` for the apps.
-- `GET /tmdb/3/<path>`: the TMDB v3 paths listed in `convex/http.ts`; anything else returns 404.
-- `GET /motn/shows/<movie|tv>/<id>`: Movie of the Night lookups, cached seven days, capped per UTC month by
-  `MOTN_MONTHLY_CAP` (default 900).
+## Build and run locally
 
-Production (self-hosted on VPS): `https://streamy-site.adityakinjawadekar.com` / `https://streamy-api.adityakinjawadekar.com` (set in `Sources/Streamy/Models/StreamyRelay.swift` and `web/src/lib/config.ts`).
+From this directory with Go 1.24 or newer:
 
 ```sh
-npm ci
-npx convex dev --once        # push to the dev deployment
-npx convex deploy -y         # push to production
-npx convex env set --prod --from-file <file>   # TMDB_TOKEN, MOTN_API_KEY, APNS_*, optional MOTN_MONTHLY_CAP
+go mod tidy
+go vet ./...
+go build -o bin/streamy-api ./cmd/server
+./bin/streamy-api
 ```
+
+The default address is `127.0.0.1:8098` and the default database is `./data/streamy.db`. The server creates the database directory. It reads environment variables from the launching process. If you keep local values in `.env`, export them before starting the binary.
+
+| Variable | Purpose |
+| --- | --- |
+| `ADDR`, `DB_PATH` | Listen address and SQLite database path |
+| `WEB_ORIGIN` | Hosted web client origin and base for `/auth/native`. Defaults to `https://streamy.adityakinjawadekar.com`. |
+| `EXTRA_CORS_ORIGINS` | Comma-separated additional browser origins |
+| `FIREBASE_PROJECT_ID`, `FIREBASE_WEB_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_APP_ID` | Firebase app configuration for sign-in and native session refresh |
+| `PHONE_VERIFICATION_ENABLED` | Requires a Firebase phone number claim for protected RPC and WebSocket auth. Defaults to false. |
+| `TMDB_TOKEN` | TMDB read access token |
+| `MOTN_API_KEY`, `MOTN_MONTHLY_CAP` | Movie of the Night key and monthly request cap. Defaults to 900. |
+| `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID` | Optional APNs credentials. Set `APNS_KEY` to the contents of the Apple `.p8` key. |
+| `FIREBASE_SERVICE_ACCOUNT` | Optional Firebase service account JSON or path readable by the service for FCM HTTP v1 |
+| `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` | Optional TURN credentials. Separate multiple URLs with commas. |
+
+## API
+
+- `GET /healthz` returns `{"ok":true}`.
+- `GET /v1/auth/config` serves Firebase settings and the native sign-in URL. The native bridge creates a PKCE-bound code with `POST /v1/auth/native-code`, exchanges it with `POST /v1/auth/token`, and refreshes sessions with `POST /v1/auth/refresh`.
+- `POST /v1/rpc` accepts a Firebase bearer token and a JSON payload of `{"fn":"…","args":{}}`. Successful calls return `{"value":…}`.
+- `GET /v1/ws` upgrades to WebSocket. Send an `auth` frame with a Firebase ID token, then `subscribe` or `unsubscribe` frames with subscription IDs. An `update` frame carries the current value. Send a new `auth` frame with the refreshed Firebase ID token before expiry and a `ping` frame for idle connections.
+- `GET /tmdb/3/…` and `GET /motn/shows/…` proxy the allowlisted catalog and title endpoints.
+
+## Deploy
+
+Build for the server's Linux architecture and install the binary at `/opt/streamy/bin/streamy-api`. Install the systemd unit from `../deploy/streamy-api.service` and put production variables in the root-owned `/etc/streamy-api.env` with mode 0600. Systemd creates the database directory through `StateDirectory`.
+
+Point the DNS record for `streamy-api.adityakinjawadekar.com` to the proxy host and provision the TLS certificate before enabling `../deploy/nginx-streamy-api.conf`. The nginx site terminates TLS and forwards HTTP and WebSocket connections to loopback port 8098. Add the web client hostname to Firebase Authentication's authorized domains and configure the same Firebase project in the web and native clients.
+
+The database starts empty. Existing Convex records require a separate migration if they need to carry over.

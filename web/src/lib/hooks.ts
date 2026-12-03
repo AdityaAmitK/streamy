@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FunctionReference } from "convex/server";
-import { authenticated, convex, errorMessage } from "./convex";
+import { authenticated, client, errorMessage, type FnRef } from "./client";
 import { useStore } from "./store";
 
 export interface AsyncState<T> {
@@ -30,10 +29,9 @@ export function useAsync<T>(run: (() => Promise<T>) | null, deps: unknown[]): As
   return state;
 }
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-/** Live Convex query. Pass `null` args to skip. `requireAuth` waits for a signed-in session. */
-export function useConvexQuery<R>(
-  query: FunctionReference<"query", "public", any, R>,
+/** Live backend query over the WebSocket. Pass `null` args to skip. `requireAuth` waits for a signed-in session. */
+export function useLiveQuery<R>(
+  query: FnRef<"query", R>,
   args: Record<string, unknown> | null,
   requireAuth = false,
 ): { data?: R; error?: string } {
@@ -45,7 +43,7 @@ export function useConvexQuery<R>(
       setState({});
       return;
     }
-    const unsubscribe = convex.onUpdate(
+    const unsubscribe = client.onUpdate(
       query,
       JSON.parse(key),
       (data: R) => setState({ data }),

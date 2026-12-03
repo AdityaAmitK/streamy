@@ -1,0 +1,282 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+	"streamy/backend/internal/auth"
+)
+
+const playLifetime = 10 * time.Minute
+
+type Store struct {
+	DB     *sql.DB
+	Notify func(string)
+	Push   func()
+
+	// Serialize party membership and its in-memory signal queues, including cleanup.
+	partyMu      sync.Mutex
+	signals      map[string][]Signal
+	signalAccess map[string]signalParty
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS users (
+ subject TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
+ email TEXT, name TEXT, last_seen_at INTEGER NOT NULL, sync_seq INTEGER
+);
+CREATE TABLE IF NOT EXISTS sync_items (
+ subject TEXT NOT NULL REFERENCES users(subject), type TEXT NOT NULL, item_id TEXT NOT NULL,
+ data TEXT NOT NULL, deleted INTEGER NOT NULL, modified REAL NOT NULL, seq INTEGER NOT NULL,
+ PRIMARY KEY(subject, type, item_id)
+);
+CREATE INDEX IF NOT EXISTS sync_items_seq ON sync_items(subject, seq);
+CREATE TABLE IF NOT EXISTS devices (
+ device_id TEXT PRIMARY KEY, subject TEXT NOT NULL, name TEXT NOT NULL, model TEXT NOT NULL,
+ platform TEXT NOT NULL, last_seen INTEGER NOT NULL, push_token TEXT, push_service TEXT,
+ push_environment TEXT, push_topic TEXT
+);
+CREATE INDEX IF NOT EXISTS devices_subject ON devices(subject,last_seen DESC);
+CREATE TABLE IF NOT EXISTS play_requests (
+ id TEXT PRIMARY KEY, subject TEXT NOT NULL, target_device_id TEXT NOT NULL REFERENCES devices(device_id) ON DELETE CASCADE,
+ from_device_id TEXT, title TEXT NOT NULL, url TEXT NOT NULL, created_at INTEGER NOT NULL, push_attempted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS play_requests_unpushed ON play_requests(created_at) WHERE push_attempted=0;
+CREATE INDEX IF NOT EXISTS play_requests_target ON play_requests(target_device_id,created_at);
+CREATE INDEX IF NOT EXISTS play_requests_expiry ON play_requests(created_at);
+CREATE TABLE IF NOT EXISTS relay_cache (
+ key TEXT PRIMARY KEY, status INTEGER NOT NULL, body BLOB NOT NULL, expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS relay_cache_expiry ON relay_cache(expires_at);
+CREATE TABLE IF NOT EXISTS relay_usage (
+ service TEXT NOT NULL, month TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(service,month)
+);
+CREATE TABLE IF NOT EXISTS watch_parties (
+ id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, data TEXT NOT NULL,
+ status TEXT GENERATED ALWAYS AS (json_extract(data,'$.status')) VIRTUAL,
+ updated_at INTEGER GENERATED ALWAYS AS (json_extract(data,'$.updatedAt')) VIRTUAL,
+ created_at INTEGER GENERATED ALWAYS AS (json_extract(data,'$.createdAt')) VIRTUAL,
+ ended_at INTEGER GENERATED ALWAYS AS (json_extract(data,'$.endedAt')) VIRTUAL
+);
+CREATE INDEX IF NOT EXISTS watch_parties_ended ON watch_parties(status,ended_at,updated_at);
+CREATE INDEX IF NOT EXISTS watch_parties_created ON watch_parties(status,created_at);
+CREATE TABLE IF NOT EXISTS watch_party_members (
+ id TEXT PRIMARY KEY, party_id TEXT NOT NULL REFERENCES watch_parties(id) ON DELETE CASCADE,
+ peer_id TEXT NOT NULL, data TEXT NOT NULL,
+ last_seen_at INTEGER GENERATED ALWAYS AS (json_extract(data,'$.lastSeenAt')) VIRTUAL,
+ UNIQUE(party_id,peer_id)
+);
+CREATE INDEX IF NOT EXISTS watch_party_members_seen ON watch_party_members(last_seen_at);
+CREATE TABLE IF NOT EXISTS watch_party_messages (
+ id TEXT PRIMARY KEY, party_id TEXT NOT NULL REFERENCES watch_parties(id) ON DELETE CASCADE,
+ data TEXT NOT NULL,
+ created_at INTEGER GENERATED ALWAYS AS (json_extract(data,'$.createdAt')) VIRTUAL
+);
+CREATE INDEX IF NOT EXISTS watch_party_messages_party ON watch_party_messages(party_id,created_at);
+`
+
+func Open(path string) (*Store, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
+		return nil, err
+	}
+	dsn := "file:" + strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(filepath.ToSlash(path)) +
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-64000)&_pragma=temp_store(MEMORY)&_txlock=immediate"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(8)
+	db.SetMaxIdleConns(8)
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{DB: db, signals: make(map[string][]Signal), signalAccess: make(map[string]signalParty)}, nil
+}
+
+type InputError string
+
+func (e InputError) Error() string { return string(e) }
+
+func Decode(raw json.RawMessage, dst any, required ...string) error {
+	if len(raw) == 0 {
+		raw = json.RawMessage("{}")
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return InputError("Expected a JSON object.")
+	}
+	for _, key := range required {
+		if _, ok := fields[key]; !ok {
+			return InputError("Missing " + key + ".")
+		}
+	}
+	for key, value := range fields {
+		if bytes.Equal(value, []byte("null")) {
+			return InputError("Invalid " + key + ".")
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return InputError("Invalid arguments.")
+	}
+	return nil
+}
+
+func (s *Store) Call(ctx context.Context, id auth.Identity, fn string, raw json.RawMessage) (any, error) {
+	if id.Subject == "" {
+		return nil, auth.ErrUnauthenticated
+	}
+	switch {
+	case strings.HasPrefix(fn, "watchParty:"):
+		return s.partyCall(ctx, id.Subject, fn, raw)
+	case strings.HasPrefix(fn, "users:"):
+		return s.users(ctx, id, fn, raw)
+	case strings.HasPrefix(fn, "sync:"):
+		return s.syncItems(ctx, id.Subject, fn, raw)
+	case strings.HasPrefix(fn, "devices:"), strings.HasPrefix(fn, "play:"):
+		return s.devicesAndPlay(ctx, id.Subject, fn, raw)
+	default:
+		return nil, InputError("Unknown function.")
+	}
+}
+
+func (s *Store) publish(topics ...string) {
+	if s.Notify == nil {
+		return
+	}
+	for _, topic := range topics {
+		s.Notify(topic)
+	}
+}
+
+func accountTopic(fn, subject string) string { return fn + "\x00" + subject }
+func partyTopic(fn, code string) string      { return "watchParty:" + fn + "\x00" + code }
+
+func SubscriptionTopic(fn, subject string, raw json.RawMessage) (string, error) {
+	switch fn {
+	case "sync:changes", "devices:list", "play:pending":
+		return accountTopic(fn, subject), nil
+	case "watchParty:preview", "watchParty:state", "watchParty:messages", "watchParty:signals":
+		var args struct{ Code string }
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return "", InputError("Invalid arguments.")
+		}
+		return accountTopic(fn, normalizeCode(args.Code)), nil
+	default:
+		return "", InputError("Unsupported subscription.")
+	}
+}
+
+func newID() string {
+	var b [16]byte
+	// Go's crypto/rand Read always fills its input or terminates the process.
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func nowMS() int64 { return time.Now().UnixMilli() }
+
+type queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+type scanner interface{ Scan(...any) error }
+
+func collect[T any](ctx context.Context, db queryer, scan func(scanner) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]T, 0)
+	for rows.Next() {
+		item, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+func document[T any](row scanner) (T, error) {
+	var raw []byte
+	var result T
+	if err := row.Scan(&raw); err != nil {
+		return result, err
+	}
+	err := json.Unmarshal(raw, &result)
+	return result, err
+}
+
+func (s *Store) transaction(ctx context.Context, run func(*sql.Tx) error) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := run(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) PruneRelay(ctx context.Context) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM relay_cache WHERE key IN
+	 (SELECT key FROM relay_cache WHERE expires_at < ? LIMIT 500)`, nowMS())
+	return err
+}
+
+func (s *Store) PrunePlay(ctx context.Context) error {
+	subjects, err := collect(ctx, s.DB, func(row scanner) (string, error) {
+		var subject string
+		err := row.Scan(&subject)
+		return subject, err
+	}, `DELETE FROM play_requests WHERE id IN
+	 (SELECT id FROM play_requests WHERE created_at < ? LIMIT 500) RETURNING subject`,
+		time.Now().Add(-playLifetime).UnixMilli())
+	if err != nil {
+		return err
+	}
+	seen := make(map[string]bool)
+	for _, subject := range subjects {
+		if !seen[subject] {
+			s.publish(accountTopic("play:pending", subject))
+			seen[subject] = true
+		}
+	}
+	return nil
+}
+
+func IsInputError(err error) bool {
+	var input InputError
+	return errors.As(err, &input)
+}
+
+func execJSON(ctx context.Context, tx *sql.Tx, query string, value any, args ...any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("encode store document: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, query, append([]any{string(data)}, args...)...)
+	return err
+}

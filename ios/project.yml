@@ -13,10 +13,6 @@ settings:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
-packages:
-  ConvexMobile:
-    url: https://github.com/get-convex/convex-swift
-    exactVersion: 0.8.2
 targets:
   StreamyMobile:
     type: application
@@ -47,6 +43,7 @@ targets:
           - StreamingDestinations.swift
           - StreamingService.swift
           - StreamyAccount.swift
+          - StreamyBackendClient.swift
           - StreamyRelay.swift
           - SyncedSettings.swift
           - YouTubeSearch.swift
@@ -90,7 +87,6 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
       - target: StreamyShare
-      - package: ConvexMobile
   # Share → Streamy: saves a shared YouTube video to the account's watchlist without opening the app.
   StreamyShare:
     type: app-extension

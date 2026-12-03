@@ -1,4 +1,4 @@
-import { RELAY_URL, TMDB_IMAGE } from "./config";
+import { API_URL, TMDB_IMAGE } from "./config";
 
 export type MediaType = "movie" | "tv";
 
@@ -51,7 +51,7 @@ const cache = new Map<string, Promise<unknown>>();
 
 async function tmdb<T>(path: string, params: Record<string, string> = {}): Promise<T> {
   const query = new URLSearchParams(params).toString();
-  const url = `${RELAY_URL}/tmdb/3/${path}${query ? `?${query}` : ""}`;
+  const url = `${API_URL}/tmdb/3/${path}${query ? `?${query}` : ""}`;
   const hit = cache.get(url);
   if (hit) return hit as Promise<T>;
   const request = fetch(url).then(async (response) => {
@@ -161,7 +161,7 @@ export async function watchProviders(mediaType: MediaType, id: number, country: 
 
 /** Exact links from Movie of the Night. Each lookup is paid, so call only on an explicit action. */
 export async function exactLinks(mediaType: MediaType, id: number, country: string): Promise<MotnOption[]> {
-  const response = await fetch(`${RELAY_URL}/motn/shows/${encodeURIComponent(`${mediaType}/${id}`)}`);
+  const response = await fetch(`${API_URL}/motn/shows/${encodeURIComponent(`${mediaType}/${id}`)}`);
   if (response.status === 404) return [];
   if (response.status === 429) throw new Error("Direct link lookups are used up for this month. Service search still works.");
   if (!response.ok) throw new Error(`Link lookup failed (${response.status}).`);

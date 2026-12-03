@@ -1,5 +1,5 @@
 /**
- * Full-mesh WebRTC audio over Convex signaling, using the Perfect Negotiation pattern.
+ * Full-mesh WebRTC audio over backend signaling, using the Perfect Negotiation pattern.
  * `public/voice-bridge.html` runs the same logic for the Mac and iOS apps, so every platform shares one mesh.
  *
  * Signal kinds (matching `watchParty:sendSignal`): "offer" / "answer" (payload: JSON RTCSessionDescriptionInit),

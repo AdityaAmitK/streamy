@@ -340,6 +340,14 @@ struct ContentView: View {
                         store.open(url, in: detected)
                     }
                 },
+                setRate: { rate in
+                    // Drift micro-nudge: speed only, never a seek (a seek rebuffers Prime Video and friends).
+                    let controller = store.selectedController
+                    guard rate > 0, controller.video.hasVideo,
+                          WatchPartyStore.shared.matchesPartyMedia(controller.video.pageURL ?? controller.currentURL) else { return false }
+                    store.playbackCommand("rate", value: rate)
+                    return true
+                },
                 apply: { playing, position, rate in
                     let controller = store.selectedController
                     guard controller.video.hasVideo,

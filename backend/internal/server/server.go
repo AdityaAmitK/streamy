@@ -1,0 +1,229 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"streamy/backend/internal/auth"
+	"streamy/backend/internal/config"
+	"streamy/backend/internal/realtime"
+	"streamy/backend/internal/relay"
+	"streamy/backend/internal/store"
+)
+
+type Server struct {
+	cfg  config.Config
+	auth *auth.Verifier
+	db   *store.Store
+	hub  *realtime.Hub
+}
+
+func New(cfg config.Config, db *store.Store) *Server {
+	verifier := auth.NewVerifier(cfg.FirebaseProjectID, cfg.FirebaseWebAPIKey, cfg.PhoneVerificationEnabled)
+	s := &Server{cfg: cfg, auth: verifier, db: db}
+	s.hub = realtime.New(db, verifier, cfg.CORSOrigins, s.callRPC)
+	db.Notify = s.hub.Publish
+	return s
+}
+
+func (s *Server) CloseRealtime() { s.hub.Close() }
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	proxy := relay.New(s.cfg, s.db)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("GET /v1/auth/config", s.authConfig)
+	mux.HandleFunc("POST /v1/auth/native-code", s.nativeCode)
+	mux.HandleFunc("POST /v1/auth/token", s.token)
+	mux.HandleFunc("POST /v1/auth/refresh", s.refresh)
+	mux.HandleFunc("POST /v1/rpc", s.rpc)
+	mux.Handle("GET /v1/ws", s.hub)
+	mux.HandleFunc("GET /tmdb/3/", proxy.TMDB)
+	mux.HandleFunc("GET /motn/shows/", proxy.MOTN)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Origin")
+		origin := r.Header.Get("Origin")
+		if s.cfg.CORSOrigins[origin] {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func fail(w http.ResponseWriter, status int, err error) {
+	body := map[string]string{"error": err.Error()}
+	if errors.Is(err, auth.ErrPhoneVerificationNeeded) {
+		status = http.StatusForbidden
+		body["code"] = "phone_verification_required"
+	} else if errors.Is(err, auth.ErrUnauthenticated) {
+		status = http.StatusUnauthorized
+	} else if errors.Is(err, auth.ErrAuthNotConfigured) {
+		status = http.StatusServiceUnavailable
+	}
+	writeJSON(w, status, body)
+}
+
+func readBody(w http.ResponseWriter, r *http.Request, dst any, required ...string) bool {
+	limit := int64(64 << 10)
+	if r.URL.Path == "/v1/rpc" {
+		limit = 8 << 20
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		var max *http.MaxBytesError
+		if errors.As(err, &max) {
+			fail(w, http.StatusRequestEntityTooLarge, errors.New("Request body is too large."))
+		} else {
+			fail(w, http.StatusBadRequest, errors.New("Could not read request body."))
+		}
+		return false
+	}
+	if len(body) == 0 {
+		fail(w, http.StatusBadRequest, errors.New("Missing request body."))
+		return false
+	}
+	if err := store.Decode(body, dst, required...); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return false
+	}
+	return true
+}
+
+func (s *Server) authConfig(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"firebase": map[string]string{
+			"apiKey": s.cfg.FirebaseWebAPIKey, "authDomain": s.cfg.FirebaseAuthDomain,
+			"projectId": s.cfg.FirebaseProjectID, "appId": s.cfg.FirebaseAppID,
+		},
+		"phoneVerificationEnabled": s.cfg.PhoneVerificationEnabled,
+		"webAuthUrl":               strings.TrimRight(s.cfg.WebOrigin, "/") + "/auth/native",
+	})
+}
+
+func (s *Server) nativeCode(w http.ResponseWriter, r *http.Request) {
+	var body struct{ IDToken, RefreshToken, Challenge string }
+	if !readBody(w, r, &body, "idToken", "refreshToken", "challenge") {
+		return
+	}
+	code, err := s.auth.CreateNativeCode(r.Context(), body.IDToken, body.RefreshToken, body.Challenge)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"code": code})
+}
+
+func (s *Server) token(w http.ResponseWriter, r *http.Request) {
+	var body struct{ Code, CodeVerifier string }
+	if !readBody(w, r, &body, "code", "codeVerifier") {
+		return
+	}
+	reply, err := s.auth.ExchangeNativeCode(body.Code, body.CodeVerifier)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, reply)
+}
+
+func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
+	var body struct{ RefreshToken string }
+	if !readBody(w, r, &body, "refreshToken") {
+		return
+	}
+	if strings.TrimSpace(body.RefreshToken) == "" {
+		fail(w, http.StatusBadRequest, errors.New("Missing refresh token."))
+		return
+	}
+	reply, status, err := s.auth.Refresh(r.Context(), body.RefreshToken)
+	if err != nil {
+		fail(w, status, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, reply)
+}
+
+func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Fn   string
+		Args json.RawMessage
+	}
+	token := strings.Fields(r.Header.Get("Authorization"))
+	if len(token) != 2 || !strings.EqualFold(token[0], "Bearer") {
+		fail(w, http.StatusUnauthorized, auth.ErrUnauthenticated)
+		return
+	}
+	if !readBody(w, r, &body, "fn") {
+		return
+	}
+	identity, err := s.auth.VerifyToken(r.Context(), token[1], false)
+	if err != nil {
+		fail(w, http.StatusUnauthorized, err)
+		return
+	}
+	value, err := s.callRPC(r.Context(), identity, body.Fn, body.Args)
+	if err != nil {
+		if store.IsInputError(err) {
+			fail(w, http.StatusBadRequest, err)
+		} else {
+			fail(w, http.StatusInternalServerError, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"value": value})
+}
+
+func (s *Server) callRPC(ctx context.Context, identity auth.Identity, fn string, args json.RawMessage) (any, error) {
+	if identity.Subject == "" || !time.Now().Before(identity.ExpiresAt) {
+		return nil, auth.ErrUnauthenticated
+	}
+	if fn != "users:me" {
+		if err := s.auth.RequireVerifiedPhone(identity); err != nil {
+			return nil, err
+		}
+	}
+	if fn == "watchParty:getIceServers" {
+		if err := store.Decode(args, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return s.iceServers(), nil
+	}
+	value, err := s.db.Call(ctx, identity, fn, args)
+	if err == nil || store.IsInputError(err) {
+		return value, err
+	}
+	log.Printf("RPC %q: %v", fn, err)
+	return nil, errors.New("Request failed.")
+}
+
+func (s *Server) iceServers() map[string]any {
+	ice := []map[string]any{
+		{"urls": "stun:stun.l.google.com:19302"},
+		{"urls": "stun:stun1.l.google.com:19302"},
+	}
+	if len(s.cfg.TURNURLs) > 0 && s.cfg.TURNUsername != "" && s.cfg.TURNCredential != "" {
+		ice = append(ice, map[string]any{"urls": s.cfg.TURNURLs, "username": s.cfg.TURNUsername, "credential": s.cfg.TURNCredential})
+	}
+	return map[string]any{"iceServers": ice}
+}

@@ -2,8 +2,8 @@ import { useState } from "react";
 import { ExternalLink, MonitorSmartphone, Send } from "lucide-react";
 import { openExternal } from "../lib/actions";
 import { session, signIn } from "../lib/auth";
-import { api, convex, deviceId, errorMessage, type Device } from "../lib/convex";
-import { useConvexQuery } from "../lib/hooks";
+import { api, client, deviceId, errorMessage, type Device } from "../lib/client";
+import { useLiveQuery } from "../lib/hooks";
 import { relativeTime } from "../lib/media";
 import { useStore } from "../lib/store";
 import { toast } from "../lib/toast";
@@ -12,14 +12,14 @@ import { Modal, Notice, PlatformIcon, platformLabel } from "./ui";
 /** Sends a title to another signed-in device ("Play On"). */
 export function PlayOnDeviceModal({ title, url, onClose }: { title: string; url: string; onClose: () => void }) {
   const user = useStore(session)?.user;
-  const devices = useConvexQuery(api.devices.list, user ? {} : null, true);
+  const devices = useLiveQuery(api.devices.list, user ? {} : null, true);
   const [sending, setSending] = useState<string | null>(null);
   const others = (devices.data ?? []).filter((d: Device) => d.deviceId !== deviceId());
 
   const send = async (device: Device) => {
     setSending(device.deviceId);
     try {
-      await convex.mutation(api.play.send, { targetDeviceId: device.deviceId, fromDeviceId: deviceId(), title, url });
+      await client.mutation(api.play.send, { targetDeviceId: device.deviceId, fromDeviceId: deviceId(), title, url });
       toast(`Sent to ${device.name}.`, "success");
       onClose();
     } catch (error) {

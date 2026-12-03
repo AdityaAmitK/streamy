@@ -12,6 +12,9 @@
   let partyCode = "";
   let attached = false;
   let applyingRemoteUntil = 0;
+  // Last playbackRate set by the party (including sync micro-nudges); a ratechange to it is ours, never the user's.
+  let remoteRate = null;
+  let remoteRateUntil = 0;
   let lastReportedPaused = null;
   let lastReportedTime = 0;
   let lastReportedAt = 0;
@@ -509,7 +512,12 @@
   const onPlay = () => emitLocalEvent("play");
   const onPause = () => emitLocalEvent("pause");
   const onSeeked = () => emitLocalEvent("seek");
-  const onRateChange = () => emitLocalEvent("rate");
+  const onRateChange = () => {
+    if (!primary) return;
+    const rate = primary.playbackRate;
+    if (remoteRate !== null && (Math.abs(rate - remoteRate) < 0.002 || Date.now() < remoteRateUntil)) return;
+    emitLocalEvent("rate");
+  };
 
   function seekVideo(seconds) {
     if (!primary || !Number.isFinite(seconds) || primary.readyState < 1) return;
@@ -528,6 +536,17 @@
       bindVideo(pickPrimaryVideo());
     }
     if (!primary || isAdPlaying()) return;
+    if (action === "rate") {
+      // Rate commands arrive every few hundred ms during drift correction; they must not open the 900ms
+      // remote window, or real user play/pause/seek events would keep getting swallowed.
+      const r = Number(value);
+      if (Number.isFinite(r) && r >= 0.25 && r <= 4) {
+        remoteRate = r;
+        remoteRateUntil = Date.now() + 400;
+        if (Math.abs(primary.playbackRate - r) > 0.0005) primary.playbackRate = r;
+      }
+      return;
+    }
     applyingRemoteUntil = Date.now() + 900;
 
     if (action === "play") {
@@ -536,11 +555,6 @@
       primary.pause();
     } else if (action === "seek") {
       seekVideo(Number(value));
-    } else if (action === "rate") {
-      const r = Number(value);
-      if (Number.isFinite(r) && r >= 0.25 && r <= 4) {
-        primary.playbackRate = r;
-      }
     }
   }
 
