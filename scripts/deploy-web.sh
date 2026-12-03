@@ -15,6 +15,7 @@ npm run build
 # Upload SPA build and clean stale hashed assets while preserving Mac release binaries and Sparkle appcast.
 rsync -avz --delete \
   --exclude='Streamy*.dmg' \
+  --exclude='Streamy*.exe' \
   --exclude='*.delta' \
   --exclude='appcast.xml' \
   -e "ssh -i $VPS_KEY -o BatchMode=yes" \

@@ -11,6 +11,7 @@ import { openPalette } from "./CommandPalette";
 import { Avatar, ServiceBadge } from "./ui";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const isWindows = typeof navigator !== "undefined" && /Win/i.test(navigator.platform || navigator.userAgent);
 export const modKey = isMac ? "⌘" : "Ctrl";
 
 function current(path: string, prefix: string) {
@@ -94,7 +95,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <nav aria-label="More" style={{ marginTop: 10 }}>
           <div className="side-group">
             {nav("/party", "Watch Party", <Users />, partyCode ? <span className="code-pill">{partyCode}</span> : null)}
-            {nav("/download", "Download Mac App", <Download />)}
+            {nav("/download", isWindows ? "Install Windows App" : isMac ? "Download Mac App" : "Get the Apps", <Download />)}
             {nav("/settings", "Settings", <Settings />)}
           </div>
         </nav>
