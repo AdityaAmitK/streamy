@@ -92,8 +92,10 @@ final class StreamyAccount {
     // MARK: Tokens
 
     /// A current access token for Streamy's backend, renewed when it is about to expire. Nil when signed out.
-    func validAccessToken() async -> String? {
-        if let accessToken, !Self.expiresSoon(accessToken) { return accessToken }
+    func validAccessToken(minimumValidity: TimeInterval = 60) async -> String? {
+        if let accessToken, let expiry = Self.tokenExpiry(accessToken), expiry.timeIntervalSinceNow > minimumValidity {
+            return accessToken
+        }
         if let refreshing { return await refreshing.value }
         let task = Task { await refresh() }
         refreshing = task
@@ -243,15 +245,15 @@ final class StreamyAccount {
     }
 
     /// True when the JWT expires within a minute, or can't be read.
-    private static func expiresSoon(_ token: String) -> Bool {
+    static func tokenExpiry(_ token: String) -> Date? {
         let parts = token.split(separator: ".")
-        guard parts.count == 3 else { return true }
+        guard parts.count == 3 else { return nil }
         var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
         guard let data = Data(base64Encoded: payload),
               let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let exp = claims["exp"] as? Double else { return true }
-        return Date(timeIntervalSince1970: exp).timeIntervalSinceNow < 60
+              let exp = claims["exp"] as? Double, exp.isFinite else { return nil }
+        return Date(timeIntervalSince1970: exp)
     }
 
     /// The session, kept only on this device. On iPhone and iPad it is shared with the share extension, which saves to

@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Check, Copy, Crown, Film, LogIn, LogOut, Pencil, Play, Power, Share2, Smartphone, Unplug } from "lucide-react";
+import { ArrowLeft, Check, Copy, Crown, Download, Film, LogIn, LogOut, Pencil, Play, Power, Puzzle, RefreshCw, Share2, Smartphone, Unplug } from "lucide-react";
 import { Empty, Modal, Notice, Switch } from "../components/ui";
 import { session, signIn } from "../lib/auth";
 import { DEFAULT_ICE_SERVERS } from "../lib/config";
 import { api, client } from "../lib/client";
-import { ExtensionBridge, extensionVersion, isExtensionOutdated, type ExtensionBridgeStatus, type OverlayAction } from "../lib/extension";
+import {
+  EXTENSION_DOWNLOAD_URL,
+  ExtensionBridge,
+  LATEST_EXTENSION_VERSION,
+  checkExtension,
+  extensionNative,
+  extensionVersion,
+  isExtensionOutdated,
+  type ExtensionBridgeStatus,
+  type OverlayAction,
+} from "../lib/extension";
 import { useLiveQuery, useLatest, useTicker, useTitle } from "../lib/hooks";
 import { detectMedia, formatClock, normalizeURL } from "../lib/media";
 import {
@@ -30,6 +40,7 @@ import { Link, navigate, useParams } from "../lib/router";
 import { serviceForURL } from "../lib/services";
 import { useStore } from "../lib/store";
 import { recordHistory } from "../lib/sync";
+import { uuid } from "../lib/storage";
 import { toast } from "../lib/toast";
 import { VoiceMesh, type VoiceSnapshot } from "../lib/voice";
 import { ExtensionInstallModal } from "../party/ExtensionInstallModal";
@@ -131,6 +142,21 @@ function NameGate({ code, name, setName, onContinue }: { code: string; name: str
 }
 
 const ENDED = /not found|no longer active|no (such|live) party|ended|expired/i;
+/** Reactions older than this (server time) never float: they're history from a fresh load or a reconnect. */
+const REACTION_FRESH_MS = 6_000;
+const ACK_RETRY_MAX_MS = 10_000;
+/** A voice signal that failed transiently is applied again this many times in all, this far apart, before giving up. */
+const SIGNAL_MAX_ATTEMPTS = 3;
+const SIGNAL_RETRY_MS = 500;
+/** The host's streaming tab moved on to another episode/title of the same service: follow it after this long. */
+const AUTO_ADVANCE_MS = 2_000;
+/** Delays before each retry of an auto-advance whose room update failed (bounded: two retries). */
+const AUTO_ADVANCE_RETRY_MS = [2_000, 4_000];
+/** How often a joined voice mesh checks for peers whose negotiation is still held back. */
+const VOICE_STALL_CHECK_MS = 10_000;
+const HEARTBEAT_MS = 5_000;
+/** Retries for re-publishing voice presence after an auto-rejoin, before giving up on voice. */
+const VOICE_RESTORE_BACKOFF_MS = [1_500, 3_000];
 
 function Room({ code, name }: { code: string; name: string }) {
   const user = useStore(session)?.user;
@@ -140,18 +166,27 @@ function Room({ code, name }: { code: string; name: string }) {
   const [joinError, setJoinError] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
   const rejoining = useRef(false);
+  /** Failed auto-rejoins in a row; drives the bounded retry (2s → 4s → 8s). */
+  const rejoinFailures = useRef(0);
+  const rejoinTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [rejoinTick, setRejoinTick] = useState(0);
+  useEffect(() => () => clearTimeout(rejoinTimer.current), []);
 
   // MARK: Joining
-  const join = useCallback(async () => {
+  const join = useCallback(async (): Promise<boolean> => {
     try {
       const result = await joinParty(code, peerId, name);
       if (result.peerId && result.peerId !== peerId) setPeerId(result.peerId);
       setJoined(true);
       setJoinError(null);
+      // Live queries the server refused while we weren't a member: ask again now instead of waiting out the backoff.
+      client.retryFailedSubscriptions();
+      return true;
     } catch (error) {
       const message = errorMessage(error);
       if (ENDED.test(message)) setEnded(true);
       else setJoinError(message);
+      return false;
     }
   }, [code, peerId, name]);
 
@@ -171,14 +206,49 @@ function Room({ code, name }: { code: string; name: string }) {
     if (state?.party && (state.party.endedAt || state.party.ended || state.party.status === "ended")) setEnded(true);
   }, [stateQuery.error, state]);
 
+  // Membership lost (state null, or we're no longer in the member list) while voice is live: the server no longer
+  // has our voice presence and may reject our signals. Keep the microphone and the mesh, but stop following the member
+  // list and buffer incoming signals until the rejoin re-publishes presence (restoreVoicePresence).
+  const memberLost = state === null || (!!state && !state.members.some((m) => m.peerId === peerId));
+  useEffect(() => {
+    if (!memberLost || ended) return;
+    const current = voiceRef.current;
+    if (!current?.state.joined || !voicePresenceConfirmed.current) return;
+    voicePresenceConfirmed.current = false;
+    voiceSuspended.current = true;
+    current.suspend();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [memberLost, ended]);
+
   // Dropped from the room (e.g. after the computer slept): join again. A party that's gone fails the join and ends.
   useEffect(() => {
     if (state === undefined || ended || rejoining.current) return;
     if (state === null || !state.members.some((m) => m.peerId === peerId)) {
       rejoining.current = true;
-      void join().finally(() => setTimeout(() => (rejoining.current = false), 5000));
+      void join().then((ok) => {
+        if (ok) {
+          rejoinFailures.current = 0;
+          // join() resets voice presence on the server; a mesh that is still live must announce itself again.
+          restoreVoicePresence();
+          // Give the live query time to show us as a member again before another rejoin is considered.
+          rejoinTimer.current = setTimeout(() => (rejoining.current = false), 5000);
+          return;
+        }
+        // A transient failure (offline, server restarting): retry a few times with backoff instead of getting stuck.
+        // An ended party sets `ended` in join() and stops the loop.
+        const failures = ++rejoinFailures.current;
+        if (failures > 3) {
+          rejoining.current = false;
+          return;
+        }
+        rejoinTimer.current = setTimeout(() => {
+          rejoining.current = false;
+          setRejoinTick((n) => n + 1);
+        }, 1000 * 2 ** failures);
+      });
     }
-  }, [state, peerId, ended, join]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, peerId, ended, join, rejoinTick]);
 
   // MARK: Clock + sync engine
   const clock = useRef(new ServerClock()).current;
@@ -194,28 +264,48 @@ function Room({ code, name }: { code: string; name: string }) {
         send: (next) => {
           const baseVersion = stateRef.current?.party.stateVersion;
           void client
-            .callFast(api.watchParty.syncPlayback, {
-              code,
-              peerId,
-              baseVersion,
-              ...next,
-              clientUpdatedAt: Math.round(Date.now() + clock.offset),
+            .callFast(
+              api.watchParty.syncPlayback,
+              { code, peerId, baseVersion, ...next, clientUpdatedAt: Math.round(Date.now() + clock.offset) },
+              { sequenced: true },
+            )
+            .then((result) => {
+              // Someone else changed playback first: drop our optimistic state and follow theirs right away.
+              if ((result as { applied?: boolean } | null)?.applied === false) syncRef.current?.rejected();
             })
-            .catch((error) => toast(errorMessage(error), "error"));
+            .catch((error) => {
+              syncRef.current?.rejected();
+              toast(errorMessage(error), "error");
+            });
         },
         denied: () => toast("Only the host can control playback in this party.", "info"),
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [code, peerId],
   );
+  const syncRef = useLatest<PlaybackSync | null>(sync);
   useEffect(() => () => sync.destroy(), [sync]);
   const needsGesture = useStore(sync.needsGesture);
 
+  /** The media URL the sync engine last followed; a different one means the party switched titles. */
+  const appliedMediaUrl = useRef<string | null>(null);
+  /** URLs auto-advance must not adopt: ones already adopted, and titles the room has left. */
+  const autoAdvanced = useRef(new Set<string>());
   useEffect(() => {
     if (!state) return;
     clock.sample(state.serverNow);
+    const nextMediaUrl = state.party.mediaUrl ?? "";
+    if (appliedMediaUrl.current !== nextMediaUrl) {
+      // A new title: detach the old player (updateMedia drops the extension adapter) BEFORE the new state applies, so the
+      // old title is never paused or seeked with the new title's state. It re-attaches once the tab reports the new one.
+      if (appliedMediaUrl.current !== null && nextMediaUrl) extBridgeRef.current?.updateMedia(nextMediaUrl);
+      // Auto-advance never switches the room back to a title it already left (a tab still leaving it).
+      if (appliedMediaUrl.current) autoAdvanced.current.add(appliedMediaUrl.current);
+      appliedMediaUrl.current = nextMediaUrl;
+    }
     // Compare peers, not accounts: the same account on the Mac and here must still follow each other.
-    sync.update(playbackOf(state.party), state.party.updatedByPeerId === peerId);
+    // Only a new stateVersion forces the player; heartbeats and presence changes just refresh the shared state.
+    sync.update(playbackOf(state.party), state.party.updatedByPeerId === peerId, state.party.stateVersion);
   }, [state, clock, sync, peerId]);
 
   const mediaUrl = state?.party.mediaUrl ?? "";
@@ -224,6 +314,9 @@ function Room({ code, name }: { code: string; name: string }) {
   useEffect(() => setPlayerError(null), [mediaUrl]);
 
   const extVersion = useStore(extensionVersion);
+  const extNative = useStore(extensionNative);
+  // The Windows app's built-in bridge versions with the app, never with the Chrome extension: no update prompt for it.
+  const extOutdated = !extNative && isExtensionOutdated(extVersion);
   const [showExtModal, setShowExtModal] = useState(() => {
     if (extensionVersion.get()) return false;
     try {
@@ -244,17 +337,30 @@ function Room({ code, name }: { code: string; name: string }) {
   );
   const onLocal = useCallback((event: Parameters<PlaybackSync["local"]>[0]) => sync.local(event), [sync]);
 
+  /** Sends a heartbeat (throttled to one per 5s); set up by the heartbeat effect below. */
+  const lastHeartbeat = useRef(0);
+  const heartbeatRef = useRef<() => void>(() => {});
   const onOverlayActionRef = useRef<(action: OverlayAction) => void>(() => {});
   const usesExtensionBridge = !!(extVersion && media && (media.kind === "service" || media.kind === "link"));
+  const hasMediaUrl = !!mediaUrl;
+  const mediaUrlRef = useLatest(mediaUrl);
+  // One bridge per room: a new title re-registers it (updateMedia, below) instead of LEAVE_PARTY + a fresh bridge, so
+  // the extension keeps its session and attached tab.
   useEffect(() => {
-    if (!usesExtensionBridge || !joined || ended || !mediaUrl) {
+    if (!usesExtensionBridge || !joined || ended || !hasMediaUrl) {
       extBridgeRef.current?.destroy();
       extBridgeRef.current = null;
       setExtStatus({ attached: false, hasVideo: false });
       return;
     }
-    const bridge = new ExtensionBridge(code, mediaUrl, onLocal, onReady, (a) => onOverlayActionRef.current(a));
+    const bridge = new ExtensionBridge(code, mediaUrlRef.current, onLocal, onReady, (a) => onOverlayActionRef.current(a));
+    // PLAYER_STATE arrives about every 500ms even in a background tab, where Chrome throttles our own timers.
+    bridge.onPlayerState = () => {
+      sync.tick();
+      heartbeatRef.current();
+    };
     extBridgeRef.current = bridge;
+    lastOverlay.current = null;
     const unsub = bridge.status.subscribe(() => setExtStatus(bridge.status.get()));
     setExtStatus(bridge.status.get());
     return () => {
@@ -262,27 +368,43 @@ function Room({ code, name }: { code: string; name: string }) {
       bridge.destroy();
       if (extBridgeRef.current === bridge) extBridgeRef.current = null;
     };
-  }, [usesExtensionBridge, joined, ended, code, mediaUrl, onLocal, onReady]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usesExtensionBridge, joined, ended, code, hasMediaUrl, onLocal, onReady, sync]);
 
   // MARK: Heartbeat + leaving
+  // Chrome throttles a hidden tab's timers to once a minute, so the extension's PLAYER_STATE (every ~500ms, even behind
+  // Netflix or Prime) also drives the heartbeat. Either source sends at most one every 5s.
   useEffect(() => {
-    if (!joined || ended) return;
+    if (!joined || ended) {
+      heartbeatRef.current = () => {};
+      return;
+    }
     const beat = () => {
+      const now = Date.now();
+      if (now - lastHeartbeat.current < HEARTBEAT_MS - 250) return;
+      lastHeartbeat.current = now;
       const adapter = adapterRef.current;
       const reportedPositionSec = adapter ? adapter.currentTime() : sync.target();
       const reportedPlaying = adapter ? !adapter.paused() : (sync.authority()?.isPlaying ?? false);
       void client.mutation(api.watchParty.heartbeat, { code, peerId, reportedPositionSec, reportedPlaying }).catch(() => {});
     };
+    heartbeatRef.current = beat;
+    lastHeartbeat.current = 0;
     beat();
-    const id = setInterval(beat, 5000);
-    return () => clearInterval(id);
+    const id = setInterval(beat, HEARTBEAT_MS);
+    return () => {
+      clearInterval(id);
+      heartbeatRef.current = () => {};
+    };
   }, [joined, ended, code, peerId, sync]);
 
   // Closing or refreshing the tab doesn't leave: the server drops members whose heartbeat stops (about 2 minutes), so a
   // refresh or an iOS tab switch keeps the party and the host role. Only the Leave button leaves on purpose.
 
   const leave = async () => {
+    voiceJoinSeq.current++;
     voiceJoining.current = false;
+    voicePresenceConfirmed.current = false;
     voiceRef.current?.leave();
     try {
       await client.mutation(api.watchParty.leave, { code, peerId });
@@ -335,7 +457,9 @@ function Room({ code, name }: { code: string; name: string }) {
   const mesh = useCallback(() => {
     voiceRef.current ??= new VoiceMesh(
       peerId,
-      (toPeerId, kind, payload) => client.mutation(api.watchParty.sendSignal, { code, fromPeerId: peerId, toPeerId, kind, payload }),
+      // One actionId per signal, reused if the socket call falls back to HTTP, so a retry never duplicates an SDP.
+      (toPeerId, kind, payload) =>
+        client.callFast(api.watchParty.sendSignal, { code, fromPeerId: peerId, toPeerId, kind, payload, actionId: uuid() }),
       setVoice,
       DEFAULT_ICE_SERVERS,
     );
@@ -351,8 +475,9 @@ function Room({ code, name }: { code: string; name: string }) {
     };
   }, []);
 
-  // The party ended or this member was dropped: release the microphone right away.
-  const partyGone = ended || state === null || state?.party.status === "ended";
+  // The party ended: release the microphone right away. A transient `state === null` (dropped while asleep, rejoin in
+  // flight) keeps the live mesh, so the rejoin can restore voice presence instead of tearing it down.
+  const partyGone = ended || state?.party.status === "ended";
   useEffect(() => {
     if (!partyGone) return;
     voiceJoinSeq.current++;
@@ -371,25 +496,157 @@ function Room({ code, name }: { code: string; name: string }) {
     if (!voice.joined || !voicePresenceConfirmed.current) return;
     voiceRef.current?.setPeers(voicePeerKey ? voicePeerKey.split(",") : []);
   }, [voicePeerKey, voice.joined]);
+  // Voice negotiations held back while the backend socket was down resume once it re-authenticates, and a slow
+  // check retries any that are still stalled (a resend that failed again, a reconnect that came before `online`).
+  useEffect(() => {
+    if (!voice.joined) return;
+    let wasAuthenticated = client.authenticated.get();
+    const unsubscribe = client.authenticated.subscribe(() => {
+      const now = client.authenticated.get();
+      if (now && !wasAuthenticated && voicePresenceConfirmed.current) voiceRef.current?.resumeStalled();
+      wasAuthenticated = now;
+    });
+    const timer = setInterval(() => {
+      const current = voiceRef.current;
+      if (voicePresenceConfirmed.current && current?.stalled) current.resumeStalled();
+    }, VOICE_STALL_CHECK_MS);
+    return () => {
+      unsubscribe();
+      clearInterval(timer);
+    };
+  }, [voice.joined]);
 
   // Signals are only taken (and acknowledged) while voice is joined or starting; until then they wait on the server.
   const voiceActive = voice.joined || voice.joining;
   const handled = useRef(new Set<string>());
+  // Acknowledged only after the mesh applied a signal; failed acks are retried with backoff.
+  const acks = useRef({ ids: new Set<string>(), timer: undefined as ReturnType<typeof setTimeout> | undefined, failures: 0 });
+  const flushAcks = useCallback(() => {
+    const state_ = acks.current;
+    state_.timer = undefined;
+    const signalIds = [...state_.ids];
+    if (!signalIds.length) return;
+    state_.ids.clear();
+    client.callFast(api.watchParty.ackSignals, { code, peerId, signalIds }).then(
+      () => {
+        state_.failures = 0;
+      },
+      () => {
+        for (const id of signalIds) state_.ids.add(id);
+        state_.failures++;
+        clearTimeout(state_.timer);
+        state_.timer = setTimeout(flushAcks, Math.min(ACK_RETRY_MAX_MS, 500 * 2 ** state_.failures));
+      },
+    );
+  }, [code, peerId]);
+  const ack = useCallback(
+    (id: string) => {
+      const state_ = acks.current;
+      state_.ids.add(id);
+      if (!state_.timer) state_.timer = setTimeout(flushAcks, 50);
+    },
+    [flushAcks],
+  );
+  useEffect(() => () => clearTimeout(acks.current.timer), []);
   useEffect(() => {
     const current = voiceRef.current;
     if (!voiceActive || !current?.accepting) return;
     const list = (signalsQuery.data ?? []) as Signal[];
     const fresh = list.filter((s) => !handled.current.has(s.id));
-    if (!fresh.length) return;
+    // Only signals the mesh really handled are acknowledged; transient failures are applied again a few times. One that
+    // still fails stays unacknowledged on the server.
+    const deliver = (signal: Signal, attempt: number) => {
+      void current.handleSignal(signal).then((res) => {
+        if (res.ok) {
+          ack(signal.id);
+          return;
+        }
+        if (!res.retryable || attempt >= SIGNAL_MAX_ATTEMPTS) return;
+        setTimeout(() => {
+          if (voiceRef.current === current && current.accepting) deliver(signal, attempt + 1);
+        }, SIGNAL_RETRY_MS);
+      });
+    };
     for (const signal of fresh) {
       handled.current.add(signal.id);
-      current.handleSignal(signal);
+      deliver(signal, 1);
     }
-    void client.mutation(api.watchParty.ackSignals, { code, peerId, signalIds: fresh.map((s) => s.id) }).catch(() => {});
-  }, [signalsQuery.data, code, peerId, voiceActive]);
+  }, [signalsQuery.data, voiceActive, ack]);
 
-  const setVoiceState = (voiceJoined: boolean, voiceMuted: boolean) =>
-    client.mutation(api.watchParty.setVoiceState, { code, peerId, voiceJoined, voiceMuted });
+  // Voice presence writes run one at a time, in order. Each carries the voice generation it was made for and is skipped
+  // once a newer join or leave took over, so a late mute can never resurrect `voiceJoined: true` after leaving.
+  const voiceOps = useRef<Promise<unknown>>(Promise.resolve());
+  const voiceGen = useRef(0);
+  const queueVoiceState = (seq: number, voiceJoined: boolean, voiceMuted: boolean, muteOnly = false): Promise<boolean> => {
+    const run = async () => {
+      if (seq !== voiceJoinSeq.current) return false;
+      // Joined writes carry the mute state as it is when they go out, not when they were queued.
+      const muted = voiceJoined ? (voiceRef.current?.state.muted ?? voiceMuted) : voiceMuted;
+      // `voiceGen` rises with every write, so the server can drop one that arrives after a newer one.
+      voiceGen.current = Math.max(voiceGen.current + 1, Date.now());
+      await client.callFast(
+        api.watchParty.setVoiceState,
+        { code, peerId, voiceJoined, voiceMuted: muted, voiceGen: voiceGen.current, ...(muteOnly ? { muteOnly: true } : {}) },
+      );
+      return true;
+    };
+    const next = voiceOps.current.then(run, run);
+    voiceOps.current = next.catch(() => {});
+    return next;
+  };
+
+  /**
+   * After an auto-rejoin: re-publish voice presence for a mesh that was suspended by the membership loss. Peers are
+   * only followed again (and buffered signals applied) once that write succeeded; a transient failure retries with
+   * bounded backoff, and giving up leaves voice cleanly instead of sitting half-connected.
+   */
+  const voiceSuspended = useRef(false);
+  const voiceRestore = useRef<{ seq: number; timer?: ReturnType<typeof setTimeout> } | null>(null);
+  const restoreVoicePresence = (attempt = 0) => {
+    const current = voiceRef.current;
+    const seq = voiceJoinSeq.current;
+    if (!voiceSuspended.current || !current?.state.joined) return;
+    // One restore at a time; a new rejoin while one is retrying lets the pending one carry on.
+    if (attempt === 0 && voiceRestore.current?.seq === seq) return;
+    voiceRestore.current = { seq };
+    queueVoiceState(seq, true, current.state.muted).then(
+      (written) => {
+        if (voiceRestore.current?.seq === seq) voiceRestore.current = null;
+        if (!written || seq !== voiceJoinSeq.current || voiceRef.current !== current || !current.state.joined) return;
+        voiceSuspended.current = false;
+        voicePresenceConfirmed.current = true;
+        // Applies the signals buffered while suspended and calls the peers still wanted…
+        current.activate();
+        current.flushPendingSignals();
+        // …then follows the member list again, once there is one to follow (the state query may still be catching up;
+        // the voicePeerKey effect picks it up when it lands).
+        if (stateRef.current) current.setPeers(voicePeersRef.current);
+      },
+      (error) => {
+        if (seq !== voiceJoinSeq.current || voiceRef.current !== current) {
+          if (voiceRestore.current?.seq === seq) voiceRestore.current = null;
+          return;
+        }
+        const delay = VOICE_RESTORE_BACKOFF_MS[attempt];
+        if (delay === undefined) {
+          voiceRestore.current = null;
+          voiceSuspended.current = false;
+          leaveVoice();
+          toast(`Voice couldn’t reconnect: ${errorMessage(error)}. Join voice again.`, "error");
+          return;
+        }
+        const pending = voiceRestore.current;
+        if (pending) pending.timer = setTimeout(() => restoreVoicePresence(attempt + 1), delay);
+      },
+    );
+  };
+  useEffect(() => () => clearTimeout(voiceRestore.current?.timer), []);
+  // Back in the member list while still suspended (the rejoin happened elsewhere, or the state query was slow):
+  // restore now rather than waiting for another rejoin.
+  useEffect(() => {
+    if (!memberLost && state && voiceSuspended.current) restoreVoicePresence();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [memberLost, state]);
 
   const joinVoice = async () => {
     if (voiceJoining.current || partyGone) return;
@@ -408,7 +665,7 @@ function Room({ code, name }: { code: string; name: string }) {
       }
       // Publish and confirm backend voice presence BEFORE starting peer offers so signals are never rejected.
       try {
-        await setVoiceState(true, mesh_.state.muted);
+        if (!(await queueVoiceState(seq, true, mesh_.state.muted))) return;
       } catch (error) {
         if (seq === voiceJoinSeq.current) {
           mesh_.leave();
@@ -422,6 +679,8 @@ function Room({ code, name }: { code: string; name: string }) {
       }
       voicePresenceConfirmed.current = true;
       mesh_.setPeers(voicePeersRef.current);
+      // Only now are buffered signals applied and peers called.
+      mesh_.activate();
     } catch {
       /* the panel shows the error */
     } finally {
@@ -429,15 +688,23 @@ function Room({ code, name }: { code: string; name: string }) {
     }
   };
   const leaveVoice = () => {
-    voiceJoinSeq.current++;
+    const seq = ++voiceJoinSeq.current;
     voiceJoining.current = false;
     voicePresenceConfirmed.current = false;
+    voiceSuspended.current = false;
+    clearTimeout(voiceRestore.current?.timer);
+    voiceRestore.current = null;
     voiceRef.current?.leave();
-    void setVoiceState(false, false).catch((error) => toast(errorMessage(error), "error"));
+    void queueVoiceState(seq, false, false).catch((error) => toast(errorMessage(error), "error"));
   };
   const muteVoice = (muted: boolean) => {
-    voiceRef.current?.setMuted(muted);
-    void setVoiceState(true, muted).catch((error) => toast(errorMessage(error), "error"));
+    const current = voiceRef.current;
+    current?.setMuted(muted);
+    // Not in voice at all: the mute is local and goes out with the next join. While a join is still confirming, this
+    // queues behind it.
+    if (!current || !(current.state.joined || current.state.joining)) return;
+    // `muteOnly`: the server only touches voiceMuted, and never re-adds a member who already left voice.
+    void queueVoiceState(voiceJoinSeq.current, true, muted, true).catch((error) => toast(errorMessage(error), "error"));
   };
 
   useEffect(() => {
@@ -459,7 +726,7 @@ function Room({ code, name }: { code: string; name: string }) {
     for (const m of messages) {
       if (seenMessages.current.has(m.id)) continue;
       seenMessages.current.add(m.id);
-      if (m.kind === "reaction") {
+      if (m.kind === "reaction" && Date.now() + clock.offset - m.createdAt < REACTION_FRESH_MS) {
         const item = { id: m.id, emoji: m.body, left: 10 + Math.random() * 80 };
         setFloats((prev) => [...prev.slice(-12), item]);
         setTimeout(() => setFloats((prev) => prev.filter((f) => f.id !== item.id)), 2700);
@@ -470,7 +737,7 @@ function Room({ code, name }: { code: string; name: string }) {
   const [chatError, setChatError] = useState<string | undefined>();
   const sendMessage = async (body: string, kind = "chat") => {
     try {
-      await client.mutation(api.watchParty.sendMessage, { code, peerId, body, kind });
+      await client.callFast(api.watchParty.sendMessage, { code, peerId, body, kind, actionId: uuid() });
       setChatError(undefined);
     } catch (error) {
       setChatError(errorMessage(error));
@@ -500,10 +767,12 @@ function Room({ code, name }: { code: string; name: string }) {
     }
   };
 
+  const lastOverlay = useRef<string | null>(null);
+  const overlayAttached = useRef(false);
   useEffect(() => {
     if (!extBridgeRef.current || !state) return;
     const voiceCount = state.members.filter((m) => m.voiceJoined).length;
-    extBridgeRef.current.sendOverlayState({
+    const overlay = {
       code,
       title: state.party.title || "Watch Party",
       isPlaying: sync.authority()?.isPlaying ?? state.party.isPlaying,
@@ -523,11 +792,121 @@ function Room({ code, name }: { code: string; name: string }) {
         kind: m.kind,
         createdAt: m.createdAt,
       })),
-    });
+    };
+    // Only post when something the overlay shows changed (or the tab just attached), not on every heartbeat.
+    const json = JSON.stringify(overlay);
+    const attachedNow = extStatus.attached && !overlayAttached.current;
+    overlayAttached.current = extStatus.attached;
+    if (json === lastOverlay.current && !attachedNow) return;
+    lastOverlay.current = json;
+    extBridgeRef.current.sendOverlayState(overlay);
   }, [state, messages, voice, canControl, code, sync, extStatus.attached]);
 
   // MARK: Host controls
   const [changing, setChanging] = useState(false);
+  /**
+   * Switches the party to a new title for everyone: paused at the start by default (a manual Change Media), or carrying
+   * on from `playback` (an episode auto-advance keeps playing where the host's tab is).
+   */
+  const changeMedia = async (mediaUrl: string, title: string, playback?: { isPlaying?: boolean; positionSec?: number }) => {
+    const current = stateRef.current;
+    if (!current) throw new Error("Not connected to the party yet.");
+    const detected = detectMedia(mediaUrl);
+    const service = serviceForURL(mediaUrl)?.id ?? (detected.kind === "youtube" ? "youtube" : undefined);
+    const posterUrl = detected.kind === "youtube" ? `https://i.ytimg.com/vi/${detected.videoId}/hqdefault.jpg` : undefined;
+    // service and posterUrl always replace the old ones; undefined (a direct video) clears stale metadata.
+    // Sequenced like play/seek (clientSeq + actionId), so a delayed playback write can't overwrite the new title.
+    const res = (await client.callFast(
+      api.watchParty.syncPlayback,
+      {
+        code,
+        peerId,
+        baseVersion: current.party.stateVersion,
+        isPlaying: playback?.isPlaying ?? false,
+        positionSec: Math.max(0, playback?.positionSec ?? 0),
+        playbackRate: 1,
+        title,
+        mediaUrl,
+        service,
+        posterUrl,
+        clientUpdatedAt: Math.round(Date.now() + clock.offset),
+      },
+      { sequenced: true },
+    )) as { applied?: boolean } | null;
+    if (res && res.applied === false) {
+      throw new Error("Playback changed while saving. Try again.");
+    }
+  };
+  /**
+   * Host only: the streaming tab is on another title; make that the party's title instead. The tab's own title names it;
+   * without one (Netflix titles its player pages just "Netflix") the room keeps its current title.
+   */
+  const adoptTabTitle = async (actualUrl: string, actualTitle?: string) => {
+    const title = actualTitle?.trim() || stateRef.current?.party.title || serviceForURL(actualUrl)?.name || "Watch party";
+    try {
+      await changeMedia(actualUrl, title);
+      toast("Now playing for everyone: this tab’s title", "success");
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    }
+  };
+  const changeMediaRef = useLatest(changeMedia);
+  const mismatchRef = useLatest(extStatus.mismatch);
+
+  // Episode auto-advance: the host's streaming tab moved on by itself (Netflix/JioHotstar played the next episode), so
+  // the room follows it and everyone else's tab follows the room. Debounced, and each URL is adopted at most once. Waits
+  // for a real playback report from the new episode (bare navigation isn't enough).
+  const mismatchUrl =
+    extStatus.mismatch?.advanced && extStatus.mismatch.currentTime !== undefined ? extStatus.mismatch.actualUrl : undefined;
+  const mismatchTitle = extStatus.mismatch?.actualTitle;
+  const roomMediaUrl = state?.party.mediaUrl ?? "";
+  useEffect(() => {
+    if (!amHost || ended || !mismatchUrl || autoAdvanced.current.has(mismatchUrl)) return;
+    const roomUrl = stateRef.current?.party.mediaUrl ?? "";
+    if (!roomUrl || roomUrl === mismatchUrl) return;
+    const service = serviceForURL(mismatchUrl)?.id;
+    if (!service || service !== serviceForURL(roomUrl)?.id) return;
+    // Cancelled (with any pending retry) as soon as the host, the room's title or the tab's title changes.
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = (retry: number) => {
+      const party = stateRef.current?.party;
+      if (cancelled || !party || party.mediaUrl === mismatchUrl || autoAdvanced.current.has(mismatchUrl)) return;
+      // Carry on from where the host's tab is in the next episode (the latest report), playing unless it is paused. The
+      // jump must still be away from the room's current title, with a playable report from the new one.
+      const mismatch = mismatchRef.current;
+      if (
+        !mismatch?.advanced ||
+        mismatch.actualUrl !== mismatchUrl ||
+        mismatch.currentTime === undefined ||
+        mismatch.expectedUrl !== party.mediaUrl
+      ) {
+        return;
+      }
+      const isPlaying = mismatch.paused === undefined ? true : !mismatch.paused;
+      const positionSec = mismatch.currentTime + (isPlaying ? Math.max(0, Date.now() - mismatch.receivedAt) / 1000 : 0);
+      // Marked adopted only once the room took it: a transient failure is retried a bounded number of times.
+      changeMediaRef.current(mismatchUrl, mismatchTitle?.trim() || party.title || serviceForURL(mismatchUrl)?.name || "Watch party", {
+        isPlaying,
+        positionSec,
+      }).then(
+        () => {
+          autoAdvanced.current.add(mismatchUrl);
+          toast("Following your tab: now playing for everyone", "success");
+        },
+        (error) => {
+          if (cancelled) return;
+          if (retry < AUTO_ADVANCE_RETRY_MS.length) timer = setTimeout(() => attempt(retry + 1), AUTO_ADVANCE_RETRY_MS[retry]);
+          else toast(errorMessage(error), "error");
+        },
+      );
+    };
+    timer = setTimeout(() => attempt(0), AUTO_ADVANCE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [amHost, ended, mismatchUrl, mismatchTitle, roomMediaUrl, stateRef, changeMediaRef, mismatchRef]);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const setAllowControl = (allow: boolean) =>
     client
@@ -540,7 +919,9 @@ function Room({ code, name }: { code: string; name: string }) {
       .catch((error) => toast(errorMessage(error), "error"));
   const endParty = async () => {
     try {
+      voiceJoinSeq.current++;
       voiceJoining.current = false;
+      voicePresenceConfirmed.current = false;
       voiceRef.current?.leave();
       await client.mutation(api.watchParty.end, { code, peerId });
       rememberPeer(code, peerId, false);
@@ -662,6 +1043,9 @@ function Room({ code, name }: { code: string; name: string }) {
 
       <div className="party-layout">
         <div className="stack" style={{ gap: 16 }}>
+          {media && (media.kind === "service" || media.kind === "link") && extVersion && extOutdated && (
+            <ExtensionUpdateBanner installed={extVersion} />
+          )}
           {media && (media.kind === "youtube" || media.kind === "video") && !playerError ? (
             <div className="stage">
               {media.kind === "youtube" ? (
@@ -693,6 +1077,52 @@ function Room({ code, name }: { code: string; name: string }) {
                   <Notice tone="error">{playerError} Everyone can still follow the shared clock below.</Notice>
                 </div>
               )}
+              {extStatus.detachedReason && (
+                <div style={{ marginBottom: 12 }}>
+                  <Notice>
+                    {extStatus.detachedReason}. This tab no longer drives the player.{" "}
+                    <button onClick={() => extBridgeRef.current?.register()}>Control it here</button>
+                  </Notice>
+                </div>
+              )}
+              {extStatus.mediaUpdateFailed && !extStatus.detachedReason && (
+                <div style={{ marginBottom: 12 }}>
+                  <Notice tone="error">
+                    {extStatus.mediaUpdateFailed === "not_owner"
+                      ? "Another party tab controls the streaming tab, so it isn’t syncing this title. "
+                      : "The Watch Party extension didn’t switch to this title, so your streaming tab isn’t syncing. Update the extension if this keeps happening. "}
+                    {extStatus.mediaUpdateFailed === "not_owner" ? (
+                      <button onClick={() => extBridgeRef.current?.register()}>Control it here</button>
+                    ) : (
+                      <button onClick={() => extBridgeRef.current?.openMedia(party.mediaUrl)}>Open party title</button>
+                    )}
+                  </Notice>
+                </div>
+              )}
+              {extStatus.mismatch && (
+                <div style={{ marginBottom: 12 }}>
+                  <Notice tone="error">
+                    Your streaming tab is on a different title, so it isn’t syncing.{" "}
+                    <button onClick={() => extBridgeRef.current?.openMedia(party.mediaUrl)}>Open party title</button>
+                    {amHost && extStatus.mismatch.actualUrl && (
+                      <>
+                        {" · "}
+                        <button onClick={() => void adoptTabTitle(extStatus.mismatch!.actualUrl!, extStatus.mismatch!.actualTitle)}>Use this tab’s title</button>
+                      </>
+                    )}
+                  </Notice>
+                </div>
+              )}
+              {needsGesture && extStatus.hasVideo && (
+                <div style={{ marginBottom: 12 }}>
+                  <Notice tone="error">
+                    The player tab blocked autoplay. Click play once in that tab and it will stay in sync.{" "}
+                    <button onClick={() => extBridgeRef.current?.openMedia(party.mediaUrl)}>Go to the tab</button>
+                    {" · "}
+                    <button onClick={() => void sync.resume()}>Try again</button>
+                  </Notice>
+                </div>
+              )}
               <Companion
                 state={state}
                 media={media.kind === "service" || media.kind === "link" ? media : { kind: "link", url: media.kind === "video" ? media.url : party.mediaUrl }}
@@ -700,7 +1130,7 @@ function Room({ code, name }: { code: string; name: string }) {
                 canControl={canControl}
                 code={code}
                 extensionInstalled={!!extVersion}
-                extensionOutdated={isExtensionOutdated(extVersion)}
+                extensionOutdated={extOutdated}
                 extensionStatus={extStatus}
                 onOpenWithExtension={() => extBridgeRef.current?.openMedia(party.mediaUrl)}
                 onInstallExtension={() => setShowExtModal(true)}
@@ -728,7 +1158,16 @@ function Room({ code, name }: { code: string; name: string }) {
         </div>
 
         <div className="side">
-          <VoicePanel state={state} myPeerId={peerId} voice={voice} onJoin={joinVoice} onLeave={leaveVoice} onMute={muteVoice} onDeafen={(d) => voiceRef.current?.setDeafened(d)} />
+          <VoicePanel
+            state={state}
+            myPeerId={peerId}
+            voice={voice}
+            onJoin={joinVoice}
+            onLeave={leaveVoice}
+            onMute={muteVoice}
+            onDeafen={(d) => voiceRef.current?.setDeafened(d)}
+            onResumeAudio={() => voiceRef.current?.resumeAudio()}
+          />
           <Chat messages={messages} myPeerId={peerId} mySubject={user?.id} myName={name} onSend={sendMessage} error={chatError} />
         </div>
       </div>
@@ -739,25 +1178,7 @@ function Room({ code, name }: { code: string; name: string }) {
           currentTitle={party.title}
           onClose={() => setChanging(false)}
           onSave={async (mediaUrl, title) => {
-            const detected = detectMedia(mediaUrl);
-            const service = serviceForURL(mediaUrl)?.id ?? (detected.kind === "youtube" ? "youtube" : undefined);
-            const posterUrl = detected.kind === "youtube" ? `https://i.ytimg.com/vi/${detected.videoId}/hqdefault.jpg` : undefined;
-            // service and posterUrl always replace the old ones; undefined (a direct video) clears stale metadata.
-            const res = (await client.mutation(api.watchParty.syncPlayback, {
-              code,
-              peerId,
-              baseVersion: party.stateVersion,
-              isPlaying: false,
-              positionSec: 0,
-              playbackRate: 1,
-              title,
-              mediaUrl,
-              service,
-              posterUrl,
-            })) as { applied?: boolean } | null;
-            if (res && res.applied === false) {
-              throw new Error("Playback changed while saving. Try again.");
-            }
+            await changeMedia(mediaUrl, title);
             setChanging(false);
             toast("Now playing for everyone: " + title, "success");
           }}
@@ -782,7 +1203,7 @@ function Room({ code, name }: { code: string; name: string }) {
         </Modal>
       )}
       <ExtensionInstallModal
-        open={showExtModal && (!extVersion || isExtensionOutdated(extVersion))}
+        open={showExtModal && (!extVersion || extOutdated)}
         actionLabel="Continue"
         onClose={() => {
           setShowExtModal(false);
@@ -802,6 +1223,54 @@ function Room({ code, name }: { code: string; name: string }) {
         }}
       />
     </>
+  );
+}
+
+/** The installed Watch Party extension is older than this site expects: say so plainly, with a one-click download. */
+function ExtensionUpdateBanner({ installed }: { installed: string }) {
+  const [checking, setChecking] = useState(false);
+  return (
+    <div
+      role="alert"
+      className="panel"
+      style={{ display: "grid", gap: 10, padding: 14, boxShadow: "inset 0 0 0 1px var(--amber)", background: "color-mix(in srgb, var(--amber) 10%, var(--surface))" }}
+    >
+      <div className="row" style={{ gap: 10, alignItems: "flex-start" }}>
+        <Puzzle size={20} color="var(--amber)" style={{ flex: "none", marginTop: 2 }} />
+        <div style={{ minWidth: 0 }}>
+          <b>Update the Streamy Sync extension</b>
+          <div className="muted" style={{ fontSize: "0.86rem" }}>
+            You have <span className="mono">v{installed}</span>; this party needs <span className="mono">v{LATEST_EXTENSION_VERSION}</span>. Older versions
+            can drift, miss play/pause or get stuck on ads.
+          </div>
+        </div>
+      </div>
+      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+        <a className="btn accent sm" href={EXTENSION_DOWNLOAD_URL} download>
+          <Download />
+          Download v{LATEST_EXTENSION_VERSION}
+        </a>
+        <button
+          className="btn sm"
+          disabled={checking}
+          onClick={async () => {
+            setChecking(true);
+            const ok = await checkExtension();
+            setChecking(false);
+            const now = extensionVersion.get();
+            if (ok && now && !isExtensionOutdated(now)) toast(`Extension v${now} is ready.`, "success");
+            else toast("Still on the old version. Reload the extension, then refresh this page.", "info");
+          }}
+        >
+          {checking ? <span className="spinner" /> : <RefreshCw />}
+          Check again
+        </button>
+      </div>
+      <p className="muted" style={{ fontSize: "0.8rem", margin: 0 }}>
+        Unzip it over the old folder, open <span className="mono">chrome://extensions</span>, click ↻ Reload on Streamy Watch Party Sync, then refresh this
+        page.
+      </p>
+    </div>
   );
 }
 

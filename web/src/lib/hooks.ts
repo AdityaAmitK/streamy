@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { authenticated, client, errorMessage, type FnRef } from "./client";
+import { session } from "./auth";
+import { client, errorMessage, type FnRef } from "./client";
 import { useStore } from "./store";
 
 export interface AsyncState<T> {
@@ -29,29 +30,38 @@ export function useAsync<T>(run: (() => Promise<T>) | null, deps: unknown[]): As
   return state;
 }
 
-/** Live backend query over the WebSocket. Pass `null` args to skip. `requireAuth` waits for a signed-in session. */
+/**
+ * Live backend query over the WebSocket. Pass `null` args to skip. `requireAuth` waits for a signed-in session.
+ * The last good `data` survives socket reconnects and token renewals (the client resubscribes on its own); it is only
+ * cleared when the args change or the person signs out.
+ */
 export function useLiveQuery<R>(
   query: FnRef<"query", R>,
   args: Record<string, unknown> | null,
   requireAuth = false,
 ): { data?: R; error?: string } {
-  const isAuthed = useStore(authenticated);
-  const [state, setState] = useState<{ data?: R; error?: string }>({});
+  const userId = useStore(session)?.user.id ?? null;
   const key = args ? JSON.stringify(args) : null;
+  const scope = key === null || (requireAuth && !userId) ? null : `${query.name}|${requireAuth ? userId : ""}|${key}`;
+  const [state, setState] = useState<{ scope: string | null; data?: R; error?: string }>({ scope: null });
   useEffect(() => {
-    if (key === null || (requireAuth && !isAuthed)) {
-      setState({});
+    if (scope === null || key === null) {
+      setState({ scope: null });
       return;
     }
+    setState((prev) => (prev.scope === scope ? prev : { scope }));
     const unsubscribe = client.onUpdate(
       query,
       JSON.parse(key),
-      (data: R) => setState({ data }),
-      (error: Error) => setState({ error: errorMessage(error) }),
+      (data: R) => setState({ scope, data }),
+      // Keep the last good data next to the error: a rejected subscription is retried and usually recovers.
+      (error: Error) => setState((prev) => ({ scope, data: prev.scope === scope ? prev.data : undefined, error: errorMessage(error) })),
     );
     return () => unsubscribe();
-  }, [query, key, requireAuth, isAuthed]);
-  return state;
+    // `scope` covers query, args and the signed-in user.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope]);
+  return state.scope === scope && scope !== null ? { data: state.data, error: state.error } : {};
 }
 
 export function useDebounced<T>(value: T, ms = 300): T {

@@ -37,7 +37,7 @@ final class StreamyBackendClient {
 
     /// Runs a backend function over the authenticated live socket (no HTTP/TLS handshake per call), falling back to
     /// `call` when the socket isn't authenticated or doesn't answer within `timeout`.
-    func callFast<T: Decodable>(_ fn: String, args: [String: Any] = [:], timeout: Duration = .milliseconds(1500)) async throws -> T {
+    func callFast<T: Decodable>(_ fn: String, args: [String: Any] = [:], timeout: Duration = .milliseconds(1500), retryOnNoReply: Bool = true) async throws -> T {
         guard isAuthenticated, socket != nil else { return try await call(fn, args: args) }
         let id = UUID().uuidString
         let current = generation
@@ -47,15 +47,22 @@ final class StreamyBackendClient {
             Task { [weak self] in
                 try? await Task.sleep(for: timeout)
                 guard let self, let waiting = self.pendingRPCs.removeValue(forKey: id) else { return }
-                Self.log.error("Socket call \(fn, privacy: .public) timed out (generation \(current)); retrying over HTTP")
+                Self.log.error("Socket call \(fn, privacy: .public) timed out (generation \(current))")
                 waiting.resume(returning: nil)
             }
         }
         switch outcome {
         case .success(let value): return try JSONDecoder().decode(T.self, from: value)
         case .failure(let error): throw error
-        case nil: return try await call(fn, args: args)
+        case nil:
+            guard retryOnNoReply else { throw BackendError(message: "Streamy couldn’t confirm the request.") }
+            return try await call(fn, args: args)
         }
+    }
+
+    func callFastVoid(_ fn: String, args: [String: Any], retryOnNoReply: Bool = true) async throws {
+        struct Reply: Decodable {}
+        let _: Reply? = try await callFast(fn, args: args, retryOnNoReply: retryOnNoReply)
     }
 
     private func rpc(_ fn: String, args: [String: Any]) async throws -> Data {
@@ -91,41 +98,81 @@ final class StreamyBackendClient {
     private var socket: URLSessionWebSocketTask?
     private var isAuthenticated = false
     /// Bumped on every new connection and on disconnect, so loops and retries from an older socket stop.
-    private var generation = 0
+    private(set) var generation = 0
     private var attempt = 0
     private var reconnectTask: Task<Void, Never>?
     private var keepaliveTask: Task<Void, Never>?
+    private var pongTimeoutTask: Task<Void, Never>?
+    private var renewalTask: Task<Void, Never>?
     private var idleCloseTask: Task<Void, Never>?
-    private var lastHeard = Date()
     private var calibrationTask: Task<Void, Never>?
     /// Socket calls awaiting `rpc_ok`/`rpc_error`. `nil` means "no answer; retry over HTTP".
     private var pendingRPCs: [String: CheckedContinuation<Result<Data, Error>?, Never>] = [:]
 
     // MARK: Clock sync
 
-    private struct ClockSample { let at: Date; let rttMs: Double; let offsetMs: Double }
+    private struct ClockSample { let wallMs: Double; let rttMs: Double; let offsetMs: Double }
+    private static let clockJumpThresholdMs = 1_500.0
+    private var pingID: Int64 = 0
+    private var pendingPings: [Int64: (uptime: TimeInterval, wallToUptimeMs: Double)] = [:]
     private var clockSamples: [ClockSample] = []
+    private var serverToUptimeOffsetMs: Double = 0
+    private var lastWallToUptimeMs: Double?
 
-    /// Server clock minus local clock (ms), from the lowest-RTT ping/pong of the last minute (NTP-style).
-    private(set) var clockOffsetMs: Double = 0
+    /// Server clock minus local clock (ms), from the lowest-RTT ping/pong of the last five minutes.
+    var clockOffsetMs: Double {
+        guard hasClockSync else { return 0 }
+        return ProcessInfo.processInfo.systemUptime * 1000 + serverToUptimeOffsetMs - Date().timeIntervalSince1970 * 1000
+    }
     /// Whether `clockOffsetMs` comes from at least one recent RTT-compensated sample.
-    var hasClockSync: Bool { !clockSamples.isEmpty }
+    var hasClockSync: Bool {
+        guard let lastSample = clockSamples.last, let lastWallToUptimeMs else { return false }
+        let wallMs = Date().timeIntervalSince1970 * 1000
+        let wallToUptimeMs = wallMs - ProcessInfo.processInfo.systemUptime * 1000
+        let ageMs = wallMs - lastSample.wallMs
+        return (0...300_000).contains(ageMs) &&
+            abs(wallToUptimeMs - lastWallToUptimeMs) <= Self.clockJumpThresholdMs
+    }
 
-    private static var nowMs: Double { Date().timeIntervalSince1970 * 1000.0 }
-
-    private func sendPing() {
-        send(["type": "ping", "clientTs": Int64(Self.nowMs.rounded())])
+    private func sendPing(generation current: Int) {
+        let uptime = ProcessInfo.processInfo.systemUptime
+        pingID += 1
+        let id = pingID
+        pendingPings = pendingPings.filter { uptime - $0.value.uptime < 10 }
+        pendingPings[id] = (uptime, Date().timeIntervalSince1970 * 1000 - uptime * 1000)
+        // The server echoes clientTs unchanged. Use it to correlate pongs with their send timestamps.
+        send(["type": "ping", "clientTs": id])
+        pongTimeoutTask?.cancel()
+        pongTimeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled else { return }
+            self?.connectionLost(generation: current)
+        }
     }
 
     private func recordPong(_ frame: [String: Any]) {
-        guard let serverNow = (frame["serverNow"] as? NSNumber)?.doubleValue,
-              let clientTs = (frame["clientTs"] as? NSNumber)?.doubleValue else { return }
-        let rtt = Self.nowMs - clientTs
-        guard rtt >= 0, rtt < 10_000 else { return }
-        let now = Date()
-        clockSamples.removeAll { now.timeIntervalSince($0.at) > 60 }
-        clockSamples.append(ClockSample(at: now, rttMs: rtt, offsetMs: serverNow - (clientTs + rtt / 2.0)))
-        if let best = clockSamples.min(by: { $0.rttMs < $1.rttMs }) { clockOffsetMs = best.offsetMs }
+        guard let id = (frame["clientTs"] as? NSNumber)?.int64Value,
+              let sentAt = pendingPings.removeValue(forKey: id) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let rtt = (now - sentAt.uptime) * 1000
+        guard rtt < 10_000 else { return }
+        if id == pingID {
+            pongTimeoutTask?.cancel(); pongTimeoutTask = nil
+        }
+        guard let serverNow = (frame["serverNow"] as? NSNumber)?.doubleValue else { return }
+        let wallMs = Date().timeIntervalSince1970 * 1000
+        let wallToUptimeMs = wallMs - now * 1000
+        let newOffset = serverNow - (sentAt.uptime * 1000 + rtt / 2)
+        let wallJumped = lastWallToUptimeMs.map { abs(wallToUptimeMs - $0) > Self.clockJumpThresholdMs } ?? false
+        if wallJumped || (!clockSamples.isEmpty && abs(newOffset - serverToUptimeOffsetMs) > Self.clockJumpThresholdMs) {
+            clockSamples.removeAll()
+        }
+        lastWallToUptimeMs = wallToUptimeMs
+        // A ping that crossed sleep or a wall-clock jump cannot provide a reliable RTT.
+        guard abs(wallToUptimeMs - sentAt.wallToUptimeMs) <= Self.clockJumpThresholdMs else { return }
+        clockSamples.removeAll { !(0...300_000).contains(wallMs - $0.wallMs) }
+        clockSamples.append(ClockSample(wallMs: wallMs, rttMs: rtt, offsetMs: newOffset))
+        if let best = clockSamples.min(by: { $0.rttMs < $1.rttMs }) { serverToUptimeOffsetMs = best.offsetMs }
     }
 
     private func failPendingRPCs() {
@@ -179,7 +226,13 @@ final class StreamyBackendClient {
         generation += 1
         reconnectTask?.cancel(); reconnectTask = nil
         keepaliveTask?.cancel(); keepaliveTask = nil
+        pongTimeoutTask?.cancel(); pongTimeoutTask = nil
+        renewalTask?.cancel(); renewalTask = nil
         calibrationTask?.cancel(); calibrationTask = nil
+        pendingPings.removeAll()
+        clockSamples.removeAll()
+        serverToUptimeOffsetMs = 0
+        lastWallToUptimeMs = nil
         failPendingRPCs()
         socket?.cancel(with: .normalClosure, reason: nil)
         socket = nil
@@ -210,10 +263,26 @@ final class StreamyBackendClient {
         let task = URLSession.shared.webSocketTask(with: components.url!)
         socket = task
         isAuthenticated = false
-        lastHeard = Date()
         task.resume()
-        send(["type": "auth", "token": token])
+        authenticateSocket(token: token, generation: current)
         receiveLoop(task, generation: current)
+    }
+
+    private func authenticateSocket(token: String, generation current: Int) {
+        send(["type": "auth", "token": token])
+        guard let expiry = StreamyAccount.tokenExpiry(token) else { return }
+        renewalTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow - 120)))
+            while !Task.isCancelled, Date() < expiry {
+                let freshToken = await StreamyAccount.shared.validAccessToken(minimumValidity: 121)
+                guard !Task.isCancelled, let self, self.generation == current else { return }
+                if let freshToken, freshToken != token {
+                    self.authenticateSocket(token: freshToken, generation: current)
+                    return
+                }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
     }
 
     private func receiveLoop(_ task: URLSessionWebSocketTask, generation current: Int) {
@@ -240,13 +309,14 @@ final class StreamyBackendClient {
     }
 
     private func handle(_ data: Data, generation current: Int) {
-        lastHeard = Date()
         guard let frame = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = frame["type"] as? String else { return }
         switch type {
         case "auth_ok":
-            isAuthenticated = true
             attempt = 0
+            // The server retains subscriptions when the same account renews its token.
+            guard !isAuthenticated else { return }
+            isAuthenticated = true
             for id in subscriptions.keys { sendSubscribe(id) }
             startKeepalive(generation: current)
             calibrateClock(generation: current)
@@ -262,7 +332,8 @@ final class StreamyBackendClient {
             }
         case "rpc_error":
             guard let id = frame["id"] as? String, let continuation = pendingRPCs.removeValue(forKey: id) else { return }
-            continuation.resume(returning: .failure(BackendError(message: frame["error"] as? String ?? "Streamy couldn’t complete that.")))
+            continuation.resume(returning: .failure(BackendError(message: frame["error"] as? String ?? "Streamy couldn’t complete that.",
+                                                                  code: frame["code"] as? String)))
         case "auth_error":
             Self.log.error("Live connection refused: \(frame["error"] as? String ?? "", privacy: .public)")
             connectionLost(generation: current)
@@ -275,7 +346,7 @@ final class StreamyBackendClient {
             guard let id = frame["id"] as? String, let subscription = subscriptions.removeValue(forKey: id) else { return }
             subscription.onError?(BackendError(message: frame["error"] as? String ?? "The live update failed."))
         default:
-            break // Anything newer only refreshes `lastHeard`.
+            break
         }
     }
 
@@ -298,18 +369,14 @@ final class StreamyBackendClient {
         }
     }
 
-    /// Pings every 20 seconds; a socket that has heard nothing for a minute is treated as dead.
+    /// Ping every 25 seconds. Each ping requires a pong within 10 seconds.
     private func startKeepalive(generation current: Int) {
         keepaliveTask?.cancel()
         keepaliveTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(20))
+                try? await Task.sleep(for: .seconds(25))
                 guard !Task.isCancelled, let self, self.generation == current else { return }
-                if Date().timeIntervalSince(self.lastHeard) > 60 {
-                    self.connectionLost(generation: current)
-                    return
-                }
-                self.sendPing()
+                self.sendPing(generation: current)
             }
         }
     }
@@ -321,7 +388,7 @@ final class StreamyBackendClient {
             for index in 0..<5 {
                 if index > 0 { try? await Task.sleep(for: .milliseconds(150)) }
                 guard !Task.isCancelled, let self, self.generation == current, self.isAuthenticated else { return }
-                self.sendPing()
+                self.sendPing(generation: current)
             }
         }
     }
