@@ -137,13 +137,27 @@ export interface PlayerAdapter {
   pause(): void;
   seek(seconds: number): void;
   setRate(rate: number): void;
-  /** True while the player is stalled loading data; small drift is left alone then. */
+  /** True while the player is stalled loading data; hard seeks wait until it recovers. */
   buffering?(): boolean;
+  /** True while the service plays an ad (extension players); hard seeks wait until it ends. */
+  adPlaying?(): boolean;
+}
+
+/** A `play()` rejection that means the browser wants a user gesture (not an interrupted or superseded play). */
+export function isGestureError(error: unknown): boolean {
+  const name = (error as { name?: string } | null)?.name;
+  return name !== "AbortError";
 }
 
 export type LocalEvent = "play" | "pause" | "seek" | "rate";
 
 export const DRIFT_LIMIT_SEC = 1.5;
+/**
+ * While the party is paused, everyone lands much closer: a paused player can't close a small gap with playbackRate
+ * nudges, so everyone would otherwise sit up to 1.5s apart until the next play. Used for every paused reconciliation
+ * (forced or recurring) and for local seeks while paused, so small paused scrubs always sync and stay locked.
+ */
+const PAUSED_DRIFT_LIMIT_SEC = 0.25;
 const SUPPRESS_MS = 1200;
 /** Local-only drift check cadence (reads the player, no network). */
 const TICK_MS = 250;
@@ -173,6 +187,10 @@ export class PlaybackSync {
   private nudgingRate = false;
   private nudgeRate = 0;
   private nudgeAt = 0;
+  /** `stateVersion` of the last applied server state; only a new version forces the player onto it. */
+  private version: number | undefined;
+  /** True while seeks are on hold for buffering or an ad; the first check after it clears re-syncs right away. */
+  private holding = false;
   private timer: ReturnType<typeof setInterval>;
 
   constructor(
@@ -200,12 +218,26 @@ export class PlaybackSync {
 
   /**
    * New shared state from the server. `echo` marks a change this peer made itself: the player is already there, so it
-   * isn't forced back (the regular drift check still runs).
+   * isn't forced back (the regular drift check still runs). The player is only forced when `version` (the party's
+   * `stateVersion`) actually changed, so presence-only updates such as heartbeats never yank it around.
    */
-  update(playback: Playback, echo = false) {
+  update(playback: Playback, echo = false, version?: number) {
+    const changed = version === undefined || version !== this.version;
+    this.version = version;
     this.playback = playback;
     if (this.optimistic && playback.updatedAt >= this.optimistic.updatedAt - 250) this.optimistic = null;
-    if (!echo) this.apply(true);
+    if (!echo && changed) this.apply(true);
+  }
+
+  /** The server refused our change (stale `baseVersion`): drop the optimistic state and follow the party again. */
+  rejected() {
+    this.optimistic = null;
+    this.apply(true);
+  }
+
+  /** A fresh player report (e.g. the extension's PLAYER_STATE): run the drift check now, independent of timers. */
+  tick() {
+    this.apply();
   }
 
   authority(): Playback | null {
@@ -232,8 +264,8 @@ export class PlaybackSync {
     adapter.seek(this.target());
     try {
       await adapter.play();
-    } catch {
-      this.needsGesture.set(true);
+    } catch (error) {
+      if (isGestureError(error)) this.needsGesture.set(true);
     }
   }
 
@@ -241,20 +273,30 @@ export class PlaybackSync {
     this.suppressUntil = Date.now() + SUPPRESS_MS;
   }
 
-  private apply(force = false) {
+  /** Moves the player onto the shared state. `force` skips the echo-suppression window. */
+  apply(force = false) {
     const adapter = this.adapter;
     const authority = this.authority();
     if (!adapter || !authority) return;
+    const hold = !!adapter.buffering?.() || !!adapter.adPlaying?.();
+    if (this.holding && !hold) {
+      // Buffering or the ad just ended: re-sync now instead of waiting out a suppression window.
+      this.holding = false;
+      force = true;
+    }
     if (!force && Date.now() < this.suppressUntil) return;
     const target = targetPosition(authority, this.clock.offset);
     const duration = adapter.duration();
     const clamped = duration > 0 ? Math.min(target, Math.max(0, duration - 0.25)) : target;
-    const buffering = !!adapter.buffering?.();
-    const limit = buffering ? DRIFT_LIMIT_SEC * 4 : DRIFT_LIMIT_SEC;
     const drift = clamped - adapter.currentTime();
     const absDrift = Math.abs(drift);
-    const running = authority.isPlaying && !adapter.paused() && !buffering;
-    if (absDrift > limit) {
+    const running = authority.isPlaying && !adapter.paused() && !hold;
+    if (hold) {
+      // Never hard-seek a stalled player or an ad: the seek only restarts loading (or skips into the ad). Run at the
+      // shared rate meanwhile and pick up again as soon as it plays.
+      this.holding = true;
+      this.setNudge(adapter, null, authority.playbackRate);
+    } else if (absDrift > (!authority.isPlaying ? PAUSED_DRIFT_LIMIT_SEC : DRIFT_LIMIT_SEC)) {
       this.suppress();
       adapter.seek(clamped);
       this.setNudge(adapter, null, authority.playbackRate);
@@ -273,7 +315,9 @@ export class PlaybackSync {
       if (duration > 0 && clamped >= duration - 0.5) return;
       this.suppress();
       this.autoPlayAt = Date.now();
-      adapter.play().catch(() => this.needsGesture.set(true));
+      adapter.play().catch((error) => {
+        if (isGestureError(error)) this.needsGesture.set(true);
+      });
     } else if (!authority.isPlaying && !adapter.paused()) {
       this.suppress();
       adapter.pause();
@@ -301,6 +345,8 @@ export class PlaybackSync {
     const adapter = this.adapter;
     const authority = this.authority();
     if (!adapter || !authority || Date.now() < this.suppressUntil) return;
+    // Ads jump the player around on their own; none of that is the viewer's doing.
+    if (adapter.adPlaying?.() && event !== "play" && event !== "pause") return;
     // A browser that blocks autoplay pauses the player itself; that pause must never reach everyone else.
     if (event === "pause" && (this.needsGesture.get() || Date.now() - this.autoPlayAt < 3000)) return;
     // Our own micro-nudges (and the restore after one) must never be echoed as a user rate change.
@@ -313,15 +359,19 @@ export class PlaybackSync {
       return;
     const isPlaying = !adapter.paused();
     const positionSec = adapter.currentTime();
-    const playbackRate = adapter.rate();
+    // Only an explicit speed change shares the player's rate; otherwise it may be a temporary drift nudge, so the
+    // authoritative shared rate goes out unchanged.
+    const playbackRate = event === "rate" ? adapter.rate() : authority.playbackRate;
+    // Playing again (e.g. the viewer clicked play in the service tab): the autoplay block is over.
+    if (isPlaying) this.needsGesture.set(false);
     const diverged =
       event === "play" || event === "pause"
         ? isPlaying !== authority.isPlaying
         : event === "seek"
-          ? Math.abs(positionSec - targetPosition(authority, this.clock.offset)) > DRIFT_LIMIT_SEC
+          ? Math.abs(positionSec - targetPosition(authority, this.clock.offset)) >
+            (!isPlaying && !authority.isPlaying ? PAUSED_DRIFT_LIMIT_SEC : DRIFT_LIMIT_SEC)
           : Math.abs(playbackRate - authority.playbackRate) > 0.01;
     if (!diverged) return;
-    if (isPlaying) this.needsGesture.set(false);
     if (!this.hooks.canControl()) {
       this.hooks.denied();
       this.apply(true);

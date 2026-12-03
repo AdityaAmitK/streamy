@@ -100,6 +100,7 @@ private struct WatchPartySyncReply: Decodable, Sendable {
     let stateVersion: Double
     let updatedAt: Double
     let applied: Bool?
+    let duplicate: Bool?
 }
 
 private struct WatchPartyIceServer: Decodable, Sendable {
@@ -184,6 +185,9 @@ final class WatchPartyStore {
         windowPlayingState.removeValue(forKey: id)
         if ownerHandlerID == id {
             ownerHandlerID = handlerOrder.last
+            netflixTitleNavigation = nil
+            recentEpisodeEnd = nil
+            cancelEpisodeAdvance()
             clearReportedPlayback()
         }
     }
@@ -236,6 +240,7 @@ final class WatchPartyStore {
         nudgedRate = nil
         lastReportedDuration = 0
         isAdPlaying = false
+        isBuffering = false
     }
 
     @ObservationIgnored private var activeCode: String?
@@ -246,6 +251,7 @@ final class WatchPartyStore {
     @ObservationIgnored private var driftTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var clockSamples: [Double] = []
+    @ObservationIgnored private var clockSampleGeneration: Int?
     /// When `lastReportedPosition` arrived, so the drift loop can extrapolate between ~1 s player reports.
     @ObservationIgnored private var lastReportedAt: Date = .distantPast
     /// Playback rate currently applied as a drift micro-nudge (`nil` = the party's exact rate).
@@ -255,18 +261,36 @@ final class WatchPartyStore {
     @ObservationIgnored private var pendingApplySince: Date = .distantPast
     @ObservationIgnored private var lastOpenedMediaURL: String?
     @ObservationIgnored private var suppressLocalBroadcastUntil: Date = .distantPast
+    private static let playbackSuppressionDuration: TimeInterval = 1.4
+    private static let playbackSequenceKey = "watchPartyPlaybackSequence"
+    @ObservationIgnored private var playbackSequence = UserDefaults.standard.integer(forKey: playbackSequenceKey)
     @ObservationIgnored private var lastReportedURL: URL?
     @ObservationIgnored private var lastReportedPosition: Double?
     @ObservationIgnored private var lastReportedPlaying: Bool?
     @ObservationIgnored private var lastReportedDuration: Double = 0
+    @ObservationIgnored private var previousPartyMediaURL: URL?
+    @ObservationIgnored private var netflixTitleNavigation: (titleID: String, sourceID: String?, episodeID: String?)?
+    // Navigation can temporarily clear player telemetry between the two episodes.
+    @ObservationIgnored private var recentEpisodeEnd: (id: String, at: Date, sourceID: String?)?
+    @ObservationIgnored private var episodeAdvance: (id: String, mediaURL: String, title: String?, playing: Bool, position: Double, syncing: Bool)?
+    @ObservationIgnored private var episodeAdvanceTask: Task<Void, Never>?
     @ObservationIgnored private var knownContentDuration: Double?
     @ObservationIgnored private var isAdPlaying = false
+    @ObservationIgnored private var isBuffering = false
     @ObservationIgnored private var processedSignalOrder: [String] = []
     @ObservationIgnored private var processedSignalSet: Set<String> = []
     @ObservationIgnored private var attemptedAutoRejoin = false
     @ObservationIgnored private var voiceJoinToken = UUID()
     @ObservationIgnored private var voicePresenceConfirmed = false
+    private static let voiceGenerationKey = "watchPartyVoiceGeneration"
+    @ObservationIgnored private var voiceGeneration = UserDefaults.standard.integer(forKey: voiceGenerationKey)
+    @ObservationIgnored private var voicePresenceTask: Task<Bool, Never>?
     @ObservationIgnored private var pendingOutboundSignals: [(toPeerId: String, kind: String, payload: String)] = []
+    @ObservationIgnored private var outboundQueues: [String: [(kind: String, payload: String)]] = [:]
+    @ObservationIgnored private var pendingIncomingSignals: [WatchPartySignal]?
+    @ObservationIgnored private var incomingSignalTask: Task<Void, Never>?
+    @ObservationIgnored private var incomingSignalAttempts: [String: Int] = [:]
+    @ObservationIgnored private var retrySignalsTask: Task<Void, Never>?
 
     /// Unique per-installation peer ID so the same account on Mac + iOS + Web can join one party cleanly.
     let peerId: String = DeviceDirectory.thisDeviceID
@@ -281,15 +305,14 @@ final class WatchPartyStore {
                 }
                 return
             }
-            Task { await self.sendSignal(code: code, toPeerId: toPeerId, kind: kind, payload: payload) }
+            self.enqueueSignal(code: code, toPeerId: toPeerId, kind: kind, payload: payload)
         }
         voice.onJoinedChanged = { [weak self] joined in
             guard let self else { return }
             if !joined {
-                self.voicePresenceConfirmed = false
-                self.pendingOutboundSignals.removeAll()
+                self.resetVoiceSignaling()
                 if let code = self.party?.code, self.party?.isActive == true {
-                    Task { _ = await self.publishVoicePresence(code: code, joined: false, muted: false) }
+                    _ = self.enqueueVoicePresence(code: code, joined: false, muted: false)
                 }
                 return
             }
@@ -298,31 +321,24 @@ final class WatchPartyStore {
                 return
             }
             let token = self.voiceJoinToken
+            let presence = self.enqueueVoicePresence(code: code, joined: true, muted: self.voice.isMuted)
             Task { [weak self] in
                 guard let self else { return }
-                let ok = await self.publishVoicePresence(code: code, joined: true, muted: self.voice.isMuted)
-                // If superseded by a leave or newer join attempt, return without touching the shared bridge or presence.
-                guard token == self.voiceJoinToken else { return }
-                guard self.party?.code == code, self.party?.isActive == true else {
-                    self.voice.leave()
-                    if ok { _ = await self.publishVoicePresence(code: code, joined: false, muted: false) }
-                    return
-                }
+                let ok = await presence.value
+                guard token == self.voiceJoinToken, self.party?.code == code, self.party?.isActive == true else { return }
                 if !ok {
                     self.voice.leave()
                     self.error = "Couldn't join voice right now. Try again."
                     return
                 }
-                // Drain the live queue completely so signals arriving mid-flush are never stranded.
-                while !self.pendingOutboundSignals.isEmpty {
-                    guard token == self.voiceJoinToken, self.party?.code == code, self.party?.isActive == true else { return }
-                    let sig = self.pendingOutboundSignals.removeFirst()
-                    await self.sendSignal(code: code, toPeerId: sig.toPeerId, kind: sig.kind, payload: sig.payload)
-                }
-                guard token == self.voiceJoinToken, self.party?.code == code, self.party?.isActive == true else { return }
                 self.voicePresenceConfirmed = true
+                for signal in self.pendingOutboundSignals {
+                    self.enqueueSignal(code: code, toPeerId: signal.toPeerId, kind: signal.kind, payload: signal.payload)
+                }
+                self.pendingOutboundSignals.removeAll()
                 let voicePeers = self.members.filter { $0.voiceJoined && $0.peerId != self.peerId }.map(\.peerId)
-                self.voice.activatePeers(voicePeers)
+                self.voice.setPeers(voicePeers)
+                self.processIncomingSignals(code: code)
             }
         }
     }
@@ -366,7 +382,9 @@ final class WatchPartyStore {
     /// Server clock minus local clock (ms): the socket's RTT-compensated ping offset when available, else the
     /// coarse estimate from state replies.
     private var clockOffsetMs: Double {
-        if let client = AccountSync.shared.client, client.hasClockSync { return client.clockOffsetMs }
+        guard let client = AccountSync.shared.client else { return 0 }
+        if client.hasClockSync { return client.clockOffsetMs }
+        guard clockSampleGeneration == client.generation else { return 0 }
         return clockSamples.max() ?? 0
     }
 
@@ -389,25 +407,61 @@ final class WatchPartyStore {
         if let nfA = Self.netflixTitleID(from: url), let nfB = Self.netflixTitleID(from: partyURL) {
             return nfA == nfB
         }
-        let hostA = (url.host ?? "").lowercased().replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
-        let hostB = (partyURL.host ?? "").lowercased().replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
-        guard !hostA.isEmpty, hostA == hostB else { return false }
-        let pathA = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
-        let pathB = partyURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        guard let hostA = url.host?.lowercased(), let hostB = partyURL.host?.lowercased() else { return false }
+        for service: StreamingService in [.primevideo, .jiohotstar] where service.owns(host: hostA) && service.owns(host: hostB) {
+            let idA = Self.providerTitleID(from: url, service: service)
+            let idB = Self.providerTitleID(from: partyURL, service: service)
+            if idA != nil || idB != nil { return idA == idB }
+            if service == .jiohotstar || [hostA, hostB].allSatisfy({ $0 == "primevideo.com" || $0.hasSuffix(".primevideo.com") }) {
+                return url.pathComponents == partyURL.pathComponents
+            }
+        }
+        guard hostA.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
+            == hostB.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression) else { return false }
+        let pathA = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let pathB = partyURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return pathA == pathB
     }
 
-    private static func netflixTitleID(from url: URL) -> String? {
+    private static func providerTitleID(from url: URL, service: StreamingService) -> String? {
+        let parts = url.pathComponents.dropFirst()
+        if service == .jiohotstar {
+            return parts.reversed().first { $0.count >= 7 && $0.allSatisfy(\.isNumber) }
+        }
+        if let marker = parts.firstIndex(where: { ["detail", "dp"].contains($0.lowercased()) }) {
+            let afterMarker = parts.suffix(from: parts.index(after: marker)).prefix { !$0.hasPrefix("ref=") }
+            if let id = afterMarker.last { return id.lowercased() }
+            guard marker > parts.startIndex else { return nil }
+            return parts[parts.index(before: marker)].lowercased()
+        }
+        return nil
+    }
+
+    private static func netflixTitleID(from url: URL?, kinds: [String] = ["watch", "title"]) -> String? {
+        guard let url else { return nil }
         let host = (url.host ?? "").lowercased()
         guard host == "netflix.com" || host.hasSuffix(".netflix.com") else { return nil }
         let parts = url.pathComponents
-        for kind in ["watch", "title"] {
+        for kind in kinds {
             if let idx = parts.firstIndex(of: kind), idx + 1 < parts.count {
                 let candidate = parts[idx + 1]
                 if !candidate.isEmpty && candidate.allSatisfy(\.isNumber) { return candidate }
             }
         }
         return nil
+    }
+
+    private static func watchEpisodeID(_ url: URL?, service: StreamingService?) -> String? {
+        guard let url, let service, url.scheme?.lowercased() == "https",
+              let host = url.host, service.owns(host: host) else { return nil }
+        switch service {
+        case .netflix:
+            return netflixTitleID(from: url, kinds: ["watch"])
+        case .jiohotstar where url.pathComponents.last?.lowercased() == "watch":
+            return providerTitleID(from: url, service: service)
+        default:
+            return nil
+        }
     }
 
     private static func youtubeVideoID(from url: URL) -> String? {
@@ -446,9 +500,7 @@ final class WatchPartyStore {
 
     /// Immediately tears down voice and local party state when the user's account session ends.
     func teardownForSessionLoss() {
-        voiceJoinToken = UUID()
-        voicePresenceConfirmed = false
-        pendingOutboundSignals.removeAll()
+        resetVoiceSignaling()
         stopSubscriptions()
         voice.teardown()
         activeCode = nil
@@ -462,11 +514,10 @@ final class WatchPartyStore {
         lastAppliedVersion = -1
         pendingApplyPartyVersion = nil
         lastOpenedMediaURL = nil
+        previousPartyMediaURL = nil
         knownContentDuration = nil
         clearReportedPlayback()
         clockSamples.removeAll()
-        processedSignalOrder.removeAll()
-        processedSignalSet.removeAll()
     }
 
     @discardableResult
@@ -585,9 +636,8 @@ final class WatchPartyStore {
 
     func leaveParty() async {
         let currentCode = activeCode ?? party?.code
-        voiceJoinToken = UUID()
-        voicePresenceConfirmed = false
-        pendingOutboundSignals.removeAll()
+        resetVoiceSignaling()
+        let pendingPresence = voicePresenceTask
         stopSubscriptions()
         voice.teardown()
         activeCode = nil
@@ -599,16 +649,16 @@ final class WatchPartyStore {
         lastAppliedVersion = -1
         pendingApplyPartyVersion = nil
         lastOpenedMediaURL = nil
+        previousPartyMediaURL = nil
         knownContentDuration = nil
         attemptedAutoRejoin = false
         suppressLocalBroadcastUntil = .distantPast
         clearReportedPlayback()
         clockSamples.removeAll()
-        processedSignalOrder.removeAll()
-        processedSignalSet.removeAll()
         error = nil
 
         if let currentCode, let client = AccountSync.shared.client {
+            _ = await pendingPresence?.value
             try? await client.callVoid("watchParty:leave", args: ["code": currentCode, "peerId": peerId])
         }
     }
@@ -624,6 +674,72 @@ final class WatchPartyStore {
 
     // MARK: - Playback sync
 
+    private func cancelEpisodeAdvance() {
+        episodeAdvanceTask?.cancel()
+        episodeAdvanceTask = nil
+        episodeAdvance = nil
+    }
+
+    func reportLocalPlaybackPage(_ url: URL?, sourceID: String?) {
+        guard sourceID == nil || ownerHandlerID == sourceID else { return }
+        // The host can already be on the title page before the room subscription starts.
+        let netflixEpisodeID = Self.watchEpisodeID(url, service: .netflix)
+        if netflixEpisodeID == nil, let titleID = Self.netflixTitleID(from: url, kinds: ["title"]) {
+            netflixTitleNavigation = (titleID, sourceID, nil)
+        } else if let netflixEpisodeID, var navigation = netflixTitleNavigation, navigation.sourceID == sourceID,
+                  navigation.episodeID == nil || navigation.episodeID == netflixEpisodeID {
+            navigation.episodeID = netflixEpisodeID
+            netflixTitleNavigation = navigation
+        } else {
+            netflixTitleNavigation = nil
+        }
+
+        guard isHost, party?.isActive == true else { return }
+        let episodeID = Self.watchEpisodeID(url, service: party?.resolvedService)
+        if let episodeAdvance, episodeAdvance.id != episodeID { cancelEpisodeAdvance() }
+        if episodeID == nil { recentEpisodeEnd = nil }
+    }
+
+    private func considerEpisodeAdvance(
+        url: URL, title: String?, playing: Bool, position: Double, sourceID: String?, roomNetflixTitleID: String?, party: WatchPartyRoom
+    ) {
+        guard let service = party.resolvedService, let episodeID = Self.watchEpisodeID(url, service: service) else { return }
+        let reportedTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let episodeTitle = reportedTitle.flatMap { $0.isEmpty || service.matchesCatalogProvider($0) ? nil : $0 }
+        let startsNetflixWatch = roomNetflixTitleID != nil && netflixTitleNavigation?.titleID == roomNetflixTitleID &&
+            netflixTitleNavigation?.sourceID == sourceID && netflixTitleNavigation?.episodeID == episodeID
+        let mediaURL = startsNetflixWatch ? "https://www.netflix.com/watch/\(episodeID)" : url.absoluteString
+        if let pending = episodeAdvance, pending.id == episodeID {
+            episodeAdvance = (episodeID, mediaURL, episodeTitle ?? pending.title, playing, position, pending.syncing)
+            return
+        }
+        let recentEnd = recentEpisodeEnd
+        recentEpisodeEnd = nil
+        if !startsNetflixWatch {
+            guard let recentEnd, recentEnd.sourceID == sourceID, Date().timeIntervalSince(recentEnd.at) <= 30,
+                  recentEnd.id == Self.watchEpisodeID(URL(string: party.mediaUrl), service: service),
+                  episodeID != Self.watchEpisodeID(previousPartyMediaURL, service: service) else { return }
+        }
+
+        episodeAdvance = (episodeID, mediaURL, episodeTitle, playing, position, false)
+        episodeAdvanceTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(startsNetflixWatch ? 1.5 : 2))
+            guard !Task.isCancelled, let self else { return }
+            defer { if !Task.isCancelled { self.episodeAdvanceTask = nil } }
+            guard self.isHost, let current = self.party, current.isActive,
+                  current.id == party.id, current.mediaUrl == party.mediaUrl,
+                  let next = self.episodeAdvance, next.id == episodeID else { return }
+            self.episodeAdvance?.syncing = true
+            let synced = await self.syncPlayback(isPlaying: next.playing, positionSec: next.position, playbackRate: current.playbackRate,
+                                                 title: next.title ?? current.title, mediaUrl: next.mediaURL)
+            if !synced && !Task.isCancelled {
+                self.episodeAdvance = nil
+                self.recentEpisodeEnd = recentEnd
+            }
+        }
+    }
+
+    @discardableResult
     func syncPlayback(
         isPlaying: Bool,
         positionSec: Double,
@@ -634,8 +750,12 @@ final class WatchPartyStore {
         posterUrl: String? = nil,
         baseVersion: Double? = nil,
         applyLocally: Bool = false
-    ) async {
-        guard let code = party?.code, canControlPlayback, let client = AccountSync.shared.client else { return }
+    ) async -> Bool {
+        guard let party, canControlPlayback, let client = AccountSync.shared.client else { return false }
+        let code = party.code
+        playbackSequence += 1
+        let sequence = playbackSequence
+        UserDefaults.standard.set(sequence, forKey: Self.playbackSequenceKey)
         let clampedRate = min(4.0, max(0.25, playbackRate))
         var args: [String: Any] = [
             "code": code,
@@ -643,30 +763,50 @@ final class WatchPartyStore {
             "isPlaying": isPlaying,
             "positionSec": max(0, positionSec),
             "playbackRate": clampedRate,
+            "baseVersion": baseVersion ?? party.stateVersion,
+            "actionId": UUID().uuidString,
+            "clientSeq": sequence,
         ]
         if let title { args["title"] = title }
         if let mediaUrl { args["mediaUrl"] = mediaUrl }
         if let service { args["service"] = service.rawValue }
         if let posterUrl { args["posterUrl"] = posterUrl }
-        if let baseVersion { args["baseVersion"] = baseVersion }
         args["clientUpdatedAt"] = Int64((Date().timeIntervalSince1970 * 1000.0 + clockOffsetMs).rounded())
 
-        suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
+        suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
         do {
-            let reply: WatchPartySyncReply = try await client.callFast("watchParty:syncPlayback", args: args)
+            let reply: WatchPartySyncReply
+            do {
+                reply = try await client.callFast("watchParty:syncPlayback", args: args)
+            } catch let failure as StreamyBackendClient.BackendError
+                where ["Invalid arguments.", "Unexpected actionId.", "Unexpected clientSeq."].contains(failure.message) {
+                guard self.party?.code == code, sequence == playbackSequence else { return false }
+                args.removeValue(forKey: "actionId")
+                args.removeValue(forKey: "clientSeq")
+                reply = try await client.callFast("watchParty:syncPlayback", args: args, retryOnNoReply: false)
+            }
+            guard let currentParty = self.party, currentParty.code == code, sequence == playbackSequence else { return reply.applied != false }
             if reply.applied != false {
+                let isStillCurrent = reply.stateVersion >= currentParty.stateVersion && reply.stateVersion > lastAppliedVersion
+                guard reply.duplicate != true || isStillCurrent,
+                      reply.stateVersion >= currentParty.stateVersion else { return true }
                 lastAppliedVersion = max(lastAppliedVersion, reply.stateVersion)
                 if applyLocally {
-                    if isAdPlaying || !matchesPartyMedia(lastReportedURL) || !dispatchApplyPlayback(playing: isPlaying, positionSec: max(0, positionSec), playbackRate: clampedRate) {
+                    if isAdPlaying || isBuffering || !matchesPartyMedia(lastReportedURL) || !dispatchApplyPlayback(playing: isPlaying, positionSec: max(0, positionSec), playbackRate: clampedRate) {
                         pendingApplyPartyVersion = reply.stateVersion
                         pendingApplySince = Date()
                     }
                 }
-            } else if applyLocally {
-                self.error = "Playback was updated by someone else. Try again."
+            } else {
+                suppressLocalBroadcastUntil = .distantPast
+                if applyLocally { self.error = "Playback was updated by someone else. Try again." }
             }
+            return reply.applied != false
         } catch {
+            guard !Task.isCancelled, self.party?.code == code, sequence == playbackSequence else { return false }
+            suppressLocalBroadcastUntil = .distantPast
             self.error = error.localizedDescription
+            return false
         }
     }
 
@@ -691,10 +831,12 @@ final class WatchPartyStore {
     }
 
     /// Called by Mac/iOS video controllers as playback progresses; updates telemetry and pushes user-driven state changes.
-    func reportLocalPlayback(url: URL?, playing: Bool, position: Double, duration: Double = 0, isAd: Bool = false, sourceID: String? = nil) {
+    func reportLocalPlayback(url: URL?, title: String? = nil, playing: Bool, position: Double, duration: Double = 0, isAd: Bool = false, buffering: Bool = false, sourceID: String? = nil) {
         guard let party, party.isActive else { return }
 
-        let urlMatches = matchesPartyMedia(url)
+        let roomNetflixTitleID = isHost ? Self.netflixTitleID(from: URL(string: party.mediaUrl), kinds: ["title"]) : nil
+        let isNetflixWatchFromTitleRoom = roomNetflixTitleID != nil && Self.watchEpisodeID(url, service: .netflix) != nil
+        let urlMatches = !isNetflixWatchFromTitleRoom && matchesPartyMedia(url)
         let reportIsAd = urlMatches && isLikelyAd(url: url, duration: duration, isAd: isAd)
 
         // Multi-window macOS ownership: hand ownership to another matching non-ad window only when no owner is set,
@@ -706,6 +848,11 @@ final class WatchPartyStore {
                 let ownerCleared = (ownerHandlerID == nil || (!matchesPartyMedia(lastReportedURL) && !isAdPlaying))
                 let nonOwnerTransitionedToPlay = (ownerHandlerID != sourceID && prevWindowPlaying == false && playing && lastReportedPlaying == false && !isAdPlaying)
                 if ownerCleared || nonOwnerTransitionedToPlay {
+                    if ownerHandlerID != sourceID {
+                        netflixTitleNavigation = nil
+                        recentEpisodeEnd = nil
+                        cancelEpisodeAdvance()
+                    }
                     ownerHandlerID = sourceID
                 }
             } else if !urlMatches {
@@ -716,7 +863,13 @@ final class WatchPartyStore {
             }
         }
 
+        reportLocalPlaybackPage(url, sourceID: sourceID)
         guard urlMatches else {
+            if isHost, let url, duration.isFinite, duration > 0, position.isFinite,
+               !isLikelyAd(url: url, duration: duration, isAd: isAd) {
+                considerEpisodeAdvance(url: url, title: title, playing: playing, position: position, sourceID: sourceID,
+                                       roomNetflixTitleID: roomNetflixTitleID, party: party)
+            }
             clearReportedPlayback()
             return
         }
@@ -726,22 +879,31 @@ final class WatchPartyStore {
         }
         // Keep isAdPlaying latched until non-ad content reports (so even a paused ad stays protected).
         if reportIsAd {
+            recentEpisodeEnd = nil
             isAdPlaying = true
             return
         }
         isAdPlaying = false
+        isBuffering = buffering
 
         lastReportedURL = url
         lastReportedPosition = position
         lastReportedAt = Date()
         lastReportedPlaying = playing
         lastReportedDuration = duration
+        if isHost, let episodeID = Self.watchEpisodeID(url, service: party.resolvedService) {
+            let nearEnd = playing && position.isFinite && duration.isFinite && duration > 60 &&
+                position / duration >= 0.85 && duration - position <= max(180, 0.1 * duration)
+            recentEpisodeEnd = nearEnd ? (episodeID, lastReportedAt, sourceID) : nil
+        }
+        guard !buffering else { return }
 
         // If a remote update arrived before the player finished loading, apply it now that video is ready.
         if let pendingVersion = pendingApplyPartyVersion, pendingVersion == party.stateVersion {
             if dispatchApplyPlayback(playing: party.isPlaying, positionSec: expectedPositionSec(), playbackRate: party.playbackRate) {
+                lastAppliedVersion = max(lastAppliedVersion, pendingVersion)
                 pendingApplyPartyVersion = nil
-                suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
+                suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
                 return
             }
             // While waiting for the player to become seekable (< 10s), suppress controller broadcasts so pre-load position≈0 never resets the party.
@@ -757,7 +919,7 @@ final class WatchPartyStore {
                 let expected = expectedPositionSec()
                 if playing != party.isPlaying || (party.isPlaying && abs(position - expected) > 2.0) {
                     if dispatchApplyPlayback(playing: party.isPlaying, positionSec: expected, playbackRate: party.playbackRate) {
-                        suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
+                        suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
                     }
                 }
             }
@@ -767,7 +929,7 @@ final class WatchPartyStore {
 
         let expected = expectedPositionSec()
         let playChanged = (playing != party.isPlaying)
-        let seekJumped = abs(position - expected) > 3.0
+        let seekJumped = abs(position - expected) > 1.5
         if playChanged || seekJumped {
             Task {
                 await syncPlayback(
@@ -791,18 +953,22 @@ final class WatchPartyStore {
 
     // MARK: - Chat
 
-    func sendMessage(_ body: String, kind: String = "chat") async {
+    @discardableResult
+    func sendMessage(_ body: String, kind: String = "chat") async -> Bool {
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let code = party?.code, party?.isActive == true, let client = AccountSync.shared.client else { return }
+        guard !trimmed.isEmpty, let code = party?.code, party?.isActive == true, let client = AccountSync.shared.client else { return false }
         do {
-            try await client.callVoid("watchParty:sendMessage", args: [
+            try await client.callFastVoid("watchParty:sendMessage", args: [
                 "code": code,
                 "peerId": peerId,
                 "body": String(trimmed.prefix(500)),
                 "kind": kind,
+                "actionId": UUID().uuidString,
             ])
+            return true
         } catch {
             self.error = error.localizedDescription
+            return false
         }
     }
 
@@ -817,45 +983,72 @@ final class WatchPartyStore {
         let iceServers = await fetchIceServers()
         // Revalidate room and join token after async ICE fetch in case user left or room ended.
         guard token == voiceJoinToken, let current = self.party, current.code == code, current.isActive else { return }
-        let voicePeers = members.filter { $0.voiceJoined && $0.peerId != peerId }.map(\.peerId)
         // Presence is published ONLY after the bridge reports joined (via voice.onJoinedChanged); peers activate after confirmation.
-        voice.join(peerId: peerId, peers: voicePeers, iceServers: iceServers)
+        voice.join(peerId: peerId, iceServers: iceServers)
     }
 
     func leaveVoice() async {
-        voiceJoinToken = UUID()
-        voicePresenceConfirmed = false
-        pendingOutboundSignals.removeAll()
-        voice.leave()
-        guard let code = party?.code else { return }
-        _ = await publishVoicePresence(code: code, joined: false, muted: false)
+        let wasJoined = voice.isJoined
+        resetVoiceSignaling()
+        voice.leave(notify: false)
+        guard wasJoined, let code = party?.code else { return }
+        _ = await enqueueVoicePresence(code: code, joined: false, muted: false).value
     }
 
     func toggleMute() async {
         let next = !voice.isMuted
         voice.setMuted(next)
         guard let code = party?.code, voice.isJoined else { return }
-        _ = await publishVoicePresence(code: code, joined: true, muted: next)
+        _ = await enqueueVoicePresence(code: code, joined: true, muted: next, muteOnly: true).value
     }
 
     func toggleDeafen() {
         voice.setDeafened(!voice.isDeafened)
     }
 
-    @discardableResult
-    private func publishVoicePresence(code: String, joined: Bool, muted: Bool) async -> Bool {
-        guard let client = AccountSync.shared.client else { return false }
-        do {
-            try await client.callVoid("watchParty:setVoiceState", args: [
-                "code": code,
-                "peerId": peerId,
-                "voiceJoined": joined,
-                "voiceMuted": muted,
-            ])
-            return true
-        } catch {
-            return false
+    private func resetVoiceSignaling() {
+        voiceJoinToken = UUID()
+        voicePresenceConfirmed = false
+        pendingOutboundSignals.removeAll()
+        outboundQueues.removeAll()
+        incomingSignalTask?.cancel()
+        incomingSignalTask = nil
+        retrySignalsTask?.cancel()
+        retrySignalsTask = nil
+        incomingSignalAttempts.removeAll()
+        pendingIncomingSignals = nil
+        processedSignalOrder.removeAll()
+        processedSignalSet.removeAll()
+    }
+
+    private func enqueueVoicePresence(code: String, joined: Bool, muted: Bool, muteOnly: Bool = false) -> Task<Bool, Never> {
+        voiceGeneration += 1
+        let voiceGen = voiceGeneration
+        UserDefaults.standard.set(voiceGen, forKey: Self.voiceGenerationKey)
+        let previous = voicePresenceTask
+        let token = voiceJoinToken
+        let client = AccountSync.shared.client
+        let task = Task { [weak self] in
+            _ = await previous?.value
+            guard let self, let client else { return false }
+            if joined && (self.voiceJoinToken != token || self.party?.code != code) { return false }
+            var args: [String: Any] = [
+                "code": code, "peerId": self.peerId, "voiceJoined": joined, "voiceMuted": muted, "voiceGen": voiceGen,
+            ]
+            if muteOnly { args["muteOnly"] = true }
+            do {
+                try await client.callFastVoid("watchParty:setVoiceState", args: args, retryOnNoReply: true)
+                return true
+            } catch let failure as StreamyBackendClient.BackendError
+                where muteOnly && ["Invalid arguments.", "Unexpected muteOnly."].contains(failure.message) {
+                // Keep the local mute state when the backend cannot apply a mute-only update.
+                return true
+            } catch {
+                return false
+            }
         }
+        voicePresenceTask = task
+        return task
     }
 
     private func fetchIceServers() async -> [[String: Any]]? {
@@ -869,15 +1062,30 @@ final class WatchPartyStore {
         }
     }
 
-    private func sendSignal(code: String, toPeerId: String, kind: String, payload: String) async {
-        guard let client = AccountSync.shared.client else { return }
-        try? await client.callVoid("watchParty:sendSignal", args: [
-            "code": code,
-            "fromPeerId": peerId,
-            "toPeerId": toPeerId,
-            "kind": kind,
-            "payload": payload,
-        ])
+    private func enqueueSignal(code: String, toPeerId: String, kind: String, payload: String) {
+        let needsSender = outboundQueues[toPeerId] == nil
+        outboundQueues[toPeerId, default: []].append((kind, payload))
+        guard needsSender else { return }
+        let token = voiceJoinToken
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.voiceJoinToken == token { self.outboundQueues.removeValue(forKey: toPeerId) }
+            }
+            guard let client = AccountSync.shared.client else { return }
+            while self.voiceJoinToken == token, self.party?.code == code, self.voicePresenceConfirmed,
+                  self.outboundQueues[toPeerId]?.isEmpty == false {
+                guard let signal = self.outboundQueues[toPeerId]?.removeFirst() else { break }
+                try? await client.callFastVoid("watchParty:sendSignal", args: [
+                    "code": code,
+                    "fromPeerId": self.peerId,
+                    "toPeerId": toPeerId,
+                    "kind": signal.kind,
+                    "payload": signal.payload,
+                    "actionId": UUID().uuidString,
+                ])
+            }
+        }
     }
 
     // MARK: - Subscriptions
@@ -899,7 +1107,9 @@ final class WatchPartyStore {
         })
 
         signalsSub = client.subscribe(to: "watchParty:signals", args: ["code": code, "peerId": peerId], onUpdate: { [weak self] (signals: [WatchPartySignal]) in
-            self?.handleIncomingSignals(signals, code: code)
+            guard let self, self.activeCode == code else { return }
+            self.pendingIncomingSignals = signals
+            self.processIncomingSignals(code: code)
         }, onError: { [weak self] _ in
             self?.scheduleResubscribe(code: code)
         })
@@ -909,14 +1119,15 @@ final class WatchPartyStore {
                 try? await Task.sleep(for: .seconds(12))
                 guard !Task.isCancelled, let self, let activeCode = self.party?.code, self.party?.isActive == true,
                       let client = AccountSync.shared.client else { continue }
+                self.processIncomingSignals(code: activeCode)
                 var args: [String: Any] = ["code": activeCode, "peerId": self.peerId]
-                if !self.isAdPlaying {
-                    if let pos = self.lastReportedPosition, self.matchesPartyMedia(self.lastReportedURL) {
-                        args["reportedPositionSec"] = pos
-                    }
-                    if let playing = self.lastReportedPlaying, self.matchesPartyMedia(self.lastReportedURL) {
-                        args["reportedPlaying"] = playing
-                    }
+                if !self.isAdPlaying, self.matchesPartyMedia(self.lastReportedURL),
+                   let pos = self.lastReportedPosition, let playing = self.lastReportedPlaying, let party = self.party {
+                    let elapsed = max(0, Date().timeIntervalSince(self.lastReportedAt))
+                    let rate = playing && !self.isBuffering ? self.nudgedRate ?? party.playbackRate : 0
+                    let estimate = pos + elapsed * rate
+                    args["reportedPositionSec"] = self.lastReportedDuration > 0 ? min(estimate, self.lastReportedDuration) : estimate
+                    args["reportedPlaying"] = playing
                 }
                 // Transient network/auth errors are ignored here; actual membership loss is caught by the reactive `state` nil reply.
                 try? await client.callVoid("watchParty:heartbeat", args: args)
@@ -937,7 +1148,7 @@ final class WatchPartyStore {
 
     private func reconcileDrift() {
         guard let party, party.isActive else { return }
-        guard !isAdPlaying,
+        guard !isAdPlaying, !isBuffering,
               matchesPartyMedia(lastReportedURL),
               !isLikelyAd(url: lastReportedURL, duration: lastReportedDuration),
               let reportedPos = lastReportedPosition,
@@ -949,7 +1160,7 @@ final class WatchPartyStore {
         }
         if !canControlPlayback && localPlaying != party.isPlaying {
             if dispatchApplyPlayback(playing: party.isPlaying, positionSec: expectedPositionSec(), playbackRate: party.playbackRate) {
-                suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
+                suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
             }
             return
         }
@@ -966,7 +1177,7 @@ final class WatchPartyStore {
 
         if abs(drift) > 1.5 {
             if dispatchApplyPlayback(playing: true, positionSec: expectedPositionSec(), playbackRate: party.playbackRate) {
-                suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
+                suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
             }
         } else if abs(drift) > 0.08 {
             var delta = max(-0.08, min(0.08, drift * 0.25))
@@ -994,6 +1205,8 @@ final class WatchPartyStore {
         heartbeatTask?.cancel(); heartbeatTask = nil
         driftTask?.cancel(); driftTask = nil
         retryTask?.cancel(); retryTask = nil
+        recentEpisodeEnd = nil
+        cancelEpisodeAdvance()
     }
 
     private func scheduleResubscribe(code: String) {
@@ -1008,6 +1221,7 @@ final class WatchPartyStore {
 
     private func handleMembershipLost(code: String) {
         guard activeCode == code else { return }
+        resetVoiceSignaling()
         voice.teardown()
         stopSubscriptions()
         // Clear stale room state before auto-rejoin so a failed retry exposes the Disconnected / Rejoin UI.
@@ -1036,16 +1250,35 @@ final class WatchPartyStore {
         }
 
         // Multi-sample server clock offset (max of recent 5 samples avoids cached query underestimates).
+        let currentGeneration = AccountSync.shared.client?.generation
+        if clockSampleGeneration != currentGeneration {
+            clockSampleGeneration = currentGeneration
+            clockSamples.removeAll()
+        }
         let sample = reply.serverNow - Date().timeIntervalSince1970 * 1000.0
         clockSamples.append(sample)
         if clockSamples.count > 5 { clockSamples.removeFirst(clockSamples.count - 5) }
 
+        let mediaChanged = party?.id != reply.party.id || party?.mediaUrl != reply.party.mediaUrl
+        let locallyAdvanced = mediaChanged && reply.party.updatedByPeerId == peerId &&
+            party?.resolvedService == reply.party.resolvedService &&
+            episodeAdvance.map { $0.syncing && $0.id == Self.watchEpisodeID(URL(string: reply.party.mediaUrl), service: reply.party.resolvedService) } == true
+        if mediaChanged {
+            previousPartyMediaURL = party.flatMap { $0.id == reply.party.id ? URL(string: $0.mediaUrl) : nil }
+            recentEpisodeEnd = nil
+            cancelEpisodeAdvance()
+        }
         party = reply.party
         members = reply.members
         disconnectedCode = nil
+        if !isHost || !reply.party.isActive {
+            recentEpisodeEnd = nil
+            cancelEpisodeAdvance()
+        }
 
         // Ending a room immediately releases microphone capture and stops heartbeats.
         if !reply.party.isActive {
+            resetVoiceSignaling()
             voice.teardown()
             heartbeatTask?.cancel(); heartbeatTask = nil
             driftTask?.cancel(); driftTask = nil
@@ -1064,53 +1297,90 @@ final class WatchPartyStore {
             lastOpenedMediaURL = reply.party.mediaUrl
             knownContentDuration = nil
             clearReportedPlayback()
-            pendingApplyPartyVersion = reply.party.stateVersion
-            pendingApplySince = Date()
-            dispatchOpenMedia(url: url, service: service)
+            pendingApplyPartyVersion = locallyAdvanced ? nil : reply.party.stateVersion
+            if !locallyAdvanced {
+                pendingApplySince = Date()
+                dispatchOpenMedia(url: url, service: service)
+            }
         }
 
-        if reply.party.stateVersion != lastAppliedVersion {
+        // A local echo can arrive before its command reply. Leave local application to that reply.
+        if reply.party.stateVersion > lastAppliedVersion, reply.party.updatedByPeerId != peerId {
             lastAppliedVersion = reply.party.stateVersion
-            // Suppress echo by originating peer (device), not account, and only clear pending if a live handler actually applied it.
-            if reply.party.updatedByPeerId != peerId {
-                pendingApplyPartyVersion = reply.party.stateVersion
-                pendingApplySince = Date()
-                if !isAdPlaying && matchesPartyMedia(lastReportedURL) && !isLikelyAd(url: lastReportedURL, duration: lastReportedDuration) {
-                    if dispatchApplyPlayback(playing: reply.party.isPlaying, positionSec: expectedPositionSec(), playbackRate: reply.party.playbackRate) {
-                        pendingApplyPartyVersion = nil
-                        suppressLocalBroadcastUntil = Date().addingTimeInterval(3.5)
-                    }
+            pendingApplyPartyVersion = reply.party.stateVersion
+            pendingApplySince = Date()
+            if !isAdPlaying && !isBuffering && matchesPartyMedia(lastReportedURL) && !isLikelyAd(url: lastReportedURL, duration: lastReportedDuration) {
+                if dispatchApplyPlayback(playing: reply.party.isPlaying, positionSec: expectedPositionSec(), playbackRate: reply.party.playbackRate) {
+                    pendingApplyPartyVersion = nil
+                    suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
                 }
             }
         }
     }
 
-    private func handleIncomingSignals(_ signals: [WatchPartySignal], code: String) {
-        // Never acknowledge and drop signals while not participating in voice.
-        guard voice.isJoined || voice.isJoining else { return }
-        var fresh: [WatchPartySignal] = []
-        for sig in signals {
-            if processedSignalSet.insert(sig.id).inserted {
-                processedSignalOrder.append(sig.id)
-                fresh.append(sig)
+    private func processIncomingSignals(code: String) {
+        guard incomingSignalTask == nil, retrySignalsTask == nil, pendingIncomingSignals != nil,
+              voice.isReady, voice.isJoined, voicePresenceConfirmed,
+              let client = AccountSync.shared.client else { return }
+        let token = voiceJoinToken
+        incomingSignalTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.voiceJoinToken == token { self.incomingSignalTask = nil }
             }
-        }
-        if processedSignalOrder.count > 500 {
-            let overflow = processedSignalOrder.count - 500
-            for old in processedSignalOrder.prefix(overflow) { processedSignalSet.remove(old) }
-            processedSignalOrder.removeFirst(overflow)
-        }
-        guard !fresh.isEmpty else { return }
-        for sig in fresh {
-            voice.handleIncomingSignal(id: sig.id, fromPeerId: sig.fromPeerId, kind: sig.kind, payload: sig.payload)
-        }
-        let ids: [Any] = fresh.map { $0.id }
-        Task {
-            try? await AccountSync.shared.client?.callVoid("watchParty:ackSignals", args: [
-                "code": code,
-                "peerId": peerId,
-                "signalIds": ids,
-            ])
+            while !Task.isCancelled, self.voiceJoinToken == token, let signals = self.pendingIncomingSignals {
+                self.pendingIncomingSignals = nil
+                var ids: [String] = []
+                var unhandled: [WatchPartySignal] = []
+                var blockedPeers: Set<String> = []
+                for signal in signals {
+                    if !self.processedSignalSet.contains(signal.id) {
+                        if blockedPeers.contains(signal.fromPeerId) {
+                            unhandled.append(signal)
+                            continue
+                        }
+                        let handled = await self.voice.handleIncomingSignal(id: signal.id, fromPeerId: signal.fromPeerId, kind: signal.kind, payload: signal.payload)
+                        guard !Task.isCancelled, self.voiceJoinToken == token else { return }
+                        if !handled {
+                            let attempts = self.incomingSignalAttempts[signal.id, default: 0] + 1
+                            if attempts < 3 {
+                                self.incomingSignalAttempts[signal.id] = attempts
+                                unhandled.append(signal)
+                                blockedPeers.insert(signal.fromPeerId)
+                                continue
+                            }
+                        }
+                        self.incomingSignalAttempts.removeValue(forKey: signal.id)
+                        self.processedSignalOrder.append(signal.id)
+                        self.processedSignalSet.insert(signal.id)
+                    }
+                    ids.append(signal.id)
+                }
+                if !ids.isEmpty {
+                    try? await client.callFastVoid("watchParty:ackSignals", args: [
+                        "code": code,
+                        "peerId": self.peerId,
+                        "signalIds": ids,
+                    ])
+                    guard !Task.isCancelled, self.voiceJoinToken == token else { return }
+                }
+                let overflow = max(0, self.processedSignalOrder.count - 500)
+                for old in self.processedSignalOrder.prefix(overflow) { self.processedSignalSet.remove(old) }
+                self.processedSignalOrder.removeFirst(overflow)
+                if !unhandled.isEmpty {
+                    let unhandledIDs = Set(unhandled.map(\.id))
+                    self.pendingIncomingSignals = unhandled +
+                        (self.pendingIncomingSignals ?? []).filter { !unhandledIDs.contains($0.id) }
+                    self.retrySignalsTask = Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(500))
+                        guard !Task.isCancelled, let self else { return }
+                        self.retrySignalsTask = nil
+                        guard self.activeCode == code else { return }
+                        self.processIncomingSignals(code: code)
+                    }
+                    return
+                }
+            }
         }
     }
 }

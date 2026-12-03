@@ -6,16 +6,24 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
+	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
 	codeAlphabet      = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	memberTimeout     = 2 * time.Minute
 	signalTimeout     = 5 * time.Minute
+	maxPendingSignals = 200
+	maxRecentActions  = 128
+	reactionInterval  = 300 * time.Millisecond
 	emptyPartyTimeout = 10 * time.Minute
 	partyRetention    = 24 * time.Hour
 )
@@ -85,6 +93,8 @@ type partyArgs struct {
 	Title, MediaURL, Service, PosterURL    *string
 	PositionSec, BaseVersion, PlaybackRate *float64
 	ClientUpdatedAt                        *int64 `json:"clientUpdatedAt"`
+	ActionID                               *string
+	ClientSeq                              *int64
 	IsPlaying, AllowParticipantControl     *bool
 	NewHostPeerID                          *string
 	ReportedPositionSec                    *float64
@@ -92,6 +102,8 @@ type partyArgs struct {
 	Body                                   string
 	Kind                                   *string
 	VoiceJoined, VoiceMuted                bool
+	MuteOnly                               *bool
+	VoiceGen                               *int64
 	FromPeerID, ToPeerID, Payload          string
 	SignalIDs                              []string
 }
@@ -107,13 +119,13 @@ var partyOperations = map[string]partyOperation{
 	"state":          {"code peerId", ""},
 	"leave":          {"code peerId", ""},
 	"end":            {"code peerId", ""},
-	"syncPlayback":   {"code peerId isPlaying positionSec", "baseVersion playbackRate title mediaUrl service posterUrl clientUpdatedAt"},
+	"syncPlayback":   {"code peerId isPlaying positionSec", "baseVersion playbackRate title mediaUrl service posterUrl clientUpdatedAt actionId clientSeq"},
 	"updateSettings": {"code peerId", "allowParticipantControl newHostPeerId"},
 	"heartbeat":      {"code peerId", "reportedPositionSec reportedPlaying"},
 	"messages":       {"code peerId", ""},
-	"sendMessage":    {"code peerId body", "kind"},
-	"setVoiceState":  {"code peerId voiceJoined voiceMuted", ""},
-	"sendSignal":     {"code fromPeerId toPeerId kind payload", ""},
+	"sendMessage":    {"code peerId body", "kind actionId"},
+	"setVoiceState":  {"code peerId voiceJoined voiceMuted", "muteOnly voiceGen"},
+	"sendSignal":     {"code fromPeerId toPeerId kind payload", "actionId"},
 	"signals":        {"code peerId", ""},
 	"ackSignals":     {"code peerId signalIds", ""},
 }
@@ -272,23 +284,24 @@ func promote(ctx context.Context, tx *sql.Tx, p *Party, m Member) error {
 	return saveMember(ctx, tx, m)
 }
 
-func createParty(ctx context.Context, tx *sql.Tx, subject string, a partyArgs, now int64) (Party, error) {
+func (s *Store) createParty(ctx context.Context, subject string, a partyArgs) (any, error) {
 	author, err := a.author(subject)
 	if err != nil {
-		return Party{}, err
+		return nil, err
 	}
+	now := nowMS()
 	p := Party{ID: newID(), PlaybackRate: 1, StateVersion: 1, UpdatedAt: now, UpdatedBy: subject,
 		UpdatedByPeerID: a.PeerID, Status: "active", CreatedAt: now}
 	m := Member{ID: newID(), PeerID: a.PeerID, Author: author, Role: "host", LastSeenAt: now}
 	p.setHost(m)
 	if err := mediaPatch(&p, a); err != nil {
-		return Party{}, err
+		return nil, err
 	}
 	if a.PositionSec != nil {
 		p.PositionSec = *a.PositionSec
 	}
 	if p.PositionSec < 0 {
-		return Party{}, InputError("Invalid playback position.")
+		return nil, InputError("Invalid playback position.")
 	}
 	if a.IsPlaying != nil {
 		p.IsPlaying = *a.IsPlaying
@@ -304,28 +317,77 @@ func createParty(ctx context.Context, tx *sql.Tx, subject string, a partyArgs, n
 			code[i] = codeAlphabet[int(b)%len(codeAlphabet)]
 		}
 		p.Code = string(code[:])
-		data, err := json.Marshal(p)
-		if err != nil {
-			return Party{}, err
+		unlock := s.lockParty(p.Code)
+		created := false
+		err := s.transaction(ctx, func(tx *sql.Tx) error {
+			data, err := json.Marshal(p)
+			if err != nil {
+				return err
+			}
+			res, err := tx.ExecContext(ctx, "INSERT INTO watch_parties(data,id,code) VALUES(?,?,?) ON CONFLICT(code) DO NOTHING",
+				string(data), p.ID, p.Code)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil || n == 0 {
+				return err
+			}
+			created = true
+			if err := insertMember(ctx, tx, p.ID, m); err != nil {
+				return err
+			}
+			return addMessage(ctx, tx, p.ID, author, "system", m.DisplayName+" started the watch party.", now)
+		})
+		if err == nil && created {
+			s.signalMu.Lock()
+			s.signalAccess[p.Code] = &signalParty{active: true, members: map[string]*signalMember{
+				m.PeerID: {subject: m.Subject},
+			}}
+			s.signalMu.Unlock()
 		}
-		res, err := tx.ExecContext(ctx, "INSERT INTO watch_parties(data,id,code) VALUES(?,?,?) ON CONFLICT(code) DO NOTHING",
-			string(data), p.ID, p.Code)
+		unlock()
 		if err != nil {
-			return Party{}, err
+			return nil, err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		if !created {
 			continue
 		}
-		if err := insertMember(ctx, tx, p.ID, m); err != nil {
-			return Party{}, err
-		}
-		return p, addMessage(ctx, tx, p.ID, author, "system", m.DisplayName+" started the watch party.", now)
+		s.publish(partyTopic("preview", p.Code), partyTopic("state", p.Code), partyTopic("messages", p.Code), signalTopic(p.Code, m.PeerID))
+		return joinedParty(p, m.PeerID), nil
 	}
-	return Party{}, InputError("Could not generate a party code. Try again.")
+	return nil, InputError("Could not generate a party code. Try again.")
 }
 
 func joinedParty(p Party, peerID string) any {
 	return map[string]string{"partyId": p.ID, "code": p.Code, "peerId": peerID}
+}
+
+type partyLock struct {
+	mu    sync.Mutex
+	users int
+}
+
+func (s *Store) lockParty(code string) func() {
+	s.partyLocksMu.Lock()
+	lock := s.partyLocks[code]
+	if lock == nil {
+		lock = &partyLock{}
+		s.partyLocks[code] = lock
+	}
+	lock.users++
+	s.partyLocksMu.Unlock()
+
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		s.partyLocksMu.Lock()
+		lock.users--
+		if lock.users == 0 {
+			delete(s.partyLocks, code)
+		}
+		s.partyLocksMu.Unlock()
+	}
 }
 
 func (s *Store) partyCall(ctx context.Context, subject, fn string, raw json.RawMessage) (any, error) {
@@ -343,13 +405,15 @@ func (s *Store) partyCall(ctx context.Context, subject, fn string, raw json.RawM
 		a.PeerID = a.FromPeerID
 	}
 
-	s.partyMu.Lock()
-	defer s.partyMu.Unlock()
 	switch name {
+	case "create":
+		return s.createParty(ctx, subject, a)
 	case "preview", "state", "messages":
+		unlock := s.lockParty(a.Code)
+		defer unlock()
 		return s.partyRead(ctx, subject, name, a)
 	case "signals", "sendSignal", "ackSignals":
-		return s.signalCall(ctx, subject, name, a)
+		return s.signalCall(subject, name, a)
 	default:
 		return s.partyMutation(ctx, subject, name, a)
 	}
@@ -414,78 +478,140 @@ func (s *Store) partyRead(ctx context.Context, subject, name string, a partyArgs
 		members, err := collect(ctx, s.DB, document[Member], "SELECT data FROM watch_party_members WHERE party_id=? ORDER BY rowid", p.ID)
 		return map[string]any{"party": p, "members": members, "serverNow": now}, err
 	case "messages":
-		return collect(ctx, s.DB, document[Message], `SELECT data FROM
-		 (SELECT rowid,created_at,data FROM watch_party_messages WHERE party_id=?
-		 ORDER BY created_at DESC,rowid DESC LIMIT 100) ORDER BY created_at,rowid`, p.ID)
+		return collect(ctx, s.DB, document[Message], `WITH history AS (
+		 SELECT rowid,created_at,data FROM watch_party_messages
+		 WHERE party_id=? AND json_extract(data,'$.kind') IN ('chat','system')
+		 ORDER BY created_at DESC,rowid DESC LIMIT 100
+		), reactions AS (
+		 SELECT rowid,created_at,data FROM watch_party_messages
+		 WHERE party_id=? AND json_extract(data,'$.kind')='reaction'
+		 ORDER BY created_at DESC,rowid DESC LIMIT 30
+		)
+		SELECT data FROM (SELECT * FROM history UNION ALL SELECT * FROM reactions)
+		ORDER BY created_at,rowid`, p.ID, p.ID)
 	}
 	return nil, nil
 }
 
+type recentActions []string
+
+func (actions recentActions) contains(id *string) bool {
+	return id != nil && slices.Contains(actions, *id)
+}
+
+func (actions *recentActions) remember(id *string) {
+	if id == nil {
+		return
+	}
+	if len(*actions) == maxRecentActions {
+		copy(*actions, (*actions)[1:])
+		(*actions)[maxRecentActions-1] = *id
+		return
+	}
+	*actions = append(*actions, *id)
+}
+
+type playbackAction struct {
+	id                      string
+	StateVersion, UpdatedAt int64
+}
+
+type recentPlaybackActions struct {
+	entries []playbackAction
+	next    int
+}
+
+func (actions *recentPlaybackActions) lookup(id *string) (playbackAction, bool) {
+	if id != nil {
+		for _, entry := range actions.entries {
+			if entry.id == *id {
+				return entry, true
+			}
+		}
+	}
+	return playbackAction{}, false
+}
+
+func (actions *recentPlaybackActions) remember(id *string, party Party) {
+	if id == nil {
+		return
+	}
+	entry := playbackAction{id: *id, StateVersion: party.StateVersion, UpdatedAt: party.UpdatedAt}
+	if len(actions.entries) < maxRecentActions {
+		actions.entries = append(actions.entries, entry)
+		return
+	}
+	actions.entries[actions.next] = entry
+	actions.next = (actions.next + 1) % maxRecentActions
+}
+
 type signalMember struct {
-	subject     string
-	voiceJoined bool
+	subject         string
+	voiceJoined     bool
+	signalActionIDs recentActions
+
+	// These fields are only accessed while holding the per-party lock.
+	playbackActions  recentPlaybackActions
+	messageActionIDs recentActions
+	lastSeq          *int64
+	lastReaction     time.Time
+	lastVoiceGen     int64
 }
 
 type signalParty struct {
+	mu      sync.Mutex
 	active  bool
-	members map[string]signalMember
+	removed bool
+	members map[string]*signalMember
+	signals map[string][]Signal
+
+	// Protected by the per-party lock.
+	mediaStateVersion int64
 }
 
-func (s *Store) signalParty(ctx context.Context, code string) (signalParty, error) {
-	if cached, ok := s.signalAccess[code]; ok {
-		return cached, nil
-	}
-	p, err := lookupParty(ctx, s.DB, code)
-	if errors.Is(err, sql.ErrNoRows) {
-		return signalParty{}, errPartyMissing
-	}
-	if err != nil {
-		return signalParty{}, err
-	}
-	members, err := collect(ctx, s.DB, document[Member], "SELECT data FROM watch_party_members WHERE party_id=?", p.ID)
-	if err != nil {
-		return signalParty{}, err
-	}
-	access := signalParty{active: p.Status == "active", members: make(map[string]signalMember, len(members))}
-	for _, member := range members {
-		access.members[member.PeerID] = signalMember{subject: member.Subject, voiceJoined: member.VoiceJoined}
-	}
-	s.signalAccess[code] = access
-	return access, nil
+func (s *Store) partySignalAccess(code string) *signalParty {
+	s.signalMu.RLock()
+	defer s.signalMu.RUnlock()
+	return s.signalAccess[code]
 }
 
-func (s *Store) signalCall(ctx context.Context, subject, name string, a partyArgs) (any, error) {
-	party, err := s.signalParty(ctx, a.Code)
+func (s *Store) loadSignalAccess(ctx context.Context) error {
+	rows, err := s.DB.QueryContext(ctx, `SELECT p.code,p.status,m.data FROM watch_parties p
+		LEFT JOIN watch_party_members m ON m.party_id=p.id`)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	defer rows.Close()
+	for rows.Next() {
+		var code, status string
+		var data []byte
+		if err := rows.Scan(&code, &status, &data); err != nil {
+			return err
+		}
+		party := s.signalAccess[code]
+		if party == nil {
+			party = &signalParty{active: status == "active", members: make(map[string]*signalMember)}
+			s.signalAccess[code] = party
+		}
+		if data != nil {
+			var member Member
+			if err := json.Unmarshal(data, &member); err != nil {
+				return err
+			}
+			party.members[member.PeerID] = &signalMember{subject: member.Subject, voiceJoined: member.VoiceJoined}
+		}
+	}
+	return rows.Err()
+}
+
+func (s *Store) signalCall(subject, name string, a partyArgs) (any, error) {
 	if err := validatePeer(a.PeerID); err != nil {
 		return nil, err
 	}
-	member, ok := party.members[a.PeerID]
-	if !ok || member.subject != subject {
-		return nil, errPartyMembership
-	}
-	now := nowMS()
+	var ids map[string]bool
 	switch name {
-	case "signals":
-		result := make([]Signal, 0)
-		cutoff := now - signalTimeout.Milliseconds()
-		for _, signal := range s.signals[a.Code] {
-			if signal.ToPeerID == a.PeerID && signal.CreatedAt > cutoff {
-				result = append(result, signal)
-				if len(result) == 100 {
-					break
-				}
-			}
-		}
-		return result, nil
 	case "sendSignal":
-		if !party.active {
-			return nil, errPartyInactive
-		}
-		kind := *a.Kind
-		switch kind {
+		switch *a.Kind {
 		case "offer", "answer", "ice", "bye":
 		default:
 			return nil, InputError("Invalid signal kind.")
@@ -496,61 +622,139 @@ func (s *Store) signalCall(ctx context.Context, subject, name string, a partyArg
 		if err := validatePeer(a.ToPeerID); err != nil {
 			return nil, err
 		}
-		to, ok := party.members[a.ToPeerID]
-		if !ok {
-			return nil, InputError("The signal recipient is no longer in the watch party.")
-		}
-		if kind != "bye" && (!member.voiceJoined || !to.voiceJoined) {
-			return nil, InputError("Both peers must join voice before exchanging signals.")
-		}
-		s.signals[a.Code] = append(s.signals[a.Code], Signal{newID(), a.PeerID, a.ToPeerID, kind, a.Payload, now})
-		s.publish(partyTopic("signals", a.Code))
 	case "ackSignals":
-		ids := make(map[string]bool, len(a.SignalIDs))
+		ids = make(map[string]bool, len(a.SignalIDs))
 		for _, id := range a.SignalIDs {
 			ids[id] = true
 		}
-		if s.removeSignals(a.Code, func(signal Signal) bool { return signal.ToPeerID == a.PeerID && ids[signal.ID] }) {
-			s.publish(partyTopic("signals", a.Code))
+	}
+	party := s.partySignalAccess(a.Code)
+	if party == nil {
+		return nil, errPartyMissing
+	}
+	var topic string
+	party.mu.Lock()
+	defer func() {
+		party.mu.Unlock()
+		if topic != "" {
+			s.publish(topic)
+		}
+	}()
+	if party.removed {
+		return nil, errPartyMissing
+	}
+	member := party.members[a.PeerID]
+	if member == nil || member.subject != subject {
+		return nil, errPartyMembership
+	}
+	now := nowMS()
+	cutoff := now - signalTimeout.Milliseconds()
+	switch name {
+	case "signals":
+		result := make([]Signal, 0)
+		for _, signal := range party.signals[a.PeerID] {
+			if signal.CreatedAt > cutoff {
+				result = append(result, signal)
+				if len(result) == 100 {
+					break
+				}
+			}
+		}
+		return result, nil
+	case "sendSignal":
+		if member.signalActionIDs.contains(a.ActionID) {
+			return nil, nil
+		}
+		if !party.active {
+			return nil, errPartyInactive
+		}
+		to := party.members[a.ToPeerID]
+		if to == nil {
+			return nil, InputError("The signal recipient is no longer in the watch party.")
+		}
+		kind := *a.Kind
+		if kind != "bye" && (!member.voiceJoined || !to.voiceJoined) {
+			return nil, InputError("Both peers must join voice before exchanging signals.")
+		}
+		party.removeSignals(a.ToPeerID, func(signal Signal) bool { return signal.CreatedAt <= cutoff })
+		queue := party.signals[a.ToPeerID]
+		if len(queue) >= maxPendingSignals {
+			oldestICE := slices.IndexFunc(queue, func(signal Signal) bool { return signal.Kind == "ice" })
+			if oldestICE < 0 {
+				if kind == "ice" {
+					return nil, nil
+				}
+				return nil, InputError("The signal recipient's queue is full.")
+			}
+			queue = slices.Delete(queue, oldestICE, oldestICE+1)
+		}
+		if party.signals == nil {
+			party.signals = make(map[string][]Signal)
+		}
+		party.signals[a.ToPeerID] = append(queue, Signal{newID(), a.PeerID, a.ToPeerID, kind, a.Payload, now})
+		member.signalActionIDs.remember(a.ActionID)
+		topic = signalTopic(a.Code, a.ToPeerID)
+	case "ackSignals":
+		if party.removeSignals(a.PeerID, func(signal Signal) bool { return ids[signal.ID] }) {
+			topic = signalTopic(a.Code, a.PeerID)
 		}
 	}
 	return nil, nil
 }
 
-func (s *Store) removeSignals(code string, remove func(Signal) bool) bool {
-	old := s.signals[code]
-	kept := old[:0]
-	for _, signal := range old {
-		if !remove(signal) {
-			kept = append(kept, signal)
-		}
+// Signal queue helpers require the signaling room lock.
+func (p *signalParty) removeSignals(peerID string, remove func(Signal) bool) bool {
+	old := p.signals[peerID]
+	if len(old) == 0 {
+		return false
 	}
-	clear(old[len(kept):])
+	kept := slices.DeleteFunc(old, remove)
 	if len(kept) == 0 {
-		delete(s.signals, code)
+		delete(p.signals, peerID)
+		if len(p.signals) == 0 {
+			p.signals = nil
+		}
 	} else {
-		s.signals[code] = kept
+		p.signals[peerID] = kept
 	}
 	return len(kept) != len(old)
+}
+
+func (p *signalParty) clearPeerSignals(code, peerID string, keepBye bool) []string {
+	var topics []string
+	for recipient := range p.signals {
+		if p.removeSignals(recipient, func(signal Signal) bool {
+			return recipient == peerID || (signal.FromPeerID == peerID && (!keepBye || signal.Kind != "bye"))
+		}) {
+			topics = append(topics, signalTopic(code, recipient))
+		}
+	}
+	return topics
 }
 
 func (s *Store) partyMutation(ctx context.Context, subject, name string, a partyArgs) (any, error) {
 	var p Party
 	var result any
-	var topics []string
-	var clearIncoming, clearOutgoing string
-	now := nowMS()
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		var err error
-		if name == "create" {
-			p, err = createParty(ctx, tx, subject, a, now)
-			if err != nil {
-				return err
+	var topics, signalTopics []string
+	var voiceMember *Member
+	var party *signalParty
+	var peer *signalMember
+	var appliedPlayback, mediaChanged, sentMessage, sentReaction, clearVoice, committed bool
+	var receivedAt time.Time
+	unlock := s.lockParty(a.Code)
+	defer func() {
+		unlock()
+		if committed {
+			for _, topic := range topics {
+				s.publish(partyTopic(topic, p.Code))
 			}
-			result = joinedParty(p, a.PeerID)
-			topics = []string{"preview", "state", "messages", "signals"}
-			return nil
+			s.publish(signalTopics...)
 		}
+	}()
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		receivedAt = time.Now()
+		now := receivedAt.UnixMilli()
+		var err error
 		p, err = lookupParty(ctx, tx, a.Code)
 		if errors.Is(err, sql.ErrNoRows) {
 			if name == "join" {
@@ -561,6 +765,7 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 		if err != nil {
 			return err
 		}
+		party = s.partySignalAccess(p.Code)
 		if name == "join" {
 			if p.Status != "active" {
 				return errPartyInactive
@@ -575,13 +780,12 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 				if existing.Subject != subject {
 					return InputError("That peer ID is already in use.")
 				}
-				if existing.VoiceJoined {
-					clearIncoming = existing.PeerID
-				}
+				clearVoice = existing.VoiceJoined
 				existing.Author, existing.VoiceJoined, existing.VoiceMuted, existing.LastSeenAt = author, false, false, now
 				if err := saveMember(ctx, tx, existing); err != nil {
 					return err
 				}
+				voiceMember = &existing
 				if existing.Role == "host" {
 					p.HostName = author.DisplayName
 					if err := saveParty(ctx, tx, p); err != nil {
@@ -602,6 +806,7 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 				if err := insertMember(ctx, tx, p.ID, m); err != nil {
 					return err
 				}
+				voiceMember = &m
 				if err := addMessage(ctx, tx, p.ID, author, "system", author.DisplayName+" joined the watch party.", now); err != nil {
 					return err
 				}
@@ -609,13 +814,33 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 				return err
 			}
 			result = joinedParty(p, a.PeerID)
-			topics = []string{"preview", "state", "messages", "signals"}
+			topics = []string{"preview", "state", "messages"}
 			return nil
 		}
 
 		m, err := ownedMember(ctx, tx, p, subject, a.PeerID)
 		if err != nil {
 			return err
+		}
+		if name == "syncPlayback" || name == "sendMessage" || name == "setVoiceState" {
+			party.mu.Lock()
+			peer = party.members[m.PeerID]
+			party.mu.Unlock()
+		}
+		switch name {
+		case "syncPlayback":
+			if rec, ok := peer.playbackActions.lookup(a.ActionID); ok {
+				result = map[string]any{"stateVersion": rec.StateVersion, "updatedAt": rec.UpdatedAt, "applied": true, "duplicate": true}
+				return nil
+			}
+		case "sendMessage":
+			if peer.messageActionIDs.contains(a.ActionID) {
+				return nil
+			}
+		case "setVoiceState":
+			if a.VoiceGen != nil && *a.VoiceGen < peer.lastVoiceGen {
+				return nil
+			}
 		}
 		if name != "leave" && name != "heartbeat" && p.Status != "active" {
 			return errPartyInactive
@@ -625,7 +850,6 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 		}
 		switch name {
 		case "leave":
-			clearIncoming, clearOutgoing = m.PeerID, m.PeerID
 			if _, err := tx.ExecContext(ctx, "DELETE FROM watch_party_members WHERE id=?", m.ID); err != nil {
 				return err
 			}
@@ -645,7 +869,7 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 					return err
 				}
 			}
-			topics = []string{"preview", "state", "messages", "signals"}
+			topics = []string{"preview", "state", "messages"}
 		case "end":
 			p.end(now)
 			if err := saveParty(ctx, tx, p); err != nil {
@@ -656,15 +880,23 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 			}
 			topics = []string{"preview", "state", "messages"}
 		case "syncPlayback":
+			if a.ClientSeq != nil && peer.lastSeq != nil && *a.ClientSeq < *peer.lastSeq {
+				result = playbackResult(p, false)
+				return nil
+			}
 			if !p.AllowParticipantControl && m.Role != "host" {
 				return InputError("Only the host can control playback.")
 			}
 			if (a.MediaURL != nil || a.Title != nil) && m.Role != "host" {
 				return InputError("Only the host can change the media.")
 			}
-			if a.BaseVersion != nil && float64(p.StateVersion) > *a.BaseVersion && p.UpdatedByPeerID != m.PeerID {
-				result = playbackResult(p, false)
-				return nil
+			if a.BaseVersion != nil {
+				base := *a.BaseVersion
+				if base < float64(party.mediaStateVersion) ||
+					(base < float64(p.StateVersion) && p.UpdatedByPeerID != m.PeerID) {
+					result = playbackResult(p, false)
+					return nil
+				}
 			}
 			if *a.PositionSec < 0 {
 				return InputError("Invalid playback position.")
@@ -675,9 +907,11 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 				}
 				p.PlaybackRate = *a.PlaybackRate
 			}
+			priorTitle, priorURL := p.Title, p.MediaURL
 			if err := mediaPatch(&p, a); err != nil {
 				return err
 			}
+			mediaChanged = p.Title != priorTitle || p.MediaURL != priorURL
 			updatedAt := now
 			if a.ClientUpdatedAt != nil {
 				updatedAt = min(max(*a.ClientUpdatedAt, now-1500), now+250)
@@ -691,6 +925,7 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 			if err := saveMember(ctx, tx, m); err != nil {
 				return err
 			}
+			appliedPlayback = true
 			result = playbackResult(p, true)
 			topics = []string{"state"}
 			if a.Title != nil || a.MediaURL != nil || a.Service != nil || a.PosterURL != nil {
@@ -724,20 +959,25 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 			}
 			topics = append(topics, "state")
 		case "heartbeat":
+			changed := false
 			if a.ReportedPositionSec != nil {
 				if *a.ReportedPositionSec < 0 {
 					return InputError("Invalid playback position.")
 				}
+				changed = m.ReportedPositionSec == nil || math.Abs(*m.ReportedPositionSec-*a.ReportedPositionSec) > 0.5
 				m.ReportedPositionSec = a.ReportedPositionSec
 			}
 			if a.ReportedPlaying != nil {
+				changed = changed || m.ReportedPlaying == nil || *m.ReportedPlaying != *a.ReportedPlaying
 				m.ReportedPlaying = a.ReportedPlaying
 			}
 			m.LastSeenAt = now
 			if err := saveMember(ctx, tx, m); err != nil {
 				return err
 			}
-			topics = []string{"state"}
+			if changed {
+				topics = []string{"state"}
+			}
 		case "sendMessage":
 			kind := "chat"
 			if a.Kind != nil {
@@ -750,18 +990,34 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 			if err != nil {
 				return err
 			}
+			if kind == "reaction" {
+				if utf8.RuneCountInString(body) > 16 {
+					return InputError("Invalid reaction.")
+				}
+				if receivedAt.Sub(peer.lastReaction) < reactionInterval {
+					return InputError("You're sending reactions too quickly.")
+				}
+				sentReaction = true
+			}
 			if err := addMessage(ctx, tx, p.ID, m.Author, kind, body, now); err != nil {
 				return err
 			}
+			sentMessage = true
 			topics = []string{"messages"}
 		case "setVoiceState":
-			m.VoiceJoined, m.VoiceMuted, m.LastSeenAt = a.VoiceJoined, a.VoiceMuted, now
+			if a.MuteOnly != nil && *a.MuteOnly {
+				if !m.VoiceJoined {
+					return nil
+				}
+			} else {
+				clearVoice = !a.VoiceJoined
+				m.VoiceJoined = a.VoiceJoined
+			}
+			m.VoiceMuted, m.LastSeenAt = a.VoiceMuted, now
 			if err := saveMember(ctx, tx, m); err != nil {
 				return err
 			}
-			if !m.VoiceJoined {
-				clearIncoming = m.PeerID
-			}
+			voiceMember = &m
 			topics = []string{"state"}
 		}
 		return nil
@@ -769,17 +1025,54 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 	if err != nil {
 		return nil, err
 	}
+	committed = true
+	if appliedPlayback {
+		peer.playbackActions.remember(a.ActionID, p)
+		if a.ClientSeq != nil {
+			peer.lastSeq = a.ClientSeq
+		}
+		if mediaChanged {
+			party.mediaStateVersion = p.StateVersion
+		}
+	}
+	if sentMessage {
+		peer.messageActionIDs.remember(a.ActionID)
+	}
+	if sentReaction {
+		peer.lastReaction = receivedAt
+	}
+	if name == "setVoiceState" && a.VoiceGen != nil && *a.VoiceGen > peer.lastVoiceGen {
+		peer.lastVoiceGen = *a.VoiceGen
+	}
 	switch name {
-	case "create", "join", "leave", "end", "setVoiceState":
-		delete(s.signalAccess, p.Code)
-	}
-	if (clearIncoming != "" || clearOutgoing != "") && s.removeSignals(p.Code, func(signal Signal) bool {
-		return signal.ToPeerID == clearIncoming || signal.FromPeerID == clearOutgoing
-	}) {
-		topics = append(topics, "signals")
-	}
-	for _, topic := range topics {
-		s.publish(partyTopic(topic, p.Code))
+	case "join", "leave", "end", "setVoiceState":
+		if name == "setVoiceState" && voiceMember == nil {
+			break
+		}
+		party.mu.Lock()
+		party.active = p.Status == "active"
+		if voiceMember != nil {
+			member := party.members[voiceMember.PeerID]
+			if member == nil {
+				member = &signalMember{subject: voiceMember.Subject}
+				party.members[voiceMember.PeerID] = member
+				signalTopics = append(signalTopics, signalTopic(p.Code, voiceMember.PeerID))
+			}
+			member.voiceJoined = voiceMember.VoiceJoined
+		}
+		if name == "leave" {
+			delete(party.members, a.PeerID)
+		}
+		if clearVoice || name == "leave" {
+			signalTopics = append(signalTopics, party.clearPeerSignals(p.Code, a.PeerID, name != "leave")...)
+		}
+		if name == "leave" {
+			topic := signalTopic(p.Code, a.PeerID)
+			if !slices.Contains(signalTopics, topic) {
+				signalTopics = append(signalTopics, topic)
+			}
+		}
+		party.mu.Unlock()
 	}
 	return result, nil
 }
@@ -789,130 +1082,173 @@ func playbackResult(p Party, applied bool) any {
 }
 
 func (s *Store) PruneParties(ctx context.Context) error {
-	s.partyMu.Lock()
-	defer s.partyMu.Unlock()
 	now := nowMS()
 	memberCutoff := now - memberTimeout.Milliseconds()
 	dayCutoff := now - partyRetention.Milliseconds()
-	touched := make(map[string]string)
-	type expiredMember struct {
-		Member
-		PartyID, Code string
-	}
-	var stale []expiredMember
-	var removed []Party
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		var err error
-		stale, err = collect(ctx, tx, func(row scanner) (expiredMember, error) {
-			var m expiredMember
-			var raw []byte
-			err := row.Scan(&raw, &m.PartyID, &m.Code)
-			if err == nil {
-				err = json.Unmarshal(raw, &m.Member)
-			}
-			return m, err
-		}, `SELECT m.data,m.party_id,p.code FROM watch_party_members m JOIN watch_parties p ON p.id=m.party_id
-		 WHERE m.last_seen_at<? ORDER BY m.last_seen_at LIMIT 100`, memberCutoff)
-		if err != nil {
-			return err
-		}
-		hosts := make(map[string]string)
-		for _, m := range stale {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM watch_party_members WHERE id=?", m.ID); err != nil {
-				return err
-			}
-			touched[m.PartyID] = m.Code
-			if m.Role == "host" {
-				hosts[m.PartyID] = m.Code
-			}
-		}
-		for id, code := range hosts {
-			p, err := lookupParty(ctx, tx, code)
-			if err != nil {
-				return err
-			}
-			if p.Status != "active" {
-				continue
-			}
-			next, err := firstMember(ctx, tx, id)
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if err := promote(ctx, tx, &p, next); err != nil {
-				return err
-			}
-			if err := saveParty(ctx, tx, p); err != nil {
-				return err
-			}
-		}
-		idle, err := collect(ctx, tx, document[Party], `SELECT data FROM watch_parties p WHERE status='active'
-		  AND created_at>=? AND updated_at<? AND NOT EXISTS
-		   (SELECT 1 FROM watch_party_members m WHERE m.party_id=p.id) LIMIT 200`, dayCutoff, now-emptyPartyTimeout.Milliseconds())
-		if err != nil {
-			return err
-		}
-		old, err := collect(ctx, tx, document[Party], `SELECT data FROM watch_parties p WHERE status='active'
-		  AND created_at<? AND NOT EXISTS
-		   (SELECT 1 FROM watch_party_members m WHERE m.party_id=p.id AND m.last_seen_at>=?) LIMIT 200`, dayCutoff, memberCutoff)
-		if err != nil {
-			return err
-		}
-		for _, p := range append(idle, old...) {
-			p.end(now)
-			if err := saveParty(ctx, tx, p); err != nil {
-				return err
-			}
-			touched[p.ID] = p.Code
-		}
-		ended, err := collect(ctx, tx, document[Party], `SELECT data FROM watch_parties WHERE status='ended'
-		  AND coalesce(ended_at,updated_at)<? ORDER BY ended_at LIMIT 5`, dayCutoff)
-		if err != nil {
-			return err
-		}
-		for _, p := range ended {
-			childrenRemain := false
-			for _, table := range []string{"watch_party_members", "watch_party_messages"} {
-				result, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE rowid IN (SELECT rowid FROM "+table+
-					" WHERE party_id=? ORDER BY rowid LIMIT 10)", p.ID)
-				if err != nil {
-					return err
-				}
-				if n, _ := result.RowsAffected(); n == 10 {
-					childrenRemain = true
-				}
-			}
-			if !childrenRemain {
-				if _, err := tx.ExecContext(ctx, "DELETE FROM watch_parties WHERE id=?", p.ID); err != nil {
-					return err
-				}
-				removed = append(removed, p)
-			}
-			touched[p.ID] = p.Code
-		}
-		return nil
-	})
-	for code := range s.signals {
-		if s.removeSignals(code, func(signal Signal) bool { return signal.CreatedAt <= now-signalTimeout.Milliseconds() }) {
-			s.publish(partyTopic("signals", code))
-		}
-	}
+	idleCutoff := now - emptyPartyTimeout.Milliseconds()
+	codes, err := collect(ctx, s.DB, func(row scanner) (string, error) {
+		var code string
+		err := row.Scan(&code)
+		return code, err
+	}, `WITH stale AS (
+		SELECT p.code FROM watch_party_members m JOIN watch_parties p ON p.id=m.party_id
+		WHERE m.last_seen_at<? ORDER BY m.last_seen_at LIMIT 100
+	), idle AS (
+		SELECT code FROM watch_parties p WHERE status='active' AND created_at>=? AND updated_at<?
+		AND NOT EXISTS (SELECT 1 FROM watch_party_members m WHERE m.party_id=p.id) LIMIT 200
+	), old AS (
+		SELECT code FROM watch_parties p WHERE status='active' AND created_at<?
+		AND NOT EXISTS (SELECT 1 FROM watch_party_members m WHERE m.party_id=p.id AND m.last_seen_at>=?) LIMIT 200
+	), ended AS (
+		SELECT code FROM watch_parties WHERE status='ended'
+		AND coalesce(ended_at,updated_at)<? ORDER BY ended_at LIMIT 5
+	)
+	SELECT code FROM stale UNION SELECT code FROM idle UNION SELECT code FROM old UNION SELECT code FROM ended`,
+		memberCutoff, dayCutoff, idleCutoff, dayCutoff, memberCutoff, dayCutoff)
+	s.pruneSignals(now - signalTimeout.Milliseconds())
 	if err != nil {
 		return err
 	}
-	for _, m := range stale {
-		s.removeSignals(m.Code, func(signal Signal) bool { return signal.ToPeerID == m.PeerID || signal.FromPeerID == m.PeerID })
-	}
-	for _, p := range removed {
-		delete(s.signals, p.Code)
-	}
-	for _, code := range touched {
-		delete(s.signalAccess, code)
-		for _, name := range []string{"preview", "state", "messages", "signals"} {
-			s.publish(partyTopic(name, code))
+	var firstErr error
+	for _, code := range codes {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
+		if err := s.pruneParty(ctx, code, now, memberCutoff, idleCutoff, dayCutoff); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func (s *Store) pruneSignals(cutoff int64) {
+	s.signalMu.RLock()
+	parties := maps.Clone(s.signalAccess)
+	s.signalMu.RUnlock()
+	for code, party := range parties {
+		var topics []string
+		party.mu.Lock()
+		for peerID := range party.signals {
+			if party.removeSignals(peerID, func(signal Signal) bool { return signal.CreatedAt <= cutoff }) {
+				topics = append(topics, signalTopic(code, peerID))
+			}
+		}
+		party.mu.Unlock()
+		s.publish(topics...)
+	}
+}
+
+func (s *Store) pruneParty(ctx context.Context, code string, now, memberCutoff, idleCutoff, dayCutoff int64) error {
+	unlock := s.lockParty(code)
+	var p Party
+	var changed, removed, messagesRemoved bool
+	var departed []Member
+	var signalTopics []string
+	defer func() {
+		unlock()
+		if changed {
+			s.publish(partyTopic("preview", code), partyTopic("state", code), partyTopic("messages", code))
+			s.publish(signalTopics...)
+		}
+	}()
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		var err error
+		p, err = lookupParty(ctx, tx, code)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		departed, err = collect(ctx, tx, document[Member],
+			"DELETE FROM watch_party_members WHERE party_id=? AND last_seen_at<? RETURNING data", p.ID, memberCutoff)
+		if err != nil {
+			return err
+		}
+		if p.Status == "active" {
+			lostHost := slices.ContainsFunc(departed, func(m Member) bool { return m.Role == "host" })
+			canEnd := p.CreatedAt < dayCutoff || p.UpdatedAt < idleCutoff
+			if !lostHost && !canEnd {
+				return nil
+			}
+			next, err := firstMember(ctx, tx, p.ID)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				if canEnd {
+					p.end(now)
+					return saveParty(ctx, tx, p)
+				}
+			case err != nil:
+				return err
+			case lostHost:
+				if err := promote(ctx, tx, &p, next); err != nil {
+					return err
+				}
+				return saveParty(ctx, tx, p)
+			}
+			return nil
+		}
+		endedAt := p.UpdatedAt
+		if p.EndedAt != nil {
+			endedAt = *p.EndedAt
+		}
+		if p.Status != "ended" || endedAt >= dayCutoff {
+			return nil
+		}
+		members, err := collect(ctx, tx, document[Member], `DELETE FROM watch_party_members
+			WHERE rowid IN (SELECT rowid FROM watch_party_members WHERE party_id=? ORDER BY rowid LIMIT 10)
+			RETURNING data`, p.ID)
+		if err != nil {
+			return err
+		}
+		departed = append(departed, members...)
+		result, err := tx.ExecContext(ctx, `DELETE FROM watch_party_messages
+			WHERE rowid IN (SELECT rowid FROM watch_party_messages WHERE party_id=? ORDER BY rowid LIMIT 10)`, p.ID)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		messagesRemoved = n > 0
+		if len(members) < 10 && n < 10 {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM watch_parties WHERE id=?", p.ID); err != nil {
+				return err
+			}
+			removed = true
+		}
+		return nil
+	})
+	if err != nil || p.ID == "" {
+		return err
+	}
+
+	peers := make(map[string]bool, len(departed))
+	for _, m := range departed {
+		peers[m.PeerID] = true
+		signalTopics = append(signalTopics, signalTopic(code, m.PeerID))
+	}
+	party := s.partySignalAccess(code)
+	party.mu.Lock()
+	changed = removed || messagesRemoved || len(peers) != 0 || party.active != (p.Status == "active")
+	party.active = p.Status == "active"
+	for peerID := range peers {
+		delete(party.members, peerID)
+	}
+	for recipient := range party.signals {
+		if party.removeSignals(recipient, func(signal Signal) bool {
+			return removed || peers[recipient] || peers[signal.FromPeerID]
+		}) && !peers[recipient] {
+			signalTopics = append(signalTopics, signalTopic(code, recipient))
+		}
+	}
+	party.removed = removed
+	party.mu.Unlock()
+	if removed {
+		s.signalMu.Lock()
+		delete(s.signalAccess, code)
+		s.signalMu.Unlock()
 	}
 	return nil
 }

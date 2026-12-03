@@ -87,7 +87,7 @@ func run() error {
 func clean(ctx context.Context, db *store.Store) {
 	relay := time.NewTicker(time.Hour)
 	play := time.NewTicker(10 * time.Minute)
-	parties := time.NewTicker(2 * time.Minute)
+	parties := time.NewTicker(30 * time.Second)
 	defer relay.Stop()
 	defer play.Stop()
 	defer parties.Stop()

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  ArrowDown,
   CheckCircle2,
   Crown,
   ExternalLink,
@@ -18,6 +19,7 @@ import {
   Send,
   Smartphone,
   Users,
+  Volume2,
 } from "lucide-react";
 import { Avatar, PlatformIcon, ServiceBadge, platformLabel } from "../components/ui";
 import { openExternal } from "../lib/actions";
@@ -28,6 +30,10 @@ import { appLink, memberIsHost, memberSeenAt, playbackOf, targetPosition, type C
 import type { VoiceSnapshot } from "../lib/voice";
 
 export const REACTIONS = ["🔥", "😂", "😱", "👏", "❤️"];
+/** Minimum gap between two reactions from this browser. */
+const REACTION_COOLDOWN_MS = 400;
+/** A sent message's local echo is dropped after this long, even if the live query hasn't delivered the real one. */
+const ECHO_TTL_MS = 10_000;
 
 // MARK: Companion (DRM services and other links)
 
@@ -264,6 +270,7 @@ export function VoicePanel({
   onLeave,
   onMute,
   onDeafen,
+  onResumeAudio,
 }: {
   state: PartyState;
   myPeerId: string;
@@ -272,7 +279,11 @@ export function VoicePanel({
   onLeave: () => void;
   onMute: (muted: boolean) => void;
   onDeafen: (deafened: boolean) => void;
+  onResumeAudio?: () => void;
 }) {
+  const failedPeers = voice.joined
+    ? state.members.filter((m) => m.peerId !== myPeerId && m.voiceJoined && voice.peers[m.peerId]?.state === "failed").map((m) => m.displayName)
+    : [];
   const inVoice = state.members.filter((m) => m.voiceJoined || (m.peerId === myPeerId && voice.joined));
   return (
     <section className="panel" aria-labelledby="voice-title">
@@ -305,6 +316,22 @@ export function VoicePanel({
       {voice.error && (
         <p style={{ color: "var(--red)", fontSize: "0.85rem", marginBottom: 10 }} role="alert">
           {voice.error}
+        </p>
+      )}
+      {voice.joined && voice.audioBlocked && (
+        <div className="row" style={{ gap: 8, marginBottom: 10, fontSize: "0.85rem" }} role="alert">
+          <span style={{ color: "var(--amber)" }}>Your browser paused voice audio.</span>
+          {onResumeAudio && (
+            <button className="btn sm" onClick={onResumeAudio}>
+              <Volume2 />
+              Turn on sound
+            </button>
+          )}
+        </div>
+      )}
+      {failedPeers.length > 0 && (
+        <p style={{ color: "var(--amber)", fontSize: "0.85rem", marginBottom: 10 }} role="status">
+          Couldn’t reach {failedPeers.join(", ")} over voice. Retrying… A VPN or strict firewall can block calls.
         </p>
       )}
       {voice.joined ? (
@@ -355,27 +382,78 @@ export function Chat({
   error?: string;
 }) {
   const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
+  const [pending, setPending] = useState<{ id: string; body: string; at: number; known: Set<string>; sent: boolean }[]>([]);
+  const [unread, setUnread] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const lastReaction = useRef(0);
+  const lastId = messages[messages.length - 1]?.id;
+  const seen = useRef<Set<string> | null>(null);
 
-  useEffect(() => {
+  // Scroll on a new last message (not on length: the list is capped, so its length stops changing). Only when the
+  // reader is already at the bottom; otherwise count it and offer a jump.
+  useLayoutEffect(() => {
     const el = list.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [messages.length]);
+    const known = seen.current;
+    seen.current = new Set(messages.map((m) => m.id));
+    if (!el || !lastId) return;
+    if (pinned.current || !known) {
+      el.scrollTop = el.scrollHeight;
+      setUnread(0);
+    } else {
+      const fresh = messages.filter((m) => !known.has(m.id) && m.kind !== "reaction").length;
+      if (fresh) setUnread((n) => n + fresh);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastId]);
 
-  const submit = async (event: React.FormEvent) => {
+  // Drop a local echo once the real message is here (or it has been around too long).
+  useEffect(() => {
+    if (!pending.length) return;
+    const now = Date.now();
+    const next = pending.filter(
+      (p) => !(p.sent && (now - p.at > ECHO_TTL_MS || messages.some((m) => !p.known.has(m.id) && m.body === p.body && isMine(m)))),
+    );
+    if (next.length !== pending.length) setPending(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, pending]);
+  useEffect(() => {
+    if (!pending.some((p) => p.sent)) return;
+    const id = setTimeout(() => setPending((prev) => prev.filter((p) => !p.sent || Date.now() - p.at <= ECHO_TTL_MS)), ECHO_TTL_MS);
+    return () => clearTimeout(id);
+  }, [pending]);
+
+  const jumpToBottom = () => {
+    const el = list.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    pinned.current = true;
+    setUnread(0);
+  };
+
+  const submit = (event: React.FormEvent) => {
     event.preventDefault();
     const body = text.trim();
-    if (!body || sending) return;
-    setSending(true);
-    try {
-      await onSend(body, "chat");
-      setText("");
-      pinned.current = true;
-    } finally {
-      setSending(false);
-    }
+    if (!body) return;
+    const echo = { id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, body, at: Date.now(), known: new Set(messages.map((m) => m.id)), sent: false };
+    setPending((prev) => [...prev, echo]);
+    setText("");
+    pinned.current = true;
+    requestAnimationFrame(jumpToBottom);
+    onSend(body, "chat").then(
+      () => setPending((prev) => prev.map((p) => (p.id === echo.id ? { ...p, sent: true, at: Date.now() } : p))),
+      () => {
+        // Keep the text so it can be sent again (unless something new was typed meanwhile).
+        setPending((prev) => prev.filter((p) => p.id !== echo.id));
+        setText((current) => (current.trim() ? current : body));
+      },
+    );
+  };
+
+  const react = (emoji: string) => {
+    const now = Date.now();
+    if (now - lastReaction.current < REACTION_COOLDOWN_MS) return;
+    lastReaction.current = now;
+    void onSend(emoji, "reaction").catch(() => {});
   };
 
   const isMine = (m: ChatMessage) => (mySubject ? m.subject === mySubject : false) || (!m.subject && m.displayName === myName);
@@ -386,12 +464,14 @@ export function Chat({
         <MessageSquare />
         Chat
       </div>
+      <div style={{ position: "relative", minHeight: 0, display: "grid" }}>
       <div
         className="messages"
         ref={list}
         onScroll={(e) => {
           const el = e.currentTarget;
           pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          if (pinned.current && unread) setUnread(0);
         }}
         aria-live="polite"
       >
@@ -417,10 +497,33 @@ export function Chat({
             </div>
           ),
         )}
+        {pending.map((p) => (
+          <div className="msg mine" key={p.id} style={{ opacity: p.sent ? 0.85 : 0.6 }} aria-busy={!p.sent}>
+            <Avatar name={myName} size="sm" />
+            <div style={{ minWidth: 0 }}>
+              <div className="head">
+                <b>{myName}</b>
+                <time className="muted">{p.sent ? "sent" : "sending…"}</time>
+              </div>
+              <div className="text">{p.body}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+      {unread > 0 && (
+        <button
+          className="btn sm primary"
+          onClick={jumpToBottom}
+          style={{ position: "absolute", left: "50%", bottom: 8, transform: "translateX(-50%)", boxShadow: "0 4px 14px rgba(0,0,0,0.25)" }}
+        >
+          <ArrowDown />
+          {unread} new {unread === 1 ? "message" : "messages"}
+        </button>
+      )}
       </div>
       <div className="emoji-row" role="group" aria-label="Quick reactions">
         {REACTIONS.map((emoji) => (
-          <button key={emoji} onClick={() => void onSend(emoji, "reaction")} aria-label={`React ${emoji}`}>
+          <button key={emoji} onClick={() => react(emoji)} aria-label={`React ${emoji}`}>
             {emoji}
           </button>
         ))}
@@ -428,7 +531,7 @@ export function Chat({
       {error && <p style={{ color: "var(--red)", fontSize: "0.8rem" }}>{error}</p>}
       <form className="composer" onSubmit={submit}>
         <input className="input" value={text} onChange={(e) => setText(e.target.value)} placeholder="Message the room" aria-label="Message" maxLength={500} />
-        <button className="btn primary icon" disabled={!text.trim() || sending} aria-label="Send">
+        <button className="btn primary icon" disabled={!text.trim()} aria-label="Send">
           <Send />
         </button>
       </form>

@@ -184,8 +184,12 @@ final class WebViewStore {
         let controller = ServiceWebController(service: service, engine: PlaybackEngine.engine(for: service), route: { [weak self] decision, url in
             self?.handleRoute(decision, url: url)
         }, onPageChange: { [weak self] service, title, url in
-            self?.recents.record(service: service, title: title, url: url)
-            self?.sessions.recordPage(service: service, title: title, url: url)
+            guard let self else { return }
+            self.recents.record(service: service, title: title, url: url)
+            self.sessions.recordPage(service: service, title: title, url: url)
+            if service == self.selectedService {
+                WatchPartyStore.shared.reportLocalPlaybackPage(url, sourceID: self.watchPartySourceID)
+            }
         }, onVideoUpdate: { [weak self] service, state in
             self?.handleVideoUpdate(service, state)
         })
@@ -614,10 +618,12 @@ final class WebViewStore {
             if state.hasVideo {
                 WatchPartyStore.shared.reportLocalPlayback(
                     url: state.pageURL ?? controller.currentURL,
+                    title: state.pageTitle.isEmpty ? controller.title : state.pageTitle,
                     playing: state.playing,
                     position: state.position,
                     duration: state.duration,
                     isAd: state.isAd,
+                    buffering: state.waiting,
                     sourceID: watchPartySourceID
                 )
             } else {

@@ -26,10 +26,12 @@ type Store struct {
 	Notify func(string)
 	Push   func()
 
-	// Serialize party membership and its in-memory signal queues, including cleanup.
-	partyMu      sync.Mutex
-	signals      map[string][]Signal
-	signalAccess map[string]signalParty
+	partyLocksMu sync.Mutex
+	partyLocks   map[string]*partyLock
+
+	// Protect the signaling room registry. Each room locks its own queues.
+	signalMu     sync.RWMutex
+	signalAccess map[string]*signalParty
 }
 
 const schema = `
@@ -107,7 +109,14 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{DB: db, signals: make(map[string][]Signal), signalAccess: make(map[string]signalParty)}, nil
+	s := &Store{
+		DB: db, partyLocks: make(map[string]*partyLock), signalAccess: make(map[string]*signalParty),
+	}
+	if err := s.loadSignalAccess(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 type InputError string
@@ -169,17 +178,28 @@ func (s *Store) publish(topics ...string) {
 
 func accountTopic(fn, subject string) string { return fn + "\x00" + subject }
 func partyTopic(fn, code string) string      { return "watchParty:" + fn + "\x00" + code }
+func signalTopic(code, peerID string) string { return partyTopic("signals", code) + "\x00" + peerID }
 
 func SubscriptionTopic(fn, subject string, raw json.RawMessage) (string, error) {
 	switch fn {
 	case "sync:changes", "devices:list", "play:pending":
 		return accountTopic(fn, subject), nil
 	case "watchParty:preview", "watchParty:state", "watchParty:messages", "watchParty:signals":
-		var args struct{ Code string }
+		var args struct{ Code, PeerID string }
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return "", InputError("Invalid arguments.")
 		}
-		return accountTopic(fn, normalizeCode(args.Code)), nil
+		code := normalizeCode(args.Code)
+		if fn == "watchParty:signals" {
+			if !partyCode.MatchString(code) {
+				return "", errPartyMissing
+			}
+			if err := validatePeer(args.PeerID); err != nil {
+				return "", err
+			}
+			return signalTopic(code, args.PeerID), nil
+		}
+		return accountTopic(fn, code), nil
 	default:
 		return "", InputError("Unsupported subscription.")
 	}

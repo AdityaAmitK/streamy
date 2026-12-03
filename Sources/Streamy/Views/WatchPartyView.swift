@@ -20,10 +20,17 @@ struct WatchPartyView: View {
     @State private var createTitle = ""
     @State private var createURL = ""
     @State private var chatText = ""
+    @State private var sendingChat = false
+    @State private var chatPinnedToBottom = true
     @State private var copiedLink = false
     @Environment(\.dismiss) private var dismiss
 
     private let reactions = ["🔥", "😂", "😱", "👏", "❤️"]
+
+    private struct ChatScrollGeometry: Equatable {
+        var contentHeight: CGFloat
+        var isAtBottom: Bool
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -398,8 +405,21 @@ struct WatchPartyView: View {
                     }
                     .padding(12)
                 }
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .onScrollGeometryChange(for: ChatScrollGeometry.self) { geometry in
+                    ChatScrollGeometry(
+                        contentHeight: geometry.contentSize.height,
+                        isAtBottom: geometry.contentSize.height - geometry.visibleRect.maxY <= 24
+                    )
+                } action: { old, new in
+                    // Incoming rows can increase content height before the scroll-to-bottom runs.
+                    if new.isAtBottom || old.contentHeight == new.contentHeight {
+                        chatPinnedToBottom = new.isAtBottom
+                    }
+                }
+                .onAppear { chatPinnedToBottom = true }
                 .onChange(of: store.messages.last?.id) { _, lastId in
-                    if let lastId { withAnimation { proxy.scrollTo(lastId, anchor: .bottom) } }
+                    if chatPinnedToBottom, let lastId { proxy.scrollTo(lastId, anchor: .bottom) }
                 }
             }
 
@@ -434,7 +454,7 @@ struct WatchPartyView: View {
                         .onSubmit(sendChat)
                     Button("Send", action: sendChat)
                         .buttonStyle(.borderedProminent)
-                        .disabled(!party.isActive || chatText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(!party.isActive || sendingChat || chatText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .padding(12)
@@ -501,10 +521,13 @@ struct WatchPartyView: View {
     }
 
     private func sendChat() {
-        let text = chatText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        chatText = ""
-        Task { await store.sendMessage(text, kind: "chat") }
+        let draft = chatText
+        guard !sendingChat, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        sendingChat = true
+        Task {
+            defer { sendingChat = false }
+            if await store.sendMessage(draft), chatText == draft { chatText = "" }
+        }
     }
 
     private func copyToClipboard(_ value: String) {

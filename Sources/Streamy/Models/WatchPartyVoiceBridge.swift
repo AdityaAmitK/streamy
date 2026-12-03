@@ -15,7 +15,9 @@ import UIKit
 @MainActor
 @Observable
 final class WatchPartyVoiceBridge: NSObject {
-    static let bridgeURL = URL(string: "https://streamy.adityakinjawadekar.com/voice-bridge.html")!
+    static var bridgeURL: URL {
+        URL(string: "https://streamy.adityakinjawadekar.com/voice-bridge.html?v=\(Self.protocolVersion)")!
+    }
     private static let allowedHost = "streamy.adityakinjawadekar.com"
     private static let allowedPath = "/voice-bridge.html"
     private static let handlerName = "streamyVoice"
@@ -36,13 +38,12 @@ final class WatchPartyVoiceBridge: NSObject {
     @ObservationIgnored var onJoinedChanged: (@MainActor (_ joined: Bool) -> Void)?
 
     @ObservationIgnored private var webView: WKWebView?
+    @ObservationIgnored private var bridgeProtocolVersion: Int?
     @ObservationIgnored private var myPeerId: String?
     @ObservationIgnored private var iceServers: [[String: Any]] = [
         ["urls": "stun:stun.l.google.com:19302"],
         ["urls": "stun:stun1.l.google.com:19302"],
     ]
-    @ObservationIgnored private var pendingPeers: [String] = []
-    @ObservationIgnored private var pendingSignals: [[String: Any]] = []
     @ObservationIgnored private var wantsJoin = false
     @ObservationIgnored private var didDispatchJoin = false
     @ObservationIgnored private var loadTimeoutTask: Task<Void, Never>?
@@ -113,11 +114,10 @@ final class WatchPartyVoiceBridge: NSObject {
         }
     }
 
-    func join(peerId: String, peers: [String], iceServers: [[String: Any]]? = nil) {
+    func join(peerId: String, iceServers: [[String: Any]]? = nil) {
         error = nil
         myPeerId = peerId
         if let iceServers, !iceServers.isEmpty { self.iceServers = iceServers }
-        pendingPeers = peers
         wantsJoin = true
         isJoining = true
         didDispatchJoin = false
@@ -128,7 +128,7 @@ final class WatchPartyVoiceBridge: NSObject {
         }
     }
 
-    func leave() {
+    func leave(notify: Bool = true) {
         let wasJoined = isJoined
         wantsJoin = false
         isJoining = false
@@ -138,16 +138,14 @@ final class WatchPartyVoiceBridge: NSObject {
         isDeafened = false
         speakingPeers.removeAll()
         peerStates.removeAll()
-        pendingPeers = []
-        pendingSignals = []
         evalCall("leave", arg: nil)
         configureAudioSession(active: false)
-        if wasJoined { onJoinedChanged?(false) }
+        if wasJoined && notify { onJoinedChanged?(false) }
     }
 
     func teardown() {
         loadTimeoutTask?.cancel(); loadTimeoutTask = nil
-        leave()
+        leave(notify: false)
         if let view = webView {
             view.configuration.userContentController.removeScriptMessageHandler(forName: Self.handlerName)
             view.stopLoading()
@@ -171,19 +169,25 @@ final class WatchPartyVoiceBridge: NSObject {
     }
 
     func setPeers(_ peers: [String]) {
-        pendingPeers = peers
         guard isReady && isJoined else { return }
         evalCall("setPeers", arg: peers)
     }
 
-    func handleIncomingSignal(id: String, fromPeerId: String, kind: String, payload: String) {
-        let dict: [String: Any] = ["id": id, "fromPeerId": fromPeerId, "kind": kind, "payload": payload]
-        guard isReady && isJoined else {
-            pendingSignals.append(dict)
-            if pendingSignals.count > 100 { pendingSignals.removeFirst(pendingSignals.count - 100) }
-            return
-        }
-        evalCall("handleSignal", arg: dict)
+    func handleIncomingSignal(id: String, fromPeerId: String, kind: String, payload: String) async -> Bool {
+        guard isReady, isJoined, let webView else { return false }
+        let signal = ["id": id, "fromPeerId": fromPeerId, "kind": kind, "payload": payload]
+        // Legacy pages through v1 may accept a signal without returning an acknowledgment.
+        let allowsLegacyAck = (bridgeProtocolVersion ?? 0) <= 1
+        let script = """
+            const bridge = window.streamyVoice ?? window.__streamyVoice;
+            if (typeof bridge?.handleSignal !== "function") return false;
+            const reply = await bridge.handleSignal(signal);
+            return reply === undefined && allowsLegacyAck ? true : reply;
+            """
+        let call: @MainActor (String, [String: Any], WKFrameInfo?, WKContentWorld) async throws -> Any? = webView.callAsyncJavaScript
+        let result = try? await call(script, ["signal": signal, "allowsLegacyAck": allowsLegacyAck], nil, .page)
+        if let reply = result as? [String: Any] { return reply["ok"] as? Bool == true }
+        return result as? Bool == true
     }
 
     private func dispatchJoinOnce() {
@@ -194,21 +198,9 @@ final class WatchPartyVoiceBridge: NSObject {
             "protocolVersion": Self.protocolVersion,
             "iceServers": iceServers,
         ])
+        evalCall("setMuted", arg: isMuted)
+        evalCall("setDeafened", arg: isDeafened)
         evalCall("join", arg: nil)
-    }
-
-    /// Called by WatchPartyStore ONLY after backend voice presence is confirmed so offers are never rejected.
-    func activatePeers(_ peers: [String]) {
-        pendingPeers = peers
-        guard isReady && isJoined else { return }
-        if !peers.isEmpty {
-            evalCall("setPeers", arg: peers)
-        }
-        let queued = pendingSignals
-        pendingSignals = []
-        for signal in queued {
-            evalCall("handleSignal", arg: signal)
-        }
     }
 
     /// Attaches the 1x1 bridge web view to the main app window (never a transient sheet) so WebKit does not throttle capture.
@@ -240,7 +232,7 @@ final class WatchPartyVoiceBridge: NSObject {
         if let arg {
             if let bool = arg as? Bool {
                 argJSON = bool ? "true" : "false"
-            } else if let data = try? JSONSerialization.data(withJSONObject: arg, options: []),
+            } else if let data = try? JSONSerialization.data(withJSONObject: arg, options: .fragmentsAllowed),
                       let str = String(data: data, encoding: .utf8) {
                 argJSON = str
             } else {
@@ -249,24 +241,26 @@ final class WatchPartyVoiceBridge: NSObject {
         } else {
             argJSON = ""
         }
-        let js = "window.__streamyVoice && window.__streamyVoice.\(method)(\(argJSON));"
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        webView.evaluateJavaScript("(window.streamyVoice ?? window.__streamyVoice)?.\(method)(\(argJSON));", completionHandler: nil)
     }
 
     private func handleScriptMessage(_ body: Any) {
         guard let dict = body as? [String: Any], let type = dict["type"] as? String else { return }
         switch type {
         case "ready":
+            bridgeProtocolVersion = dict["protocolVersion"] as? Int
             loadTimeoutTask?.cancel(); loadTimeoutTask = nil
             isReady = true
             if wantsJoin { dispatchJoinOnce() }
         case "signal":
-            if let toPeerId = dict["toPeerId"] as? String,
+            if wantsJoin, let toPeerId = dict["toPeerId"] as? String,
                let kind = dict["kind"] as? String,
                let payload = dict["payload"] as? String {
                 onSignal?(toPeerId, kind, payload)
             }
         case "state":
+            guard isReady, wantsJoin else { return }
+            if let version = dict["protocolVersion"] as? Int { bridgeProtocolVersion = version }
             let wasJoined = isJoined
             if let joined = dict["joined"] as? Bool {
                 isJoined = joined
@@ -287,6 +281,9 @@ final class WatchPartyVoiceBridge: NSObject {
                     if let st = info["state"] as? String { nextStates[pid] = st }
                     if let sp = info["speaking"] as? Bool, sp { nextSpeaking.insert(pid) }
                 }
+                if let myPeerId, (dict["speaking"] as? Bool ?? speakingPeers.contains(myPeerId)), isJoined {
+                    nextSpeaking.insert(myPeerId)
+                }
                 peerStates = nextStates
                 speakingPeers = nextSpeaking
             }
@@ -296,7 +293,7 @@ final class WatchPartyVoiceBridge: NSObject {
                 onJoinedChanged?(false)
             }
         case "speaking":
-            if let peerId = dict["peerId"] as? String, let speaking = dict["speaking"] as? Bool {
+            if isJoined, let peerId = dict["peerId"] as? String, let speaking = dict["speaking"] as? Bool {
                 if speaking { speakingPeers.insert(peerId) } else { speakingPeers.remove(peerId) }
             }
         default:
@@ -319,6 +316,19 @@ final class WatchPartyVoiceBridge: NSObject {
 }
 
 extension WatchPartyVoiceBridge: WKUIDelegate, WKNavigationDelegate {
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
+        let wasJoined = isJoined
+        isReady = false
+        isJoined = false
+        isJoining = wantsJoin
+        didDispatchJoin = false
+        speakingPeers.removeAll()
+        peerStates.removeAll()
+        if wasJoined { onJoinedChanged?(false) }
+        if wantsJoin, let myPeerId { prepare(peerId: myPeerId) }
+    }
+
     func webView(
         _ webView: WKWebView,
         requestMediaCapturePermissionFor origin: WKSecurityOrigin,

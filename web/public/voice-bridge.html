@@ -19,11 +19,17 @@
  *
  * Native → page:  window.__streamyVoice.init({ peerId, iceServers, protocolVersion }), join(), leave(), setMuted(bool),
  *                 setDeafened(bool), setPeers([peerId]), handleSignal({ id, fromPeerId, kind, payload })
+ *   handleSignal() returns a Promise that settles only once that peer's queue has applied the signal (or dropped it),
+ *   so native acknowledges a signal only after it was really handled. It resolves to `{ ok: true }` when the signal
+ *   was applied or intentionally discarded (left voice, stale peer, unparseable payload), and to
+ *   `{ ok: false, retryable: true }` when a transient WebRTC negotiation error hit it: native should leave that signal
+ *   unacknowledged so it is delivered again. The per-peer queue stays healthy for the signals after it either way.
  *   init() is idempotent: it updates the peer id and ICE servers and never restarts capture or re-posts "ready".
  * Page → native:  webkit.messageHandlers.streamyVoice.postMessage({ type: "ready" | "signal" | "state" | "speaking", ... })
  *   ready:    { protocolVersion }       (posted exactly once, when the page loads)
  *   signal:   { toPeerId, kind, payload }   (native relays it with watchParty:sendSignal)
- *   state:    { protocolVersion, joined, joining, muted, deafened, peers: { [peerId]: { state, speaking } }, error? }
+ *   state:    { protocolVersion, joined, joining, muted, deafened, speaking, peers: { [peerId]: { state, speaking } },
+ *               error?, audioError? }
  *   speaking: { peerId, speaking }          (peerId is our own id for the local microphone)
  *
  * Signal kinds (matching watchParty:sendSignal): "offer" / "answer" (JSON RTCSessionDescriptionInit),
@@ -39,6 +45,8 @@
   var SPEAKING_HOLD_MS = 350;
   var MAX_QUEUED_CANDIDATES = 64;
   var MAX_PENDING_SIGNALS = 256;
+  // A "disconnected" peer that hasn't recovered after this long gets an ICE restart.
+  var DISCONNECT_RESTART_MS = 3500;
   var DEFAULT_ICE = [
     { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
     { urls: "stun:stun.cloudflare.com:3478" }
@@ -79,9 +87,10 @@
     if (state.joined) wanted.forEach(function (id) { if (!peerStates[id]) peerStates[id] = { state: "waiting", speaking: false }; });
     var message = {
       type: "state", protocolVersion: PROTOCOL_VERSION, joined: state.joined, joining: state.joining,
-      muted: state.muted, deafened: state.deafened, peers: peerStates
+      muted: state.muted, deafened: state.deafened, speaking: state.speaking, peers: peerStates
     };
     if (state.error) message.error = state.error;
+    if (state.audioError) message.audioError = state.audioError;
     post(message);
     statusEl.textContent = state.joined
       ? "In voice · " + Object.keys(peerStates).length + " peer(s)"
@@ -158,7 +167,7 @@
     var peer = {
       id: id, polite: myPeerId < id, pc: pc, makingOffer: false, ignoreOffer: false, settingRemoteAnswer: false,
       candidates: (carriedCandidates || []).slice(-MAX_QUEUED_CANDIDATES), queue: Promise.resolve(), audio: audio,
-      meter: null, speaking: false, fingerprint: null
+      meter: null, speaking: false, fingerprint: null, disconnectTimer: null
     };
     peers.set(id, peer);
     if (stream) stream.getTracks().forEach(function (track) { pc.addTrack(track, stream); });
@@ -177,12 +186,33 @@
       var remote = event.streams[0] || new MediaStream([event.track]);
       audio.srcObject = remote;
       var playing = audio.play();
-      if (playing && playing.catch) playing.catch(function () {});
+      if (playing && playing.then) {
+        playing.then(function () {
+          if (state.audioError) { state.audioError = undefined; publish(); }
+        }, function (error) {
+          if (error && error.name === "AbortError") return;
+          console.warn("[voice-bridge] couldn’t play remote audio", error);
+          state.audioError = (error && error.name) || "playback failed";
+          publish();
+        });
+      }
       if (peer.meter) peer.meter.stop();
       peer.meter = makeMeter(remote);
     };
     pc.onconnectionstatechange = function () {
-      if (pc.connectionState === "failed" && pc.restartIce) pc.restartIce();
+      var connectionState = pc.connectionState;
+      if (connectionState !== "disconnected" && peer.disconnectTimer) {
+        clearTimeout(peer.disconnectTimer);
+        peer.disconnectTimer = null;
+      }
+      if (connectionState === "failed" && pc.restartIce) pc.restartIce();
+      else if (connectionState === "disconnected" && !peer.disconnectTimer) {
+        // Often a brief network blip that recovers by itself; if not, restart ICE before it decays to "failed".
+        peer.disconnectTimer = setTimeout(function () {
+          peer.disconnectTimer = null;
+          if (peers.get(id) === peer && pc.connectionState === "disconnected" && pc.restartIce) pc.restartIce();
+        }, DISCONNECT_RESTART_MS);
+      }
       publish();
     };
     publish();
@@ -220,8 +250,15 @@
         throw error;
       }).then(function () {
         if (description.type !== "offer") return;
+        // The remote offer is applied: from here on the signal counts as handled (re-delivering it would only fail
+        // against the new state). A failed answer is recovered with an ICE restart, which renegotiates from scratch.
         return pc.setLocalDescription().then(function () {
           if (pc.localDescription) sendSignal(peer.id, pc.localDescription.type, JSON.stringify(pc.localDescription));
+        }).catch(function (error) {
+          console.warn("[voice-bridge] answer failed after applying the offer", error);
+          if (peers.get(peer.id) === peer && pc.signalingState !== "closed") {
+            try { pc.restartIce(); } catch (e) {}
+          }
         });
       });
     }
@@ -242,6 +279,7 @@
     var peer = peers.get(id);
     if (!peer) return;
     if (peer.meter) peer.meter.stop();
+    if (peer.disconnectTimer) clearTimeout(peer.disconnectTimer);
     peer.pc.onnegotiationneeded = peer.pc.onicecandidate = peer.pc.ontrack = peer.pc.onconnectionstatechange = null;
     peer.pc.close();
     peer.audio.srcObject = null;
@@ -262,12 +300,28 @@
     context = null;
   }
 
+  var HANDLED = { ok: true };
+  var RETRYABLE = { ok: false, retryable: true };
+
+  function handled() { return Promise.resolve(HANDLED); }
+
+  // Resolves to HANDLED or RETRYABLE; never rejects.
   function process(signal) {
     var from = String(signal.fromPeerId);
-    if (signal.kind === "bye") { drop(from); publish(); return; }
+    if (signal.kind === "bye") {
+      // In the peer's queue, so a bye never overtakes (or is overtaken by) that peer's offer/answer/ICE.
+      var leaving = peers.get(from);
+      if (!leaving) return handled();
+      leaving.queue = leaving.queue.then(function () {
+        if (peers.get(from) !== leaving) return;
+        drop(from);
+        publish();
+      });
+      return leaving.queue.then(function () { return HANDLED; });
+    }
     var payload = signal.payload;
     if (typeof payload === "string") {
-      try { payload = payload ? JSON.parse(payload) : null; } catch (e) { return; }
+      try { payload = payload ? JSON.parse(payload) : null; } catch (e) { return handled(); }
     }
     var existing = peers.get(from);
     if (existing && signal.kind === "offer" && payload && payload.type === "offer") {
@@ -283,14 +337,29 @@
       }
     }
     var peer = connect(from);
-    peer.queue = peer.queue
+    var result = peer.queue
       .then(function () { return apply(peer, signal.kind, payload); })
-      .catch(function (error) { console.warn("[voice-bridge] signal failed", error); });
+      .then(function () { return HANDLED; }, function (error) {
+        // The peer was dropped or replaced meanwhile: the signal is stale, not worth delivering again.
+        if (peers.get(from) !== peer || !state.joined) return HANDLED;
+        console.warn("[voice-bridge] signal failed", error);
+        return RETRYABLE;
+      });
+    // The queue only tracks ordering; a failed signal never blocks the ones after it.
+    peer.queue = result.then(function () {});
+    return result;
+  }
+
+  // Buffered entries are { signal, done }; `done` settles the Promise handleSignal returned for that signal.
+  function settlePending(entries) {
+    entries.forEach(function (entry) { entry.done(HANDLED); });
   }
 
   function flushPendingSignals() {
     var buffered = pendingSignals.splice(0);
-    buffered.forEach(process);
+    buffered.forEach(function (entry) {
+      process(entry.signal).then(entry.done, function () { entry.done(RETRYABLE); });
+    });
   }
 
   // MARK: Native API
@@ -345,7 +414,7 @@
       }).catch(function (error) {
         if (generation !== joinGeneration) return false;
         teardown();
-        pendingSignals = [];
+        settlePending(pendingSignals.splice(0));
         state.joining = false;
         state.joined = false;
         state.error = error && error.name === "NotAllowedError"
@@ -364,12 +433,13 @@
       joinGeneration++;
       joinPromise = null;
       wanted.clear();
-      pendingSignals = [];
+      settlePending(pendingSignals.splice(0));
       peers.forEach(function (peer) { sendSignal(peer.id, "bye", ""); });
       teardown();
       state.joining = false;
       state.joined = false;
       state.speaking = false;
+      state.audioError = undefined;
       publish();
     },
 
@@ -395,14 +465,18 @@
     },
 
     handleSignal: function (signal) {
-      if (!signal || signal.fromPeerId === myPeerId) return;
+      if (!signal || signal.fromPeerId === myPeerId) return handled();
       if (state.joining && !state.joined) {
-        pendingSignals.push(signal);
-        if (pendingSignals.length > MAX_PENDING_SIGNALS) pendingSignals.splice(0, pendingSignals.length - MAX_PENDING_SIGNALS);
-        return;
+        return new Promise(function (done) {
+          pendingSignals.push({ signal: signal, done: done });
+          if (pendingSignals.length > MAX_PENDING_SIGNALS) {
+            // Overflow: not applied, so leave them unacknowledged for redelivery.
+            pendingSignals.splice(0, pendingSignals.length - MAX_PENDING_SIGNALS).forEach(function (entry) { entry.done(RETRYABLE); });
+          }
+        });
       }
-      if (!state.joined) return;
-      process(signal);
+      if (!state.joined) return handled();
+      return process(signal);
     }
   };
 

@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Streamy Watch Party Sync",
-  "version": "1.2.0",
+  "version": "1.4.0",
   "description": "Syncs play, pause, and seek on Netflix, Prime Video, JioHotstar, SonyLIV, ZEE5, FanCode, and YouTube during Streamy Watch Parties.",
   "icons": {
     "128": "icon128.png"
   },
   "permissions": [
-    "tabs"
+    "tabs",
+    "storage"
   ],
   "background": {
     "service_worker": "background.js"

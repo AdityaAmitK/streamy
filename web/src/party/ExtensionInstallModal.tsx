@@ -6,7 +6,7 @@ import {
   LATEST_EXTENSION_VERSION,
   extensionVersion,
   isExtensionOutdated,
-  pingExtension,
+  checkExtension,
 } from "../lib/extension";
 import { useStore } from "../lib/store";
 
@@ -30,7 +30,7 @@ export function ExtensionInstallModal({
   useEffect(() => {
     if (!open) return;
     setNotFound(false);
-    void pingExtension();
+    void checkExtension();
   }, [open]);
 
   // If the latest extension appears while the modal is open, continue automatically.
@@ -43,7 +43,7 @@ export function ExtensionInstallModal({
   const checkAgain = async () => {
     setChecking(true);
     setNotFound(false);
-    const ok = await pingExtension();
+    const ok = await checkExtension();
     setChecking(false);
     const current = extensionVersion.get();
     if (ok && current && !isExtensionOutdated(current)) {

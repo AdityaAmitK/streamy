@@ -80,7 +80,15 @@ const PONG_TIMEOUT_MS = 10_000;
 const CALIBRATION_PINGS = 5;
 const CALIBRATION_GAP_MS = 150;
 /** Clock samples older than this are dropped; the lowest-RTT survivor wins. */
-const CLOCK_SAMPLE_WINDOW_MS = 60_000;
+const CLOCK_SAMPLE_WINDOW_MS = 300_000;
+/** Wall clock moving this much more (or less) than the monotonic clock means sleep or a clock change: recalibrate. */
+const CLOCK_JUMP_MS = 1_500;
+const CLOCK_JUMP_CHECK_MS = 5_000;
+/** Backoff for a live query the server rejected (1s → 2s → 4s → 8s, then every 8s). */
+const SUB_RETRY_BASE_MS = 1_000;
+const SUB_RETRY_MAX_MS = 8_000;
+/** Optional args newer servers accept; an older server answers "Unexpected <name>." and the call is retried without them. */
+const COMPAT_ARGS = new Set(["clientSeq", "actionId", "muteOnly", "voiceGen"]);
 const RPC_TIMEOUT_MS = 3_000;
 const MAX_BACKOFF_MS = 30_000;
 /** Reconnect this long before the ID token expires, so the socket always runs on a fresh token. */
@@ -91,6 +99,14 @@ interface Subscription {
   args: Args;
   onValue: (value: any) => void;
   onError?: (error: Error) => void;
+  /** Consecutive `sub_error`s; drives the retry backoff. */
+  failures: number;
+  retryTimer?: ReturnType<typeof setTimeout>;
+}
+
+export interface CallOptions {
+  /** Attach a per-peer monotonic `clientSeq` and a unique `actionId`, so the server can drop stale or replayed writes. */
+  sequenced?: boolean;
 }
 
 type ServerMessage =
@@ -105,6 +121,7 @@ type ServerMessage =
 interface ClockSample {
   rtt: number;
   offset: number;
+  /** `performance.now()` when taken (monotonic). */
   at: number;
 }
 
@@ -145,6 +162,16 @@ export class StreamyClient {
   }
 
   private clockSamples: ClockSample[] = [];
+  /** Outstanding pings: `clientTs` sent → `performance.now()` at send, for a monotonic RTT. */
+  private pingsInFlight = new Map<number, number>();
+  private lastClientTs = 0;
+  private lastWall = Date.now();
+  private lastMono = performance.now();
+  private jumpTimer: ReturnType<typeof setInterval> | undefined;
+  /** True while a fresh token is being presented on the open socket (no reconnect). */
+  private renewing = false;
+  private seqByPeer = new Map<string, number>();
+  private unsupportedArgs = new Set<string>();
   private pendingRpcs = new Map<string, PendingRpc>();
   private calibrationTimers: ReturnType<typeof setTimeout>[] = [];
 
@@ -188,9 +215,46 @@ export class StreamyClient {
 
   /**
    * Low-latency call over the live socket (`rpc` frame) when it is authenticated, falling back to HTTP otherwise or if
-   * the socket drops before answering. Use for latency-sensitive mutations such as playback sync.
+   * the socket drops before answering. Use for latency-sensitive mutations such as playback sync, chat and voice.
    */
-  callFast<R>(ref: FnRef<FnKind, R>, args: Args = {}): Promise<R> {
+  async callFast<R>(ref: FnRef<FnKind, R>, args: Args = {}, options: CallOptions = {}): Promise<R> {
+    let full: Args = args;
+    if (options.sequenced) {
+      const peer = String(args.peerId ?? args.fromPeerId ?? "");
+      full = { ...args, clientSeq: this.nextSeq(peer), actionId: typeof args.actionId === "string" ? args.actionId : uuid() };
+    }
+    for (let attempt = 0; ; attempt++) {
+      const sent = this.withoutUnsupported(ref.name, full);
+      try {
+        return await this.fastOnce(ref, sent);
+      } catch (error) {
+        // An older server that doesn't know an optional arg yet: drop it and try once more.
+        const unknown = error instanceof ApiError ? /^Unexpected (\w+)\.?$/.exec(error.message.trim())?.[1] : undefined;
+        if (attempt < COMPAT_ARGS.size && unknown && COMPAT_ARGS.has(unknown) && unknown in sent) {
+          this.unsupportedArgs.add(`${ref.name}:${unknown}`);
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  /** Per-peer `clientSeq`: strictly increasing, and seeded from the wall clock so it keeps rising across reloads. */
+  private nextSeq(peer: string): number {
+    const next = Math.max((this.seqByPeer.get(peer) ?? 0) + 1, Date.now());
+    this.seqByPeer.set(peer, next);
+    return next;
+  }
+
+  /** Drops optional args this server already said it doesn't know for this function. */
+  private withoutUnsupported(fn: string, args: Args): Args {
+    if (!this.unsupportedArgs.size) return args;
+    const copy = { ...args };
+    for (const key of Object.keys(copy)) if (this.unsupportedArgs.has(`${fn}:${key}`)) delete copy[key];
+    return copy;
+  }
+
+  private fastOnce<R>(ref: FnRef<FnKind, R>, args: Args): Promise<R> {
     const ws = this.ws;
     if (!ws || !this.authenticated.get() || ws.readyState !== WebSocket.OPEN) return this.call(ref, args);
     const id = `r${++this.nextId}`;
@@ -231,13 +295,37 @@ export class StreamyClient {
   /** Subscribes to a live query. `onValue` runs with the first result and after every change. Returns an unsubscribe. */
   onUpdate<R>(ref: FnRef<"query", R>, args: Args, onValue: (value: R) => void, onError?: (error: Error) => void): () => void {
     const id = `s${++this.nextId}`;
-    this.subs.set(id, { fn: ref.name, args, onValue, onError });
+    this.subs.set(id, { fn: ref.name, args, onValue, onError, failures: 0 });
     if (this.authenticated.get()) this.send({ type: "subscribe", id, fn: ref.name, args });
     else this.connect();
     return () => {
-      if (!this.subs.delete(id)) return;
+      const sub = this.subs.get(id);
+      if (!sub) return;
+      clearTimeout(sub.retryTimer);
+      this.subs.delete(id);
       if (this.authenticated.get()) this.send({ type: "unsubscribe", id });
     };
+  }
+
+  /** Re-sends every live query the server rejected, right away (e.g. after rejoining a party). */
+  retryFailedSubscriptions(): void {
+    if (!this.authenticated.get()) return;
+    for (const [id, sub] of this.subs) {
+      if (!sub.failures) continue;
+      clearTimeout(sub.retryTimer);
+      sub.retryTimer = undefined;
+      this.send({ type: "subscribe", id, fn: sub.fn, args: sub.args });
+    }
+  }
+
+  private scheduleSubRetry(id: string, sub: Subscription) {
+    clearTimeout(sub.retryTimer);
+    const delay = Math.min(SUB_RETRY_MAX_MS, SUB_RETRY_BASE_MS * 2 ** Math.max(0, sub.failures - 1));
+    sub.retryTimer = setTimeout(() => {
+      sub.retryTimer = undefined;
+      if (this.subs.get(id) !== sub || !this.authenticated.get()) return;
+      this.send({ type: "subscribe", id, fn: sub.fn, args: sub.args });
+    }, delay);
   }
 
   // MARK: Connection
@@ -250,8 +338,24 @@ export class StreamyClient {
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") this.wake();
     });
+    clearInterval(this.jumpTimer);
+    this.jumpTimer = setInterval(this.checkClockJump, CLOCK_JUMP_CHECK_MS);
     this.connect();
   }
+
+  /** Sleep, or a wall-clock change: the old clock samples no longer hold. Drop them and recalibrate. */
+  private checkClockJump = () => {
+    const wall = Date.now();
+    const mono = performance.now();
+    const skew = wall - this.lastWall - (mono - this.lastMono);
+    this.lastWall = wall;
+    this.lastMono = mono;
+    if (Math.abs(skew) < CLOCK_JUMP_MS) return;
+    this.clockSamples = [];
+    this.pingsInFlight.clear();
+    if (this.ws && this.authenticated.get()) this.calibrate(this.ws);
+    else this.wake();
+  };
 
   private lastUserId = session.get()?.user.id ?? null;
   private lastAuthChange = authChanged.get();
@@ -266,8 +370,14 @@ export class StreamyClient {
     this.restart();
   };
 
-  /** Reconnect right away (back online, tab visible) instead of waiting out the backoff. */
+  /** Reconnect right away (back online, tab visible) instead of waiting out the backoff; probe an open socket at once. */
   private wake = () => {
+    const ws = this.ws;
+    if (ws && ws.readyState === WebSocket.OPEN && this.authenticated.get()) {
+      // The socket may have died silently while offline or asleep: a ping either confirms it or times it out.
+      this.ping(ws);
+      return;
+    }
     if (this.ws || this.blocked || !session.get()) return;
     this.attempt = 0;
     clearTimeout(this.reconnectTimer);
@@ -286,8 +396,16 @@ export class StreamyClient {
     clearInterval(this.pingTimer);
     clearTimeout(this.pongTimer);
     clearTimeout(this.expiryTimer);
+    this.renewing = false;
     for (const t of this.calibrationTimers) clearTimeout(t);
     this.calibrationTimers = [];
+    // A new connection may take a different network path: calibrate from scratch.
+    this.clockSamples = [];
+    this.pingsInFlight.clear();
+    for (const sub of this.subs.values()) {
+      clearTimeout(sub.retryTimer);
+      sub.retryTimer = undefined;
+    }
     for (const [id, pending] of this.pendingRpcs) {
       clearTimeout(pending.timer);
       this.pendingRpcs.delete(id);
@@ -321,13 +439,7 @@ export class StreamyClient {
         return;
       }
       ws.send(JSON.stringify({ type: "auth", token }));
-      const expiry = tokenExpiry(token);
-      if (expiry) {
-        clearTimeout(this.expiryTimer);
-        this.expiryTimer = setTimeout(() => {
-          if (generation === this.generation) this.restart();
-        }, Math.max(30_000, expiry - Date.now() - TOKEN_REFRESH_LEAD_MS));
-      }
+      this.scheduleRenewal(token, ws, generation);
     };
     ws.onmessage = (event) => {
       if (generation !== this.generation) return;
@@ -349,6 +461,28 @@ export class StreamyClient {
     };
   }
 
+  /** Presents a fresh ID token on the open socket shortly before the current one expires, keeping every live query. */
+  private scheduleRenewal(token: string, ws: WebSocket, generation: number) {
+    const expiry = tokenExpiry(token);
+    clearTimeout(this.expiryTimer);
+    if (!expiry) return;
+    this.expiryTimer = setTimeout(() => void this.renew(ws, generation), Math.max(30_000, expiry - Date.now() - TOKEN_REFRESH_LEAD_MS));
+  }
+
+  private async renew(ws: WebSocket, generation: number) {
+    if (generation !== this.generation || ws !== this.ws) return;
+    const token = await accessToken(true);
+    if (generation !== this.generation || ws !== this.ws) return;
+    if (!token || ws.readyState !== WebSocket.OPEN) {
+      // Nothing to present in place: fall back to a full reconnect.
+      this.restart();
+      return;
+    }
+    this.renewing = true;
+    ws.send(JSON.stringify({ type: "auth", token }));
+    this.scheduleRenewal(token, ws, generation);
+  }
+
   private scheduleReconnect() {
     if (this.blocked || !session.get()) return;
     const delay = Math.min(MAX_BACKOFF_MS, 500 * 2 ** this.attempt) * (0.75 + Math.random() * 0.5);
@@ -360,18 +494,21 @@ export class StreamyClient {
   private handle(message: ServerMessage, ws: WebSocket) {
     switch (message.type) {
       case "auth_ok":
+        if (this.renewing) {
+          // Same socket, fresh token: subscriptions and the clock carry on untouched.
+          this.renewing = false;
+          break;
+        }
         this.attempt = 0;
         // Resubscribe first: listeners of `authenticated` may add new subscriptions that send themselves.
         for (const [id, sub] of this.subs) this.send({ type: "subscribe", id, fn: sub.fn, args: sub.args });
         this.authenticated.set(true);
         clearInterval(this.pingTimer);
         this.pingTimer = setInterval(() => this.ping(ws), PING_EVERY_MS);
-        for (const t of this.calibrationTimers) clearTimeout(t);
-        this.calibrationTimers = Array.from({ length: CALIBRATION_PINGS }, (_, i) =>
-          setTimeout(() => this.ping(ws), i * CALIBRATION_GAP_MS),
-        );
+        this.calibrate(ws);
         break;
       case "auth_error":
+        this.renewing = false;
         if (message.code === PHONE_REQUIRED) {
           // Nothing to retry until the phone is linked (authChanged restarts the connection).
           this.blocked = true;
@@ -381,14 +518,23 @@ export class StreamyClient {
         }
         ws.close();
         break;
-      case "update":
-        this.subs.get(message.id)?.onValue(message.value);
+      case "update": {
+        const sub = this.subs.get(message.id);
+        if (!sub) break;
+        sub.failures = 0;
+        clearTimeout(sub.retryTimer);
+        sub.retryTimer = undefined;
+        sub.onValue(message.value);
         break;
+      }
       case "sub_error": {
         const sub = this.subs.get(message.id);
-        this.subs.delete(message.id);
+        if (!sub) break;
+        sub.failures++;
         if (message.code === PHONE_REQUIRED) requirePhoneVerification();
-        sub?.onError?.(new ApiError(message.error ?? "Live update failed.", 0, message.code));
+        // Keep the subscription: retry with backoff (and right away on reconnect or rejoin) instead of going silent.
+        else this.scheduleSubRetry(message.id, sub);
+        sub.onError?.(new ApiError(message.error ?? "Live update failed.", 0, message.code));
         break;
       }
       case "pong":
@@ -411,21 +557,36 @@ export class StreamyClient {
     }
   }
 
-  /** NTP-style: offset = serverNow − (clientTs + rtt/2); keep the lowest-RTT sample from the last minute. */
+  /** A quick burst of pings so the clock is calibrated before playback sync needs it. */
+  private calibrate(ws: WebSocket) {
+    for (const t of this.calibrationTimers) clearTimeout(t);
+    this.calibrationTimers = Array.from({ length: CALIBRATION_PINGS }, (_, i) => setTimeout(() => this.ping(ws), i * CALIBRATION_GAP_MS));
+  }
+
+  /**
+   * NTP-style: offset = serverNow − (receivedAt − rtt/2), with the RTT measured on the monotonic clock. Keeps the
+   * lowest-RTT sample from the last five minutes.
+   */
   private sampleClock(serverNow: number, clientTs?: number) {
-    const now = Date.now();
-    const sent = typeof clientTs === "number" && clientTs <= now ? clientTs : null;
-    const rtt = sent === null ? Number.MAX_SAFE_INTEGER : now - sent;
-    const offset = sent === null ? serverNow - now : serverNow - (sent + rtt / 2);
-    this.clockSamples = [...this.clockSamples.filter((s) => now - s.at < CLOCK_SAMPLE_WINDOW_MS), { rtt, offset, at: now }];
+    const mono = performance.now();
+    const sentAt = typeof clientTs === "number" ? this.pingsInFlight.get(clientTs) : undefined;
+    if (typeof clientTs === "number") this.pingsInFlight.delete(clientTs);
+    const rtt = sentAt === undefined ? Number.MAX_SAFE_INTEGER : Math.max(0, mono - sentAt);
+    const offset = sentAt === undefined ? serverNow - Date.now() : serverNow - (Date.now() - rtt / 2);
+    this.clockSamples = [...this.clockSamples.filter((s) => mono - s.at < CLOCK_SAMPLE_WINDOW_MS), { rtt, offset, at: mono }];
     const best = this.clockSamples.reduce((a, b) => (b.rtt < a.rtt ? b : a));
-    this.clockCalibrated = this.clockCalibrated || sent !== null;
+    this.clockCalibrated = this.clockCalibrated || sentAt !== undefined;
     this.clockOffset.set(Math.round(best.offset));
   }
 
   private ping(ws: WebSocket) {
     if (ws !== this.ws || ws.readyState !== WebSocket.OPEN) return;
-    this.send({ type: "ping", clientTs: Date.now() });
+    // A unique integer per ping (the server echoes it back as int64); the monotonic send time stays local.
+    const clientTs = Math.max(this.lastClientTs + 1, Date.now());
+    this.lastClientTs = clientTs;
+    this.pingsInFlight.set(clientTs, performance.now());
+    if (this.pingsInFlight.size > 32) this.pingsInFlight.delete(this.pingsInFlight.keys().next().value as number);
+    this.send({ type: "ping", clientTs });
     clearTimeout(this.pongTimer);
     // A silent socket is a dead socket: drop it and reconnect.
     this.pongTimer = setTimeout(() => {

@@ -2,21 +2,31 @@ import { ipcRenderer } from 'electron';
 
 // Sandbox preloads can import Electron, but cannot require local modules.
 if (process.isMainFrame && location.origin === 'https://streamy.adityakinjawadekar.com') {
-  const version = '1.2.0';
+  const version = '1.4.0';
   const reply = (message: object) => {
     window.postMessage({ ...message, source: 'streamy-extension' }, location.origin);
   };
   const announce = () => {
     document.documentElement.dataset.streamyExtension = version;
-    reply({ type: 'READY', version });
+    reply({ type: 'READY', version, native: true });
   };
   if (document.documentElement) announce();
   else document.addEventListener('DOMContentLoaded', announce, { once: true });
 
   window.addEventListener('message', (event) => {
     if (event.source !== window || event.origin !== location.origin || event.data?.source !== 'streamy-web') return;
-    if (event.data.type === 'PING') reply({ type: 'PONG', version });
-    else ipcRenderer.send('streamy:party', event.data);
+    switch (event.data.type) {
+      case 'PING':
+        reply({ type: 'PONG', version, native: true });
+        break;
+      case 'PARTY_REGISTER':
+      case 'PARTY_UPDATE_MEDIA':
+      case 'LEAVE_PARTY':
+      case 'OPEN_MEDIA':
+      case 'SYNC_COMMAND':
+        ipcRenderer.send('streamy:party', event.data);
+        break;
+    }
   });
   ipcRenderer.on('streamy:party', (_event, message: object) => reply(message));
 
