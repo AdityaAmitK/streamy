@@ -38,6 +38,7 @@ export function Companion({
   canControl,
   code,
   extensionInstalled,
+  extensionOutdated,
   extensionStatus,
   onOpenWithExtension,
   onInstallExtension,
@@ -48,6 +49,7 @@ export function Companion({
   canControl: boolean;
   code: string;
   extensionInstalled?: boolean;
+  extensionOutdated?: boolean;
   extensionStatus?: ExtensionBridgeStatus;
   onOpenWithExtension?: () => void;
   onInstallExtension?: () => void;
@@ -146,10 +148,18 @@ export function Companion({
 
       <div className="open-row">
         {extensionInstalled && onOpenWithExtension ? (
-          <button className="btn accent" onClick={onOpenWithExtension}>
-            <ExternalLink />
-            {extensionStatus?.attached ? `Focus ${serviceName} tab` : `Open & Sync on ${serviceName}`}
-          </button>
+          <>
+            <button className="btn accent" onClick={onOpenWithExtension}>
+              <ExternalLink />
+              {extensionStatus?.attached ? `Focus ${serviceName} tab` : `Open & Sync on ${serviceName}`}
+            </button>
+            {extensionOutdated && onInstallExtension && (
+              <button className="btn" onClick={onInstallExtension}>
+                <Puzzle />
+                Update extension
+              </button>
+            )}
+          </>
         ) : (
           <>
             {onInstallExtension && (

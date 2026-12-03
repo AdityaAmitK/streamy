@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Clapperboard, Link2, LogIn, PartyPopper, Puzzle, Users } from "lucide-react";
+import { ArrowUpCircle, CheckCircle2, Clapperboard, Link2, LogIn, PartyPopper, Puzzle, Users } from "lucide-react";
 import { Notice, ServiceBadge, Switch } from "../components/ui";
 import { session, signIn } from "../lib/auth";
 import { api } from "../lib/convex";
-import { extensionVersion } from "../lib/extension";
+import { LATEST_EXTENSION_VERSION, extensionVersion, isExtensionOutdated } from "../lib/extension";
 import { useConvexQuery, useDebounced, useTitle } from "../lib/hooks";
 import { detectMedia, formatClock, normalizeURL } from "../lib/media";
 import { createParty, errorMessage, newPeerId, normalizeCode } from "../lib/party";
@@ -151,7 +151,12 @@ export function PartyLobby() {
           <h1>Watch Party</h1>
           <p>Paste a YouTube link, a video file or a streaming title, then share the code. Play, pause and seek stay in step across web and Mac.</p>
         </div>
-        {extVersion ? (
+        {extVersion && isExtensionOutdated(extVersion) ? (
+          <button type="button" className="btn accent sm" onClick={() => setPendingAction("manual")}>
+            <ArrowUpCircle />
+            Update extension (v{extVersion} → v{LATEST_EXTENSION_VERSION})
+          </button>
+        ) : extVersion ? (
           <span className="btn sm" style={{ pointerEvents: "none", color: "var(--green)" }}>
             <CheckCircle2 />
             Sync extension v{extVersion}

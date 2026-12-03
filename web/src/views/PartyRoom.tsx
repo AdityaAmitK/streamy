@@ -4,7 +4,7 @@ import { Empty, Modal, Notice, Switch } from "../components/ui";
 import { session, signIn } from "../lib/auth";
 import { DEFAULT_ICE_SERVERS } from "../lib/config";
 import { api, convex } from "../lib/convex";
-import { ExtensionBridge, extensionVersion, type ExtensionBridgeStatus, type OverlayAction } from "../lib/extension";
+import { ExtensionBridge, extensionVersion, isExtensionOutdated, type ExtensionBridgeStatus, type OverlayAction } from "../lib/extension";
 import { useConvexQuery, useLatest, useTicker, useTitle } from "../lib/hooks";
 import { detectMedia, formatClock, normalizeURL } from "../lib/media";
 import {
@@ -694,6 +694,7 @@ function Room({ code, name }: { code: string; name: string }) {
                 canControl={canControl}
                 code={code}
                 extensionInstalled={!!extVersion}
+                extensionOutdated={isExtensionOutdated(extVersion)}
                 extensionStatus={extStatus}
                 onOpenWithExtension={() => extBridgeRef.current?.openMedia(party.mediaUrl)}
                 onInstallExtension={() => setShowExtModal(true)}
@@ -775,7 +776,7 @@ function Room({ code, name }: { code: string; name: string }) {
         </Modal>
       )}
       <ExtensionInstallModal
-        open={showExtModal && !extVersion}
+        open={showExtModal && (!extVersion || isExtensionOutdated(extVersion))}
         actionLabel="Continue"
         onClose={() => {
           setShowExtModal(false);

@@ -2,6 +2,23 @@ import { Store } from "./store";
 import type { LocalEvent, PlayerAdapter } from "./party";
 
 export const EXTENSION_DOWNLOAD_URL = "/streamy-extension.zip";
+export const LATEST_EXTENSION_VERSION = "1.1.0";
+
+function compareVersions(a: string, b: string): number {
+  const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+export function isExtensionOutdated(installed: string | null): boolean {
+  if (!installed) return false;
+  return compareVersions(installed, LATEST_EXTENSION_VERSION) < 0;
+}
 
 export const extensionVersion = new Store<string | null>(
   typeof document !== "undefined" ? document.documentElement.dataset.streamyExtension ?? null : null,
