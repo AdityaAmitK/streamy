@@ -83,7 +83,7 @@ namespace Streamy
 
             _party.StateChanged += () => Dispatcher.Invoke(UpdatePartyUi);
             _party.OpenMediaRequested += (url) => Dispatcher.Invoke(() => OpenStreamingUrl(url));
-            _party.ApplyPlaybackRequested += (playing, pos, rate) => Dispatcher.Invoke(() => ApplyPartyPlayback(playing, pos, rate));
+            _party.ApplyPlaybackRequested += (playing, pos, rate, forceSeek) => Dispatcher.Invoke(() => ApplyPartyPlayback(playing, pos, rate, forceSeek));
 
             BuildSourcesSidebar();
             UpdateAccountFooter();
@@ -528,7 +528,7 @@ namespace Streamy
 
             stack.Children.Add(new TextBlock
             {
-                Text = "Streamy for Windows 0.8.0 · Native WPF + Microsoft Edge WebView2 (PlayReady + Widevine DRM)",
+                Text = "Streamy for Windows 0.9.0 · Native WPF + Microsoft Edge WebView2 (PlayReady + Widevine DRM)",
                 Foreground = (Brush)FindResource("TextSecondary"),
                 FontSize = 11.5,
             });
@@ -1027,9 +1027,9 @@ namespace Streamy
             }));
         }
 
-        private void ApplyPartyPlayback(bool playing, double pos, double rate)
+        private void ApplyPartyPlayback(bool playing, double pos, double rate, bool forceSeek)
         {
-            if (Math.Abs(_lastVideoPos - pos) > 1.2)
+            if (forceSeek && Math.Abs(_lastVideoPos - pos) > 0.6)
             {
                 SendPlayerCommand("seek", pos, local: false);
             }
@@ -1230,7 +1230,7 @@ namespace Streamy
                 var obj = new
                 {
                     updatedAt = now.ToString("o"),
-                    version = "0.8.0",
+                    version = "0.9.0",
                     peerId = _backend.DeviceId,
                     signedIn = _backend.IsSignedIn,
                     player = new
@@ -1247,6 +1247,9 @@ namespace Streamy
                     {
                         inParty = _party.IsInParty,
                         code = _party.Code ?? string.Empty,
+                        wsConnected = _party.WsConnected,
+                        clockOffsetMs = Math.Round(_party.ClockOffsetMs, 1),
+                        activeRate = Math.Round(_party.ActiveRate, 3),
                         isHost = _party.IsHost,
                         allowParticipantControl = _party.AllowParticipantControl,
                         stateVersion = _party.StateVersion,
