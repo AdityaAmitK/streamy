@@ -235,16 +235,25 @@ namespace Streamy
                 bmp.CacheOption = BitmapCacheOption.OnLoad;
                 if (decodeWidth > 0) bmp.DecodePixelWidth = decodeWidth;
                 bmp.EndInit();
+                // Local files decode synchronously (OnLoad), so they can be frozen right away. Remote images are
+                // still downloading here and must stay unfrozen until their download completes.
+                if (bmp.UriSource.IsFile && bmp.CanFreeze) bmp.Freeze();
                 return bmp;
             }
             catch { return null; }
         }
 
+        // Decoded, frozen service icons keyed by icon file, so re-renders don't re-read them from disk per card.
+        private static readonly Dictionary<string, ImageSource> ServiceIconCache = new Dictionary<string, ImageSource>(StringComparer.OrdinalIgnoreCase);
+
         private static ImageSource LoadServiceIcon(SourceDefinition src)
         {
-            if (src == null) return null;
+            if (src == null || string.IsNullOrEmpty(src.IconFile)) return null;
+            if (ServiceIconCache.TryGetValue(src.IconFile, out var cached)) return cached;
             var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets", "services", src.IconFile);
-            return File.Exists(path) ? LoadImage(path, 96) : null;
+            var icon = File.Exists(path) ? LoadImage(path, 96) : null;
+            ServiceIconCache[src.IconFile] = icon;
+            return icon;
         }
 
         private static Color TintFor(string serviceId)
@@ -255,10 +264,12 @@ namespace Streamy
         private static Brush PlaceholderBrush(string serviceId)
         {
             var c = TintFor(serviceId);
-            return new LinearGradientBrush(
+            var brush = new LinearGradientBrush(
                 Color.FromArgb(0xFF, (byte)(c.R * 0.55), (byte)(c.G * 0.55), (byte)(c.B * 0.55)),
                 Color.FromRgb(0x14, 0x15, 0x1B),
                 new Point(0, 0), new Point(1, 1));
+            brush.Freeze();
+            return brush;
         }
 
         private static Color AvatarColor(string seed)
@@ -360,8 +371,8 @@ namespace Streamy
 
             var header = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 12) };
             var arrows = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var prev = new Button { Content = "", Style = (Style)FindResource("IconButton"), Width = 28, Height = 28, FontSize = 11, ToolTip = "Scroll left" };
-            var next = new Button { Content = "", Style = (Style)FindResource("IconButton"), Width = 28, Height = 28, FontSize = 11, ToolTip = "Scroll right" };
+            var prev = new Button { Content = "", Style = (Style)FindResource("IconButton"), Width = 32, Height = 32, FontSize = 11, ToolTip = "Scroll left" };
+            var next = new Button { Content = "", Style = (Style)FindResource("IconButton"), Width = 32, Height = 32, FontSize = 11, ToolTip = "Scroll right" };
             AutomationProperties.SetName(prev, "Scroll " + title + " left");
             AutomationProperties.SetName(next, "Scroll " + title + " right");
             arrows.Children.Add(prev);
@@ -503,6 +514,10 @@ namespace Streamy
                 SyncStatusText.Text = _library.SyncStatus;
                 AccountAvatarText.FontFamily = (FontFamily)FindResource("TextFont");
                 AccountAvatarText.Text = Initials(name);
+                // Same identity colour as the Settings avatar (MakeAvatar).
+                AccountAvatar.Background = new SolidColorBrush(AvatarColor(name));
+                AccountAvatar.BorderThickness = new Thickness(0);
+                AccountAvatarText.Foreground = Brushes.White;
                 AccountActionButton.Style = (Style)FindResource("IconButton");
                 AccountActionButton.Width = 30;
                 AccountActionButton.Height = 30;
@@ -515,6 +530,9 @@ namespace Streamy
             {
                 AccountNameText.Text = "Not signed in";
                 SyncStatusText.Text = "Library stays on this PC";
+                AccountAvatar.Background = Res("BgControl");
+                AccountAvatar.BorderThickness = new Thickness(1);
+                AccountAvatarText.Foreground = Res("TextSecondary");
                 AccountAvatarText.FontFamily = (FontFamily)FindResource("IconFont");
                 AccountAvatarText.Text = "";
                 AccountActionButton.Style = (Style)FindResource("SecondaryButton");
@@ -554,7 +572,7 @@ namespace Streamy
         private void ShowSection(string section)
         {
             _activeSection = section;
-            DetailOverlay.Visibility = Visibility.Collapsed;
+            CloseDetailOverlay(restoreFocus: false);
             if (section == "player")
             {
                 LibraryHost.Visibility = Visibility.Collapsed;
@@ -770,11 +788,11 @@ namespace Streamy
             AutomationProperties.SetName(box, "Search movies and TV shows");
             Grid.SetColumn(box, 1);
             fieldGrid.Children.Add(box);
-            var placeholder = new TextBlock { Text = "Movies and TV shows", FontSize = 15, Foreground = Res("TextTertiary"), IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 0), Visibility = string.IsNullOrEmpty(_lastSearchQuery) ? Visibility.Visible : Visibility.Collapsed };
+            var placeholder = new TextBlock { Text = "Movies and TV shows", FontSize = 15, Foreground = Res("TextTertiary"), IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(2, 0, 10, 0), Visibility = string.IsNullOrEmpty(_lastSearchQuery) ? Visibility.Visible : Visibility.Collapsed };
             Grid.SetColumn(placeholder, 1);
             fieldGrid.Children.Add(placeholder);
             box.TextChanged += (s, e) => placeholder.Visibility = string.IsNullOrEmpty(box.Text) ? Visibility.Visible : Visibility.Collapsed;
-            var goBtn = new Button { Content = "Search", Style = (Style)FindResource("PrimaryButton"), MinHeight = 34 };
+            var goBtn = new Button { Content = "Search", Style = (Style)FindResource("PrimaryButton"), MinHeight = 34, Margin = new Thickness(8, 0, 0, 0) };
             Grid.SetColumn(goBtn, 2);
             fieldGrid.Children.Add(goBtn);
             field.Child = fieldGrid;
@@ -839,7 +857,7 @@ namespace Streamy
 
             int all = _library.Watchlist.Count;
             int unwatched = _library.Watchlist.Count(w => !w.IsWatched);
-            var filters = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 22) };
+            var filters = new WrapPanel { Margin = new Thickness(0, 4, 0, 14) };
             filters.Children.Add(MakeFilterButton("All  " + all, "all"));
             filters.Children.Add(MakeFilterButton("To watch  " + unwatched, "unwatched"));
             filters.Children.Add(MakeFilterButton("Watched  " + (all - unwatched), "watched"));
@@ -874,7 +892,7 @@ namespace Streamy
                 Content = label,
                 Style = (Style)FindResource("ChipButton"),
                 Tag = _watchlistFilter == key ? "active" : null,
-                Margin = new Thickness(0, 0, 8, 0),
+                Margin = new Thickness(0, 0, 8, 8),
             };
             btn.Click += (s, e) => { _watchlistFilter = key; RenderWatchlist(); };
             return btn;
@@ -986,10 +1004,15 @@ namespace Streamy
                 grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-                // In a narrow window the trailing control drops below the text instead of squeezing it.
+                // When the row's real width can't fit the trailing control beside ~220 DIP of text, the control
+                // drops below the text instead of squeezing it. Decided per row, so a small toggle stays inline
+                // while wider button groups stack.
                 void Arrange(double width)
                 {
-                    bool stack = width < 520;
+                    trailing.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                    double trailW = trailing.DesiredSize.Width - trailing.Margin.Left - trailing.Margin.Right;
+                    double leadW = lead != null ? lead.DesiredSize.Width : 0;
+                    bool stack = width - leadW - trailW - 16 < 220;
                     Grid.SetRow(trailing, stack ? 1 : 0);
                     Grid.SetColumn(trailing, stack ? 1 : 2);
                     trailing.Margin = stack ? new Thickness(0, 10, 0, 0) : new Thickness(16, 0, 0, 0);
@@ -1031,7 +1054,9 @@ namespace Streamy
         private void RenderSettings()
         {
             LibraryContent.Children.Clear();
-            var page = new StackPanel { MaxWidth = 760, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 0) };
+            // The page stretches to the real available width (capped at 760 by pageHost below, anchored left) so
+            // settings rows measure the space they actually have rather than their own content width.
+            var page = new StackPanel { HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 4, 0, 0) };
 
             // Account
             FrameworkElement accountRow;
@@ -1039,10 +1064,10 @@ namespace Streamy
             {
                 var name = _backend.CurrentUser?.Name;
                 var email = _backend.CurrentUser?.Email;
-                var btns = new StackPanel { Orientation = Orientation.Horizontal };
-                var syncBtn = new Button { Content = "Sync now", Style = (Style)FindResource("SecondaryButton"), Margin = new Thickness(0, 0, 8, 0) };
+                var btns = new WrapPanel();
+                var syncBtn = new Button { Content = "Sync now", Style = (Style)FindResource("SecondaryButton"), Margin = new Thickness(0, 3, 8, 3) };
                 syncBtn.Click += async (s, e) => await _library.SyncNowAsync(resetCursor: true);
-                var outBtn = new Button { Content = "Sign out", Style = (Style)FindResource("GhostButton") };
+                var outBtn = new Button { Content = "Sign out", Style = (Style)FindResource("GhostButton"), Margin = new Thickness(0, 3, 0, 3) };
                 outBtn.Click += (s, e) => _backend.SignOut();
                 btns.Children.Add(syncBtn);
                 btns.Children.Add(outBtn);
@@ -1071,10 +1096,10 @@ namespace Streamy
             adToggle.Checked += (s, e) => _adGuardEnabled = true;
             adToggle.Unchecked += (s, e) => _adGuardEnabled = false;
             page.Children.Add(MakeSettingsGroup("Playback",
-                MakeSettingsRow("", "Block ads in the player", "Uses AdGuard filters on streaming pages. Turn off if a service won't load.", adToggle)));
+                MakeSettingsRow("\uEA18", "Block ads in the player", "Uses AdGuard filters on streaming pages. Turn off if a service won't load.", adToggle)));
 
             // Discovery
-            var regionRow = new StackPanel { Orientation = Orientation.Horizontal };
+            var regionRow = new WrapPanel();
             foreach (var r in new[] { "IN", "US", "GB", "CA" })
             {
                 var code = r;
@@ -1083,7 +1108,7 @@ namespace Streamy
                     Content = code,
                     Style = (Style)FindResource("ChipButton"),
                     Tag = _region == code ? "active" : null,
-                    Margin = new Thickness(6, 0, 0, 0),
+                    Margin = new Thickness(0, 3, 6, 3),
                     Padding = new Thickness(12, 0, 12, 0),
                     ToolTip = RegionNames.TryGetValue(code, out var full) ? "Show what's streaming in " + full : null,
                 };
@@ -1111,7 +1136,11 @@ namespace Streamy
                 Margin = new Thickness(2, 0, 0, 0),
             });
 
-            LibraryContent.Children.Add(page);
+            var pageHost = new Grid();
+            pageHost.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MaxWidth = 760 });
+            pageHost.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            pageHost.Children.Add(page);
+            LibraryContent.Children.Add(pageHost);
         }
 
         // ============================================================
@@ -1352,9 +1381,7 @@ namespace Streamy
 
         private void ShowDetailOverlay()
         {
-            // Size the sheet to the space we actually have so text never collapses into a sliver.
-            DetailSheet.Width = Math.Max(280, Math.Min(640, MainArea.ActualWidth - 64));
-            DetailSheet.MaxHeight = Math.Max(300, MainArea.ActualHeight - 64);
+            SizeDetailSheet();
             if (DetailOverlay.Visibility != Visibility.Visible) _detailReturnFocus = Keyboard.FocusedElement;
             DetailOverlay.Visibility = Visibility.Visible;
             if (!MotionEnabled) return;
@@ -1367,15 +1394,28 @@ namespace Streamy
             scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.97, 1, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
         }
 
+        // Size the sheet to the window space we actually have (minus the scrim's 32 px padding) so text never
+        // collapses into a sliver. Runs on open and whenever the window resizes while the sheet is up.
+        private void SizeDetailSheet()
+        {
+            var root = (FrameworkElement)DetailOverlay.Parent;
+            DetailSheet.Width = Math.Max(280, Math.Min(640, root.ActualWidth - 64));
+            DetailSheet.MaxHeight = Math.Max(300, root.ActualHeight - 64);
+        }
+
+        private void DetailOverlay_SizeChanged(object sender, SizeChangedEventArgs e) => SizeDetailSheet();
+
         private IInputElement _detailReturnFocus;
 
-        private void CloseDetailOverlay()
+        // Every dismissal goes through here so _detailReturnFocus never goes stale. Navigating away
+        // (ShowSection, opening a stream) passes restoreFocus: false; focus follows the new view instead.
+        private void CloseDetailOverlay(bool restoreFocus = true)
         {
-            if (DetailOverlay.Visibility != Visibility.Visible) return;
-            DetailOverlay.Visibility = Visibility.Collapsed;
             var back = _detailReturnFocus as UIElement;
             _detailReturnFocus = null;
-            if (back != null && back.IsVisible) back.Focus();
+            if (DetailOverlay.Visibility != Visibility.Visible) return;
+            DetailOverlay.Visibility = Visibility.Collapsed;
+            if (restoreFocus && back != null && back.IsVisible) back.Focus();
         }
 
         private void DetailOverlay_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -1516,7 +1556,7 @@ namespace Streamy
                     };
                     playBtn.Click += (s, e) =>
                     {
-                        DetailOverlay.Visibility = Visibility.Collapsed;
+                        CloseDetailOverlay(restoreFocus: false);
                         OpenStreamingUrl(l.Url);
                     };
                     providersPanel.Children.Add(playBtn);
@@ -1553,32 +1593,60 @@ namespace Streamy
 
         private double _playbackBarHeight = 56;
 
-        // Below ~560 DIPs (e.g. 760 px window with sidebar + Watch Party drawer) the player keeps every command:
-        // browser navigation and zoom move into an overflow menu, and the seek track gets its own full-width row.
+        // The player keeps every command reachable at any width. One breakpoint (560 DIP) drives both bars, so
+        // a control never leaves a bar without the "More" overflow that holds it being visible:
+        //   < 560: browser navigation and zoom move into "More"; the seek track gets its own full-width row.
+        //   < 240: (760 px window with sidebar + Watch Party drawer, ~208 DIP) mute and the Watchlist toggle
+        //          also move into "More" and the ±10 buttons tighten, so both bars fit down to ~200 DIP.
         private void MainArea_SizeChanged(object sender, SizeChangedEventArgs e)
         {
             var w = MainArea.ActualWidth;
-            bool compactToolbar = w < 520;
-            PlayerNavGroup.Visibility = compactToolbar ? Visibility.Collapsed : Visibility.Visible;
-            PlayerMoreButton.Visibility = compactToolbar ? Visibility.Visible : Visibility.Collapsed;
+            bool compact = w < 560;
+            bool tight = w < 240;
+            PlayerNavGroup.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            PlayerMoreButton.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+            PlayerWatchlistButton.Visibility = tight ? Visibility.Collapsed : Visibility.Visible;
+            MoreWatchlistItem.Visibility = tight ? Visibility.Visible : Visibility.Collapsed;
+            BtnMute.Visibility = tight ? Visibility.Collapsed : Visibility.Visible;
+            MoreMuteItem.Visibility = tight ? Visibility.Visible : Visibility.Collapsed;
+            BtnBack10.Width = BtnFwd10.Width = compact ? 42 : 48;
+            BtnPlayPause.Margin = compact ? new Thickness(4, 0, 4, 0) : new Thickness(6, 0, 6, 0);
 
-            bool stacked = w < 560;
+            bool stacked = compact;
             int controlsRow = stacked ? 1 : 0;
             Grid.SetRow(PlaybackLeftGroup, controlsRow);
             Grid.SetRow(PlaybackRightGroup, controlsRow);
-            // Stacked: [seek track ........ time] on top, [−10 ▶ +10 ....... mute ⤢] below.
+            // Stacked: [seek track ........ time] on top, [−10 ▶ +10 ....... mute ⤢] below. The top row spans every
+            // column (time overlaid on the right, the track reserving room for it) so it never shares column
+            // widths with the controls row and the time readout can't clip.
+            _playbackStacked = stacked;
             Grid.SetColumn(PlaybackScrubber, stacked ? 0 : 1);
-            Grid.SetColumnSpan(PlaybackScrubber, stacked ? 3 : 1);
-            PlaybackScrubber.Margin = stacked ? new Thickness(4, 6, 10, 2) : new Thickness(14, 0, 12, 0);
+            Grid.SetColumnSpan(PlaybackScrubber, stacked ? 4 : 1);
             Grid.SetRow(PlaybackTimeText, 0);
-            Grid.SetColumn(PlaybackTimeText, stacked ? 3 : 2);
+            Grid.SetColumn(PlaybackTimeText, stacked ? 0 : 2);
+            Grid.SetColumnSpan(PlaybackTimeText, stacked ? 4 : 1);
             PlaybackTimeText.HorizontalAlignment = HorizontalAlignment.Right;
             PlaybackTimeText.Margin = stacked ? new Thickness(0, 6, 2, 2) : new Thickness(0, 0, 10, 0);
+            UpdateScrubberMargin();
             BtnZoom.Visibility = stacked ? Visibility.Collapsed : Visibility.Visible;
             _playbackBarHeight = stacked ? 84 : 56;
             if (!_isFullscreen) PlaybackBarRow.Height = new GridLength(_playbackBarHeight);
 
             LibraryContent.Margin = w < 640 ? new Thickness(18, 10, 14, 28) : new Thickness(28, 14, 24, 36);
+        }
+
+        private bool _playbackStacked;
+
+        private void UpdateScrubberMargin()
+        {
+            PlaybackScrubber.Margin = _playbackStacked
+                ? new Thickness(4, 6, PlaybackTimeText.ActualWidth + 14, 2)
+                : new Thickness(14, 0, 12, 0);
+        }
+
+        private void PlaybackTimeText_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (_playbackStacked && e.WidthChanged) UpdateScrubberMargin();
         }
 
         private void PlayerMore_Click(object sender, RoutedEventArgs e)
@@ -1866,6 +1934,8 @@ namespace Streamy
             BtnMute.ToolTip = muted ? "Unmute" : "Mute";
             BtnZoom.Content = zoom ? "" : "";
             BtnZoom.ToolTip = zoom ? "Fit video to window" : "Zoom to fill";
+            MoreMuteItem.Header = muted ? "Unmute" : "Mute";
+            MoreZoomItem.Header = zoom ? "Fit video to window" : "Zoom to fill";
             PlaybackTimeText.Text = FormatTime(pos) + " / " + FormatTime(dur);
             if (!_scrubberDragging)
             {
@@ -1924,6 +1994,7 @@ namespace Streamy
             PlayerWatchlistButton.Foreground = saved ? Res("SuccessBrush") : Res("TextSecondary");
             PlayerWatchlistButton.ToolTip = saved ? "In your Watchlist (click to remove)" : "Add to Watchlist";
             AutomationProperties.SetName(PlayerWatchlistButton, saved ? "Remove from Watchlist" : "Add to Watchlist");
+            MoreWatchlistItem.Header = saved ? "Remove from Watchlist" : "Add to Watchlist";
         }
 
         // Watch Party + Voice UI

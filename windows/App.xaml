@@ -367,8 +367,9 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
-                        <Grid Background="Transparent">
-                            <Border x:Name="Track" Width="40" Height="20" CornerRadius="10" Background="Transparent" BorderBrush="#7D8192" BorderThickness="1" HorizontalAlignment="Right">
+                        <!-- Transparent 32 px-tall hit area around the 20 px track -->
+                        <Grid Background="Transparent" MinHeight="32" MinWidth="44">
+                            <Border x:Name="Track" Width="40" Height="20" VerticalAlignment="Center" CornerRadius="10" Background="Transparent" BorderBrush="#7D8192" BorderThickness="1" HorizontalAlignment="Right">
                                 <Ellipse x:Name="Knob" Width="12" Height="12" Fill="#B8BBC7" HorizontalAlignment="Left" Margin="4,0,0,0" />
                             </Border>
                         </Grid>

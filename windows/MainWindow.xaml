@@ -63,14 +63,8 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Border Grid.Column="0" Width="32" Height="32" CornerRadius="16" Margin="0,0,10,0">
-                            <Border.Background>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                    <GradientStop Color="#2B6CFF" Offset="0" />
-                                    <GradientStop Color="#7C3AED" Offset="1" />
-                                </LinearGradientBrush>
-                            </Border.Background>
-                            <TextBlock x:Name="AccountAvatarText" Text="&#xE77B;" FontFamily="{StaticResource IconFont}" FontSize="13" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Border x:Name="AccountAvatar" Grid.Column="0" Width="32" Height="32" CornerRadius="16" Margin="0,0,10,0" Background="{StaticResource BgControl}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1">
+                            <TextBlock x:Name="AccountAvatarText" Text="&#xE77B;" FontFamily="{StaticResource IconFont}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
                             <TextBlock x:Name="AccountNameText" Text="Not signed in" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis" />
@@ -205,7 +199,9 @@
                                         <MenuItem Header="Forward" Click="PlayerForward_Click" />
                                         <MenuItem Header="Reload" Click="PlayerReload_Click" />
                                         <Separator />
-                                        <MenuItem Header="Zoom to fill / fit" Click="PlaybackZoom_Click" />
+                                        <MenuItem x:Name="MoreZoomItem" Header="Zoom to fill" Click="PlaybackZoom_Click" />
+                                        <MenuItem x:Name="MoreMuteItem" Header="Mute" Click="PlaybackMute_Click" Visibility="Collapsed" />
+                                        <MenuItem x:Name="MoreWatchlistItem" Header="Add to Watchlist" Click="PlayerWatchlist_Click" Visibility="Collapsed" />
                                     </ContextMenu>
                                 </Button.ContextMenu>
                             </Button>
@@ -257,7 +253,7 @@
                                 AutomationProperties.Name="Playback position"
                                 PreviewMouseLeftButtonDown="PlaybackScrubber_DragStart"
                                 PreviewMouseLeftButtonUp="PlaybackScrubber_DragEnd" />
-                        <TextBlock x:Name="PlaybackTimeText" Grid.Column="2" Text="0:00 / 0:00" Foreground="{StaticResource TextSecondary}" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0" />
+                        <TextBlock x:Name="PlaybackTimeText" Grid.Column="2" SizeChanged="PlaybackTimeText_SizeChanged" Text="0:00 / 0:00" Foreground="{StaticResource TextSecondary}" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0" />
                         <StackPanel x:Name="PlaybackRightGroup" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="BtnMute" Content="&#xE767;" Style="{StaticResource IconButton}" Click="PlaybackMute_Click" ToolTip="Mute" AutomationProperties.Name="Mute or unmute" />
                             <Button x:Name="BtnZoom" Content="&#xE8A3;" Style="{StaticResource IconButton}" Click="PlaybackZoom_Click" ToolTip="Zoom to fill" AutomationProperties.Name="Zoom to fill" />
@@ -266,18 +262,6 @@
                     </Grid>
                 </Border>
             </Grid>
-
-            <!-- Title detail sheet -->
-            <Border x:Name="DetailOverlay" Background="#D9050609" Visibility="Collapsed" Padding="32" MouseLeftButtonDown="DetailOverlay_MouseLeftButtonDown" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained">
-                <Border x:Name="DetailSheet" Background="#15161C" BorderBrush="#2A2C36" BorderThickness="1" CornerRadius="14" MaxWidth="640" VerticalAlignment="Center" HorizontalAlignment="Center" ClipToBounds="True">
-                    <Border.Effect>
-                        <DropShadowEffect BlurRadius="40" ShadowDepth="10" Opacity="0.55" Color="Black" />
-                    </Border.Effect>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-                        <StackPanel x:Name="DetailOverlayContent" />
-                    </ScrollViewer>
-                </Border>
-            </Border>
         </Grid>
 
         <!-- ============================== Watch Party drawer ============================== -->
@@ -314,7 +298,21 @@
                     </Grid>
                     <DockPanel LastChildFill="True">
                         <Button DockPanel.Dock="Right" Content="Join" Style="{StaticResource SecondaryButton}" MinHeight="36" Margin="8,0,0,0" Click="JoinParty_Click" />
-                        <TextBox x:Name="JoinCodeBox" Style="{StaticResource InputBox}" MinHeight="36" FontSize="14" FontFamily="Cascadia Mono, Consolas" CharacterCasing="Upper" AutomationProperties.Name="Room code" />
+                        <Grid>
+                            <TextBox x:Name="JoinCodeBox" Style="{StaticResource InputBox}" MinHeight="36" FontSize="14" FontFamily="Cascadia Mono, Consolas" CharacterCasing="Upper" AutomationProperties.Name="Room code" />
+                            <TextBlock Text="Room code" Foreground="{StaticResource TextTertiary}" FontSize="13" IsHitTestVisible="False" VerticalAlignment="Center" Margin="13,0,8,0" TextTrimming="CharacterEllipsis">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text, ElementName=JoinCodeBox}" Value="">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
                     </DockPanel>
                     <TextBlock x:Name="PartyErrorText" Foreground="{StaticResource DangerBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0" />
                 </StackPanel>
@@ -399,6 +397,18 @@
                     </Border>
                 </DockPanel>
             </DockPanel>
+        </Border>
+
+        <!-- Title detail sheet: a window-level modal whose scrim covers the sidebar and Watch Party drawer too -->
+        <Border x:Name="DetailOverlay" Grid.Column="0" Grid.ColumnSpan="3" Panel.ZIndex="100" Background="#D9050609" Visibility="Collapsed" Padding="32" SizeChanged="DetailOverlay_SizeChanged" MouseLeftButtonDown="DetailOverlay_MouseLeftButtonDown" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained">
+            <Border x:Name="DetailSheet" Background="#15161C" BorderBrush="#2A2C36" BorderThickness="1" CornerRadius="14" MaxWidth="640" VerticalAlignment="Center" HorizontalAlignment="Center" ClipToBounds="True">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="40" ShadowDepth="10" Opacity="0.55" Color="Black" />
+                </Border.Effect>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <StackPanel x:Name="DetailOverlayContent" />
+                </ScrollViewer>
+            </Border>
         </Border>
     </Grid>
 </Window>
