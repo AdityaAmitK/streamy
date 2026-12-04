@@ -32,7 +32,7 @@
     <Content Include="..\Resources\AdGuard\adguard-scriptlets.js" Link="vendor\AdGuard\adguard-scriptlets.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Resources\SonyLIV\google-ima3.js" Link="vendor\SonyLIV\google-ima3.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Resources\SonyLIV\LICENSE.adguard" Link="vendor\SonyLIV\LICENSE.adguard" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="..\extension\netflix-seek.js" Link="vendor\netflix-seek.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="vendor\netflix-seek.js" Link="vendor\netflix-seek.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\web\public\services\*.png" Link="assets\services\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
