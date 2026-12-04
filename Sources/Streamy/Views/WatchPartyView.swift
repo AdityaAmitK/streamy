@@ -464,9 +464,14 @@ struct WatchPartyView: View {
     private var voiceBar: some View {
         HStack(spacing: 10) {
             if store.voice.isJoined {
-                Label("Voice Connected", systemImage: "waveform")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Voice Connected", systemImage: "waveform")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.green)
+                    if let err = store.voice.error {
+                        Text(err).font(.caption2).foregroundStyle(.orange).lineLimit(1)
+                    }
+                }
                 Spacer()
                 Button {
                     Task { await store.toggleMute() }

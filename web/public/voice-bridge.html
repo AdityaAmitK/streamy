@@ -106,7 +106,7 @@
 
   // MARK: Speaking indicator
 
-  function makeMeter(mediaStream, ownsStream) {
+  function makeMeter(mediaStream) {
     if (!context) return null;
     try {
       var source = context.createMediaStreamSource(mediaStream);
@@ -118,9 +118,6 @@
       return {
         stop: function () {
           try { source.disconnect(); } catch (e) {}
-          if (ownsStream) {
-            try { mediaStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
-          }
         },
         level: function () {
           analyser.getByteTimeDomainData(data);
@@ -130,9 +127,6 @@
         }
       };
     } catch (e) {
-      if (ownsStream) {
-        try { mediaStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e2) {}
-      }
       return null;
     }
   }
@@ -167,11 +161,21 @@
       post({ type: "speaking", peerId: myPeerId, speaking: speaking });
     }
     peers.forEach(function (peer) {
-      var next = !!peer.meter && loud(peer.id, peer.meter.level(), now);
-      if (next !== peer.speaking) {
-        peer.speaking = next;
-        changed = true;
-        post({ type: "speaking", peerId: peer.id, speaking: next });
+      if (peer.pc && peer.pc.getStats) {
+        peer.pc.getStats().then(function (stats) {
+          var level = 0;
+          stats.forEach(function (report) {
+            if (report.type === "inbound-rtp" && report.kind === "audio" && typeof report.audioLevel === "number") {
+              level = Math.max(level, report.audioLevel);
+            }
+          });
+          var next = loud(peer.id, level, Date.now());
+          if (next !== peer.speaking) {
+            peer.speaking = next;
+            post({ type: "speaking", peerId: peer.id, speaking: next });
+            publish();
+          }
+        }).catch(function () {});
       }
     });
     if (changed) publish();
@@ -214,10 +218,6 @@
         event.track.onunmute = function () { startPlayback(audio); };
       }
       startPlayback(audio);
-      if (peer.meter) peer.meter.stop();
-      // Clone the track for WebAudio metering so WebKit's AudioContext never silences the <audio> element's live track.
-      var meterStream = event.track && event.track.clone ? new MediaStream([event.track.clone()]) : null;
-      peer.meter = meterStream ? makeMeter(meterStream, true) : null;
     };
     pc.onconnectionstatechange = function () {
       var connectionState = pc.connectionState;
