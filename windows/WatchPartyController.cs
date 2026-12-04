@@ -161,32 +161,12 @@ namespace Streamy
                 return;
             }
 
-            // While playing: hard seek only if drift > 2.2s; otherwise smoothly nudge playbackRate (0.95x - 1.05x)
-            // so Prime Video doesn't suffer DRM keyframe rebuffer stalls!
-            if (absDrift > 2.2)
+            // Only hard-seek if drift exceeds 1.5s; never alter playbackRate away from the room's rate.
+            if (absDrift > 1.5)
             {
-                _nudgedRate = 0;
                 _suppressLocalUntil = DateTime.UtcNow.AddSeconds(2.0);
                 _suppressSeekUntil = DateTime.UtcNow.AddSeconds(3.5);
                 ApplyPlaybackRequested?.Invoke(true, targetPos, PlaybackRate, true);
-            }
-            else if (absDrift > 0.35)
-            {
-                double baseRate = PlaybackRate > 0 ? PlaybackRate : 1.0;
-                double step = absDrift > 1.0 ? 0.05 : 0.03;
-                double desired = drift < 0 ? Math.Min(1.15, baseRate + step) : Math.Max(0.85, baseRate - step);
-                if (Math.Abs(_nudgedRate - desired) > 0.005)
-                {
-                    _nudgedRate = desired;
-                    _suppressLocalUntil = DateTime.UtcNow.AddSeconds(1.0);
-                    ApplyPlaybackRequested?.Invoke(true, targetPos, desired, false);
-                }
-            }
-            else if (_nudgedRate > 0 && absDrift < 0.15)
-            {
-                _nudgedRate = 0;
-                _suppressLocalUntil = DateTime.UtcNow.AddSeconds(1.0);
-                ApplyPlaybackRequested?.Invoke(true, targetPos, PlaybackRate, false);
             }
         }
 
