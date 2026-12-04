@@ -32,8 +32,13 @@ namespace Streamy
         private string _watchlistFilter = "all";
         private string _currentPlayerUrl;
         private string _currentPlayerTitle;
+        private string _activeVideoFrameId;
         private double _lastVideoPos;
+        private double _lastVideoDuration;
         private bool _lastVideoPlaying;
+        private bool _lastVideoMuted;
+        private bool _lastVideoZoom;
+        private bool _scrubberDragging;
         private bool _isFullscreen;
         private WindowState _savedWindowState;
         private WindowStyle _savedWindowStyle;
@@ -518,7 +523,7 @@ namespace Streamy
 
             stack.Children.Add(new TextBlock
             {
-                Text = "Streamy for Windows 0.4.0 · Native WPF + Microsoft Edge WebView2 (PlayReady + Widevine DRM)",
+                Text = "Streamy for Windows 0.5.0 · Native WPF + Microsoft Edge WebView2 (PlayReady + Widevine DRM)",
                 Foreground = (Brush)FindResource("TextSecondary"),
                 FontSize = 11.5,
             });
@@ -950,17 +955,26 @@ namespace Streamy
                 }
                 else if (channel == "state" && root.TryGetProperty("payload", out var st) && st.ValueKind == JsonValueKind.Object)
                 {
+                    var frameId = root.TryGetProperty("frameId", out var fid) && fid.ValueKind == JsonValueKind.String ? fid.GetString() : null;
                     var pageTitle = root.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : core.DocumentTitle;
                     var type = st.TryGetProperty("type", out var tp) ? tp.GetString() : null;
+                    var hasVideo = st.TryGetProperty("hasVideo", out var hv) && hv.ValueKind == JsonValueKind.True;
                     var ready = st.TryGetProperty("ready", out var rdy) && rdy.ValueKind == JsonValueKind.True;
                     var pos = st.TryGetProperty("currentTime", out var ct) && ct.TryGetDouble(out var ctv) ? ctv : 0;
                     var dur = st.TryGetProperty("duration", out var d) && d.TryGetDouble(out var dv) ? dv : 0;
                     var paused = !st.TryGetProperty("paused", out var p) || p.ValueKind != JsonValueKind.False;
+                    var muted = st.TryGetProperty("muted", out var mt) && mt.ValueKind == JsonValueKind.True;
+                    var zoom = st.TryGetProperty("zoomToFill", out var zm) && zm.ValueKind == JsonValueKind.True;
                     var rate = st.TryGetProperty("playbackRate", out var r) && r.TryGetDouble(out var rv) ? rv : 1.0;
                     var ad = st.TryGetProperty("ad", out var a) && a.ValueKind == JsonValueKind.True;
 
+                    if (hasVideo && !string.IsNullOrEmpty(frameId)) _activeVideoFrameId = frameId;
                     _lastVideoPos = pos;
+                    _lastVideoDuration = dur;
                     _lastVideoPlaying = !paused;
+                    _lastVideoMuted = muted;
+                    _lastVideoZoom = zoom;
+                    UpdatePlaybackBar(hasVideo, pos, dur, !paused, muted, zoom);
 
                     var src = Routes.FindSource(pageUrl);
                     if (!ad && src != null && dur > 30)
@@ -984,19 +998,56 @@ namespace Streamy
             catch { }
         }
 
-        private void ApplyPartyPlayback(bool playing, double pos, double rate)
+        private void SendPlayerCommand(string action, double? value = null, bool local = true)
         {
             var core = PlayerWebView?.CoreWebView2;
             if (core == null) return;
+            var commandId = local ? null : Guid.NewGuid().ToString("N");
+            core.PostWebMessageAsJson(JsonSerializer.Serialize(new
+            {
+                channel = "control",
+                action,
+                value,
+                commandId,
+                local,
+                targetFrameId = _activeVideoFrameId,
+            }));
+        }
+
+        private void ApplyPartyPlayback(bool playing, double pos, double rate)
+        {
             if (Math.Abs(_lastVideoPos - pos) > 1.2)
             {
-                core.PostWebMessageAsJson(JsonSerializer.Serialize(new { channel = "control", action = "seek", value = pos }));
+                SendPlayerCommand("seek", pos, local: false);
             }
-            core.PostWebMessageAsJson(JsonSerializer.Serialize(new { channel = "control", action = playing ? "play" : "pause" }));
+            SendPlayerCommand(playing ? "play" : "pause", null, local: false);
             if (rate >= 0.25 && rate <= 4.0)
             {
-                core.PostWebMessageAsJson(JsonSerializer.Serialize(new { channel = "control", action = "rate", value = rate }));
+                SendPlayerCommand("rate", rate, local: false);
             }
+        }
+
+        private void UpdatePlaybackBar(bool hasVideo, double pos, double dur, bool playing, bool muted, bool zoom)
+        {
+            BtnPlayPause.Content = playing ? "⏸ Pause" : "▶ Play";
+            BtnMute.Content = muted ? "🔇" : "🔊";
+            BtnZoom.Content = zoom ? "Fit" : "Fill";
+            PlaybackTimeText.Text = FormatTime(pos) + " / " + FormatTime(dur);
+            if (!_scrubberDragging)
+            {
+                PlaybackScrubber.Maximum = dur > 0 ? dur : 1;
+                PlaybackScrubber.Value = dur > 0 ? Math.Min(Math.Max(0, pos), dur) : 0;
+            }
+            PlaybackScrubber.IsEnabled = hasVideo && dur > 0;
+        }
+
+        private static string FormatTime(double sec)
+        {
+            if (double.IsNaN(sec) || double.IsInfinity(sec) || sec < 0) sec = 0;
+            var ts = TimeSpan.FromSeconds(sec);
+            return ts.TotalHours >= 1
+                ? string.Format("{0}:{1:D2}:{2:D2}", (int)ts.TotalHours, ts.Minutes, ts.Seconds)
+                : string.Format("{0}:{1:D2}", ts.Minutes, ts.Seconds);
         }
 
         private void ToggleFullscreen(bool fullscreen)
@@ -1012,6 +1063,8 @@ namespace Streamy
                 SidebarColumn.Width = new GridLength(0);
                 PlayerToolbar.Visibility = Visibility.Collapsed;
                 PlayerToolbarRow.Height = new GridLength(0);
+                PlaybackBar.Visibility = Visibility.Collapsed;
+                PlaybackBarRow.Height = new GridLength(0);
                 WindowStyle = WindowStyle.None;
                 ResizeMode = ResizeMode.NoResize;
                 WindowState = WindowState.Maximized;
@@ -1025,6 +1078,8 @@ namespace Streamy
                 SidebarColumn.Width = new GridLength(_sidebarVisible ? 228 : 0);
                 PlayerToolbar.Visibility = Visibility.Visible;
                 PlayerToolbarRow.Height = new GridLength(44);
+                PlaybackBar.Visibility = Visibility.Visible;
+                PlaybackBarRow.Height = new GridLength(48);
             }
         }
 
@@ -1166,17 +1221,17 @@ namespace Streamy
             {
                 if (e.Key == Key.P)
                 {
-                    PlayerWebView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { channel = "control", action = _lastVideoPlaying ? "pause" : "play" }));
+                    SendPlayerCommand(_lastVideoPlaying ? "pause" : "play", null, local: true);
                     e.Handled = true;
                 }
                 else if (e.Key == Key.Left)
                 {
-                    PlayerWebView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { channel = "control", action = "seek", value = Math.Max(0, _lastVideoPos - 10) }));
+                    SendPlayerCommand("seek", Math.Max(0, _lastVideoPos - 10), local: true);
                     e.Handled = true;
                 }
                 else if (e.Key == Key.Right)
                 {
-                    PlayerWebView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { channel = "control", action = "seek", value = _lastVideoPos + 10 }));
+                    SendPlayerCommand("seek", _lastVideoPos + 10, local: true);
                     e.Handled = true;
                 }
             }
@@ -1243,6 +1298,19 @@ namespace Streamy
         }
 
         private void PlayerReload_Click(object sender, RoutedEventArgs e) => PlayerWebView?.CoreWebView2?.Reload();
+
+        private void PlaybackPlayPause_Click(object sender, RoutedEventArgs e) => SendPlayerCommand(_lastVideoPlaying ? "pause" : "play", null, local: true);
+        private void PlaybackBack10_Click(object sender, RoutedEventArgs e) => SendPlayerCommand("seek", Math.Max(0, _lastVideoPos - 10), local: true);
+        private void PlaybackFwd10_Click(object sender, RoutedEventArgs e) => SendPlayerCommand("seek", _lastVideoPos + 10, local: true);
+        private void PlaybackMute_Click(object sender, RoutedEventArgs e) => SendPlayerCommand("mute", null, local: true);
+        private void PlaybackZoom_Click(object sender, RoutedEventArgs e) => SendPlayerCommand("zoom", null, local: true);
+        private void PlaybackFullscreen_Click(object sender, RoutedEventArgs e) => ToggleFullscreen(!_isFullscreen);
+        private void PlaybackScrubber_DragStart(object sender, MouseButtonEventArgs e) => _scrubberDragging = true;
+        private void PlaybackScrubber_DragEnd(object sender, MouseButtonEventArgs e)
+        {
+            _scrubberDragging = false;
+            if (_lastVideoDuration > 0) SendPlayerCommand("seek", PlaybackScrubber.Value, local: true);
+        }
 
         private void PlayerWatchlist_Click(object sender, RoutedEventArgs e)
         {

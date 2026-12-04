@@ -345,8 +345,13 @@ namespace Streamy
                     StateVersion = svl;
                     _lastAppliedVersion = Math.Max(_lastAppliedVersion, svl);
                 }
+                if (!string.IsNullOrEmpty(Error)) { Error = null; StateChanged?.Invoke(); }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Error = "Sync failed: " + ex.Message;
+                StateChanged?.Invoke();
+            }
         }
 
         private void StartPolling()
@@ -482,11 +487,17 @@ namespace Streamy
                     var kind = s.TryGetProperty("kind", out var kp) ? kp.GetString() : null;
                     var payload = s.TryGetProperty("payload", out var pp) ? pp.GetString() : string.Empty;
                     if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(from) || string.IsNullOrEmpty(kind)) continue;
-                    if (_processedSignals.Add(id))
+                    if (_processedSignals.Contains(id))
                     {
-                        await _voice.HandleIncomingSignalAsync(id, from, kind, payload);
+                        ackIds.Add(id);
+                        continue;
                     }
-                    ackIds.Add(id);
+                    bool handled = await _voice.HandleIncomingSignalAsync(id, from, kind, payload);
+                    if (handled)
+                    {
+                        _processedSignals.Add(id);
+                        ackIds.Add(id);
+                    }
                 }
                 if (ackIds.Count > 0)
                 {

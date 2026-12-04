@@ -161,7 +161,7 @@ namespace Streamy
             }
             else if (source.Id == "primevideo")
             {
-                int route = Array.FindIndex(parts, p => p == "detail" || p == "dp");
+                int route = Array.FindIndex(parts, p => p == "detail" || p == "dp" || p == "watch");
                 if (route >= 0)
                 {
                     int tracking = -1;

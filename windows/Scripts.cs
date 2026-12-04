@@ -4,8 +4,10 @@ namespace Streamy
     {
         public const string PlayerBridgeScript = @"
 (() => {
-  if (window !== window.top || window.__streamyPlayerBridge) return;
+  if (window.__streamyPlayerBridge) return;
   window.__streamyPlayerBridge = true;
+  const isTop = window === window.top;
+  const frameId = Math.random().toString(36).slice(2);
 
   const adSelectors = {
     prime: '.atvwebplayersdk-adtimeindicator-text, .atvwebplayersdk-ad-timer, .atvwebplayersdk-adinfo',
@@ -37,6 +39,7 @@ namespace Streamy
 
   let hasNetflixSeek = false;
   let payloadApplied = false;
+  let zoomToFill = false;
   let video;
   let waiting = false;
   let wasAd = false;
@@ -69,6 +72,7 @@ namespace Streamy
     if (next !== video) {
       remote.clear();
       waiting = false;
+      if (next && zoomToFill) next.style.objectFit = 'cover';
     }
     video = next;
     return video;
@@ -76,12 +80,16 @@ namespace Streamy
 
   function sendState(payload) {
     try {
-      window.chrome.webview.postMessage({ channel: 'state', url: location.href, title: document.title, payload });
+      let topHref = location.href;
+      try { if (!isTop && window.top && window.top.location.href) topHref = window.top.location.href; } catch {}
+      window.chrome.webview.postMessage({ channel: 'state', frameId, isTop, url: topHref, title: document.title, payload });
     } catch {}
   }
 
   function report(action) {
     const target = findVideo();
+    // Subframes only report when they actually own a video element so they don't overwrite the top frame's state.
+    if (!isTop && !target) return;
     const ad = isAdPlaying();
     const duration = target && Number.isFinite(target.duration) ? target.duration : 0;
     if (ad || ad !== wasAd) {
@@ -107,7 +115,9 @@ namespace Streamy
       currentTime: target?.currentTime ?? 0,
       duration,
       paused: target?.paused ?? true,
+      muted: target?.muted ?? false,
       playbackRate: target?.playbackRate ?? 1,
+      zoomToFill,
       ad,
       adPlaying: ad,
       buffering: !!target && !target.ended && (target.seeking ||
@@ -168,15 +178,33 @@ namespace Streamy
       return;
     }
     if (msg.channel !== 'control') return;
-    const { action, value, commandId } = msg;
+    if (msg.targetFrameId && msg.targetFrameId !== frameId) return;
+
+    const { action, value, commandId, local } = msg;
+    const isLocal = local === true;
     const result = (ok, reason, error) => {
       if (commandId !== undefined) sendState({ type: 'SYNC_RESULT', action, commandId, ok, reason, error });
     };
-    const expect = (number = 0) => remote.set(action, { value: number, expires: performance.now() + 2000 });
+    // Only remote party sync commands suppress their own echo; local toolbar/shortcut actions MUST emit MEDIA_EVENT.
+    const expect = (number = 0) => {
+      if (!isLocal) remote.set(action, { value: number, expires: performance.now() + 2000 });
+    };
+
     let cancelNetflixSeekAck;
     try {
       const target = findVideo();
       if (!target) return result(false, 'not_ready');
+      if (action === 'mute') {
+        target.muted = !target.muted;
+        report();
+        return result(true);
+      }
+      if (action === 'zoom') {
+        zoomToFill = !zoomToFill;
+        target.style.objectFit = zoomToFill ? 'cover' : 'contain';
+        report();
+        return result(true);
+      }
       if (isAdPlaying()) return result(false, 'ad_playing');
       if (action === 'play' && target.paused) {
         expect();
@@ -185,9 +213,9 @@ namespace Streamy
         expect();
         target.pause();
       } else if (action === 'seek' && value !== undefined) {
-        const seconds = Number.isFinite(target.duration) ? Math.min(value, target.duration) : value;
+        const seconds = Number.isFinite(target.duration) ? Math.min(Math.max(0, value), target.duration) : Math.max(0, value);
         if (Math.abs(target.currentTime - seconds) < 0.001) return result(true);
-        suppressSeekBounceUntil = performance.now() + 750;
+        if (!isLocal) suppressSeekBounceUntil = performance.now() + 750;
         expect(seconds);
         if (hasNetflixSeek) {
           if (commandId !== undefined) {
@@ -227,13 +255,15 @@ namespace Streamy
     }
   });
 
-  const announceReady = () => {
-    if (!payloadApplied) {
-      try { window.chrome.webview.postMessage({ channel: 'ready', url: location.href }); } catch {}
-    }
-  };
-  announceReady();
-  document.addEventListener('DOMContentLoaded', announceReady, { once: true });
+  if (isTop) {
+    const announceReady = () => {
+      if (!payloadApplied) {
+        try { window.chrome.webview.postMessage({ channel: 'ready', url: location.href }); } catch {}
+      }
+    };
+    announceReady();
+    document.addEventListener('DOMContentLoaded', announceReady, { once: true });
+  }
 })();
 ";
     }

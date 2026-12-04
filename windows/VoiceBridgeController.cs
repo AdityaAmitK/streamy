@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
@@ -20,11 +22,28 @@ namespace Streamy
       try { window.chrome.webview.postMessage(msg); } catch {}
     }
   };
+  window.__streamyDeliverSignal = async (signal) => {
+    try {
+      const bridge = window.streamyVoice || window.__streamyVoice;
+      if (!bridge || typeof bridge.handleSignal !== 'function') {
+        window.chrome.webview.postMessage({ type: 'signalAck', id: signal.id, ok: false });
+        return;
+      }
+      const reply = await bridge.handleSignal(signal);
+      const ok = reply === true || (reply && reply.ok === true);
+      window.chrome.webview.postMessage({ type: 'signalAck', id: signal.id, ok: !!ok });
+    } catch (e) {
+      window.chrome.webview.postMessage({ type: 'signalAck', id: signal.id, ok: false });
+    }
+  };
 })();
 ";
 
         private readonly WebView2 _webView;
+        private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> _pendingAcks =
+            new ConcurrentDictionary<string, TaskCompletionSource<bool>>(StringComparer.Ordinal);
         private CoreWebView2Environment _env;
+        private CancellationTokenSource _readyTimeoutCts;
         private bool _initialized;
         private bool _isReady;
         private bool _wantsJoin;
@@ -58,15 +77,18 @@ namespace Streamy
             _dispatchedJoin = false;
             StateChanged?.Invoke();
 
+            StartReadyTimeout();
             await EnsureReadyAsync();
             if (_isReady && _wantsJoin)
             {
+                CancelReadyTimeout();
                 DispatchJoinOnce();
             }
         }
 
         public void Leave(bool notify = true)
         {
+            CancelReadyTimeout();
             bool wasJoined = IsJoined;
             _wantsJoin = false;
             IsJoining = false;
@@ -75,6 +97,10 @@ namespace Streamy
             IsDeafened = false;
             _dispatchedJoin = false;
             SpeakingPeers.Clear();
+            foreach (var kv in _pendingAcks)
+            {
+                if (_pendingAcks.TryRemove(kv.Key, out var tcs)) tcs.TrySetResult(false);
+            }
             EvalCall("leave", null);
             StateChanged?.Invoke();
             if (wasJoined && notify) JoinedChanged?.Invoke(false);
@@ -103,17 +129,49 @@ namespace Streamy
         public async Task<bool> HandleIncomingSignalAsync(string id, string fromPeerId, string kind, string payload)
         {
             if (!_isReady || !IsJoined || _webView?.CoreWebView2 == null) return false;
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _pendingAcks[id] = tcs;
             try
             {
                 var sigJson = JsonSerializer.Serialize(new { id, fromPeerId, kind, payload });
-                var script = "window.__streamyVoice ? window.__streamyVoice.handleSignal(" + sigJson + ") : false;";
+                var script = "window.__streamyDeliverSignal && window.__streamyDeliverSignal(" + sigJson + ");";
                 await _webView.CoreWebView2.ExecuteScriptAsync(script);
-                return true;
+                var finished = await Task.WhenAny(tcs.Task, Task.Delay(3500));
+                if (finished == tcs.Task) return await tcs.Task;
+                return false;
             }
             catch
             {
                 return false;
             }
+            finally
+            {
+                _pendingAcks.TryRemove(id, out _);
+            }
+        }
+
+        private void StartReadyTimeout()
+        {
+            CancelReadyTimeout();
+            _readyTimeoutCts = new CancellationTokenSource();
+            var token = _readyTimeoutCts.Token;
+            _ = Task.Run(async () =>
+            {
+                try { await Task.Delay(10000, token); } catch { return; }
+                if (!token.IsCancellationRequested && !_isReady && _wantsJoin)
+                {
+                    IsJoining = false;
+                    _wantsJoin = false;
+                    Error = "Voice bridge timed out. Check your connection and try again.";
+                    StateChanged?.Invoke();
+                }
+            }, token);
+        }
+
+        private void CancelReadyTimeout()
+        {
+            try { _readyTimeoutCts?.Cancel(); } catch { }
+            _readyTimeoutCts = null;
         }
 
         private async Task EnsureReadyAsync()
@@ -154,6 +212,18 @@ namespace Streamy
                     }
                 };
 
+                core.NavigationCompleted += (s, e) =>
+                {
+                    if (!e.IsSuccess && _wantsJoin && !_isReady)
+                    {
+                        CancelReadyTimeout();
+                        IsJoining = false;
+                        _wantsJoin = false;
+                        Error = "Voice bridge unreachable (" + e.WebErrorStatus + ").";
+                        StateChanged?.Invoke();
+                    }
+                };
+
                 core.WebMessageReceived += (s, e) => HandleBridgeMessage(e.WebMessageAsJson);
 
                 _initialized = true;
@@ -161,6 +231,7 @@ namespace Streamy
             }
             catch (Exception ex)
             {
+                CancelReadyTimeout();
                 IsJoining = false;
                 _wantsJoin = false;
                 Error = "Voice bridge failed: " + ex.Message;
@@ -199,8 +270,20 @@ namespace Streamy
                 var root = doc.RootElement;
                 var type = root.TryGetProperty("type", out var tp) ? tp.GetString() : null;
 
+                if (type == "signalAck")
+                {
+                    var id = root.TryGetProperty("id", out var idp) ? idp.GetString() : null;
+                    var ok = root.TryGetProperty("ok", out var okp) && okp.ValueKind == JsonValueKind.True;
+                    if (!string.IsNullOrEmpty(id) && _pendingAcks.TryRemove(id, out var tcs))
+                    {
+                        tcs.TrySetResult(ok);
+                    }
+                    return;
+                }
+
                 if (type == "ready")
                 {
+                    CancelReadyTimeout();
                     _isReady = true;
                     if (_wantsJoin) DispatchJoinOnce();
                 }
