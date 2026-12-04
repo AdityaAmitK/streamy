@@ -164,11 +164,6 @@ namespace Streamy
                     IsJoining = false;
                     _wantsJoin = false;
                     Error = "Voice bridge timed out. Check your connection and try again.";
-                    if (root.TryGetProperty("peers", out var peersProp) && peersProp.ValueKind == JsonValueKind.Object)
-                    {
-                        PeersRawJson = peersProp.GetRawText();
-                    }
-
                     StateChanged?.Invoke();
                 }
             }, token);
@@ -226,12 +221,7 @@ namespace Streamy
                         IsJoining = false;
                         _wantsJoin = false;
                         Error = "Voice bridge unreachable (" + e.WebErrorStatus + ").";
-                        if (root.TryGetProperty("peers", out var peersProp) && peersProp.ValueKind == JsonValueKind.Object)
-                    {
-                        PeersRawJson = peersProp.GetRawText();
-                    }
-
-                    StateChanged?.Invoke();
+                        StateChanged?.Invoke();
                     }
                 };
 
