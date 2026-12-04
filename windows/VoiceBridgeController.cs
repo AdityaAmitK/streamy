@@ -129,14 +129,24 @@ namespace Streamy
 
         public async Task<bool> HandleIncomingSignalAsync(string id, string fromPeerId, string kind, string payload)
         {
-            if (!_isReady || !IsJoined || _webView?.CoreWebView2 == null) return false;
+            if (!_isReady || !IsJoined || _webView == null) return false;
             var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _pendingAcks[id] = tcs;
             try
             {
                 var sigJson = JsonSerializer.Serialize(new { id, fromPeerId, kind, payload });
                 var script = "window.__streamyDeliverSignal && window.__streamyDeliverSignal(" + sigJson + ");";
-                await _webView.CoreWebView2.ExecuteScriptAsync(script);
+                await _webView.Dispatcher.InvokeAsync(async () =>
+                {
+                    if (_webView.CoreWebView2 != null)
+                    {
+                        await _webView.CoreWebView2.ExecuteScriptAsync(script);
+                    }
+                    else
+                    {
+                        tcs.TrySetResult(false);
+                    }
+                }).Task.Unwrap();
                 var finished = await Task.WhenAny(tcs.Task, Task.Delay(3500));
                 if (finished == tcs.Task) return await tcs.Task;
                 return false;
@@ -257,10 +267,16 @@ namespace Streamy
 
         private void EvalCall(string method, object arg)
         {
-            var core = _webView?.CoreWebView2;
-            if (core == null) return;
+            if (_webView == null) return;
             var argJson = arg == null ? string.Empty : JsonSerializer.Serialize(arg);
-            _ = core.ExecuteScriptAsync("window.__streamyVoice && window.__streamyVoice." + method + "(" + argJson + ");");
+            var script = "window.__streamyVoice && window.__streamyVoice." + method + "(" + argJson + ");";
+            void Run()
+            {
+                var core = _webView.CoreWebView2;
+                if (core != null) _ = core.ExecuteScriptAsync(script);
+            }
+            if (_webView.Dispatcher.CheckAccess()) Run();
+            else _ = _webView.Dispatcher.BeginInvoke(new Action(Run));
         }
 
         private void HandleBridgeMessage(string json)

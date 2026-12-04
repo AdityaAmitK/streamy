@@ -528,7 +528,7 @@ namespace Streamy
 
             stack.Children.Add(new TextBlock
             {
-                Text = "Streamy for Windows 0.6.0 · Native WPF + Microsoft Edge WebView2 (PlayReady + Widevine DRM)",
+                Text = "Streamy for Windows 0.7.0 · Native WPF + Microsoft Edge WebView2 (PlayReady + Widevine DRM)",
                 Foreground = (Brush)FindResource("TextSecondary"),
                 FontSize = 11.5,
             });
@@ -1223,7 +1223,7 @@ namespace Streamy
                 var obj = new
                 {
                     updatedAt = now.ToString("o"),
-                    version = "0.6.0",
+                    version = "0.7.0",
                     peerId = _backend.DeviceId,
                     signedIn = _backend.IsSignedIn,
                     player = new
