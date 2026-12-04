@@ -28,7 +28,7 @@
         <Border x:Name="SidebarPanel" Grid.Column="0" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource Divider}" BorderThickness="0,0,1,0">
             <DockPanel LastChildFill="True" Margin="12,14,12,12">
                 <!-- Quick search -->
-                <Border x:Name="SidebarSearchField" DockPanel.Dock="Top" Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="7" Height="34" Padding="10,0,6,0" Margin="0,0,0,4">
+                <Border x:Name="SidebarSearchField" DockPanel.Dock="Top" Background="{StaticResource BgInput}" Style="{StaticResource InputField}" CornerRadius="7" Height="34" Padding="10,0,6,0" Margin="0,0,0,4">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -187,8 +187,8 @@
                                 <Button Content="&#xE72C;" Style="{StaticResource IconButton}" Click="PlayerReload_Click" ToolTip="Reload" AutomationProperties.Name="Reload" />
                             </StackPanel>
                         </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0">
-                            <Image x:Name="PlayerSourceIcon" Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center" Visibility="Collapsed" RenderOptions.BitmapScalingMode="HighQuality" />
+                        <DockPanel Grid.Column="1" LastChildFill="True" VerticalAlignment="Center" Margin="12,0">
+                            <Image x:Name="PlayerSourceIcon" DockPanel.Dock="Left" Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center" Visibility="Collapsed" RenderOptions.BitmapScalingMode="HighQuality" />
                             <TextBlock x:Name="PlayerTitleText"
                                        Text="Streamy Player"
                                        Foreground="{StaticResource TextPrimary}"
@@ -196,8 +196,19 @@
                                        FontWeight="SemiBold"
                                        VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
+                        </DockPanel>
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="PlayerMoreButton" Content="&#xE712;" Style="{StaticResource IconButton}" Visibility="Collapsed" Click="PlayerMore_Click" ToolTip="More" AutomationProperties.Name="More player commands">
+                                <Button.ContextMenu>
+                                    <ContextMenu>
+                                        <MenuItem Header="Back" Click="PlayerBack_Click" />
+                                        <MenuItem Header="Forward" Click="PlayerForward_Click" />
+                                        <MenuItem Header="Reload" Click="PlayerReload_Click" />
+                                        <Separator />
+                                        <MenuItem Header="Zoom to fill / fit" Click="PlaybackZoom_Click" />
+                                    </ContextMenu>
+                                </Button.ContextMenu>
+                            </Button>
                             <Button x:Name="PlayerWatchlistButton" Content="&#xE710;" Style="{StaticResource IconButton}" Click="PlayerWatchlist_Click" ToolTip="Add to Watchlist" AutomationProperties.Name="Add to Watchlist" />
                             <Button x:Name="PlayerPartyButton" Content="&#xE716;" Style="{StaticResource IconButton}" Click="NavWatchParty_Click" ToolTip="Watch Party" AutomationProperties.Name="Watch Party" />
                             <Border Width="1" Height="18" Background="{StaticResource BorderSubtle}" Margin="6,0" />
@@ -209,14 +220,18 @@
 
                 <!-- Native playback controls bar (mirrors macOS PlaybackControls) -->
                 <Border x:Name="PlaybackBar" Grid.Row="2" Background="{StaticResource BgToolbar}" BorderBrush="{StaticResource Divider}" BorderThickness="0,1,0,0" Padding="10,0,10,0">
-                    <Grid VerticalAlignment="Center">
+                    <Grid x:Name="PlaybackGrid" VerticalAlignment="Center">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <StackPanel x:Name="PlaybackLeftGroup" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="BtnBack10" Style="{StaticResource IconButton}" Width="48" Click="PlaybackBack10_Click" ToolTip="Back 10 seconds (Ctrl+Alt+Left)" AutomationProperties.Name="Back 10 seconds">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE7A7;" Style="{StaticResource Glyph}" FontSize="13" />
@@ -243,7 +258,7 @@
                                 PreviewMouseLeftButtonDown="PlaybackScrubber_DragStart"
                                 PreviewMouseLeftButtonUp="PlaybackScrubber_DragEnd" />
                         <TextBlock x:Name="PlaybackTimeText" Grid.Column="2" Text="0:00 / 0:00" Foreground="{StaticResource TextSecondary}" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0" />
-                        <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                        <StackPanel x:Name="PlaybackRightGroup" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="BtnMute" Content="&#xE767;" Style="{StaticResource IconButton}" Click="PlaybackMute_Click" ToolTip="Mute" AutomationProperties.Name="Mute or unmute" />
                             <Button x:Name="BtnZoom" Content="&#xE8A3;" Style="{StaticResource IconButton}" Click="PlaybackZoom_Click" ToolTip="Zoom to fill" AutomationProperties.Name="Zoom to fill" />
                             <Button x:Name="BtnFullscreen" Content="&#xE740;" Style="{StaticResource IconButton}" Click="PlaybackFullscreen_Click" ToolTip="Full screen (Esc to exit)" AutomationProperties.Name="Full screen" />
@@ -253,7 +268,7 @@
             </Grid>
 
             <!-- Title detail sheet -->
-            <Border x:Name="DetailOverlay" Background="#D9050609" Visibility="Collapsed" Padding="32" MouseLeftButtonDown="DetailOverlay_MouseLeftButtonDown">
+            <Border x:Name="DetailOverlay" Background="#D9050609" Visibility="Collapsed" Padding="32" MouseLeftButtonDown="DetailOverlay_MouseLeftButtonDown" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained">
                 <Border x:Name="DetailSheet" Background="#15161C" BorderBrush="#2A2C36" BorderThickness="1" CornerRadius="14" MaxWidth="640" VerticalAlignment="Center" HorizontalAlignment="Center" ClipToBounds="True">
                     <Border.Effect>
                         <DropShadowEffect BlurRadius="40" ShadowDepth="10" Opacity="0.55" Color="Black" />
@@ -356,7 +371,7 @@
                     </StackPanel>
 
                     <!-- Chat composer -->
-                    <Border DockPanel.Dock="Bottom" Background="{StaticResource BgInput}" BorderBrush="{StaticResource BorderStrong}" BorderThickness="1" CornerRadius="8" Padding="12,0,4,0" Margin="0,10,0,0" MinHeight="40">
+                    <Border DockPanel.Dock="Bottom" Background="{StaticResource BgInput}" Style="{StaticResource InputField}" CornerRadius="8" Padding="12,0,4,0" Margin="0,10,0,0" MinHeight="40">
                         <DockPanel LastChildFill="True">
                             <Button DockPanel.Dock="Right" Content="&#xE724;" Style="{StaticResource IconButton}" Width="32" Height="32" Foreground="{StaticResource AccentText}" Click="SendChat_Click" ToolTip="Send (Enter)" AutomationProperties.Name="Send message" />
                             <Grid>

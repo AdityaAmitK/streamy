@@ -29,8 +29,11 @@
         <SolidColorBrush x:Key="TextSecondary" Color="#A4A7B5" />
         <SolidColorBrush x:Key="TextTertiary" Color="#7D8192" />
         <SolidColorBrush x:Key="AccentBrush" Color="#0A84FF" />
-        <SolidColorBrush x:Key="AccentHover" Color="#3398FF" />
-        <SolidColorBrush x:Key="AccentPressed" Color="#0870D8" />
+        <SolidColorBrush x:Key="AccentHover" Color="#0071E3" />
+        <SolidColorBrush x:Key="AccentPressed" Color="#0062CC" />
+        <!-- Fills behind white text use a deeper blue so labels keep 4.5:1 contrast -->
+        <SolidColorBrush x:Key="AccentFill" Color="#006ADB" />
+        <SolidColorBrush x:Key="AccentFillHover" Color="#0071E3" />
         <SolidColorBrush x:Key="AccentSoft" Color="#1A0A84FF" />
         <SolidColorBrush x:Key="AccentText" Color="#5AABFF" />
         <SolidColorBrush x:Key="SuccessBrush" Color="#34D399" />
@@ -115,7 +118,7 @@
 
         <!-- ============================== Buttons ============================== -->
         <Style x:Key="PrimaryButton" TargetType="Button">
-            <Setter Property="Background" Value="{StaticResource AccentBrush}" />
+            <Setter Property="Background" Value="{StaticResource AccentFill}" />
             <Setter Property="Foreground" Value="White" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Padding" Value="14,0" />
@@ -237,7 +240,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{StaticResource AccentBrush}" CornerRadius="19" SnapsToDevicePixels="True">
+                        <Border x:Name="Bd" Background="{StaticResource AccentFill}" CornerRadius="19" SnapsToDevicePixels="True">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -320,6 +323,20 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+
+        <!-- Decorated container for a BareInput: shows the accent border while its text box has focus -->
+        <Style x:Key="InputField" TargetType="Border">
+            <Setter Property="BorderBrush" Value="{StaticResource BorderStrong}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="BorderBrush" Value="#3A3E4B" />
+                </Trigger>
+                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                    <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                </Trigger>
+            </Style.Triggers>
         </Style>
 
         <!-- Borderless text box hosted inside a decorated container (sidebar search, chat) -->
@@ -406,8 +423,37 @@
             </Setter>
         </Style>
 
+        <!-- Media card: a button so cards are focusable, keyboard-activatable and invokable by screen readers -->
+        <Style x:Key="CardButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="FocusVisualStyle">
+                <Setter.Value>
+                    <Style>
+                        <Setter Property="Control.Template">
+                            <Setter.Value>
+                                <ControlTemplate>
+                                    <Border Margin="-4" BorderBrush="{StaticResource AccentBrush}" BorderThickness="2" CornerRadius="11" SnapsToDevicePixels="True" />
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style TargetType="Slider">
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <Setter.Value>

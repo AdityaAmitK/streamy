@@ -317,7 +317,7 @@ namespace Streamy
             target.RenderTransform = shift;
             var idleBorder = frame.BorderBrush;
             var hoverBorder = new SolidColorBrush(Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF));
-            target.MouseEnter += (s, e) =>
+            void Raise()
             {
                 frame.BorderBrush = hoverBorder;
                 if (MotionEnabled)
@@ -325,16 +325,21 @@ namespace Streamy
                     shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-4, TimeSpan.FromMilliseconds(160)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
                     shadowHost.Effect = new DropShadowEffect { BlurRadius = 22, ShadowDepth = 6, Opacity = 0.5, Color = Colors.Black };
                 }
-            };
-            target.MouseLeave += (s, e) =>
+            }
+            void Settle()
             {
+                if (target.IsMouseOver || target.IsKeyboardFocused) return;
                 frame.BorderBrush = idleBorder;
                 if (MotionEnabled)
                 {
                     shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(200)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
                 }
                 shadowHost.Effect = null;
-            };
+            }
+            target.MouseEnter += (s, e) => Raise();
+            target.MouseLeave += (s, e) => Settle();
+            target.GotKeyboardFocus += (s, e) => Raise();
+            target.LostKeyboardFocus += (s, e) => Settle();
         }
 
         private static TextBlock MakeSubheading(string text) => new TextBlock
@@ -682,7 +687,7 @@ namespace Streamy
                 Padding = new Thickness(9, 2, 9, 3),
                 Child = new TextBlock
                 {
-                    Text = "#1 trending " + (RegionNames.TryGetValue(_region, out var rn) ? "in " + rn : "today"),
+                    Text = "Popular " + (RegionNames.TryGetValue(_region, out var rn) ? "in " + rn : "right now"),
                     FontSize = 11.5,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = Res("AccentText"),
@@ -975,9 +980,22 @@ namespace Streamy
             if (trailing != null)
             {
                 trailing.VerticalAlignment = VerticalAlignment.Center;
-                trailing.Margin = new Thickness(16, 0, 0, 0);
+                trailing.HorizontalAlignment = HorizontalAlignment.Left;
                 Grid.SetColumn(trailing, 2);
                 grid.Children.Add(trailing);
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+                // In a narrow window the trailing control drops below the text instead of squeezing it.
+                void Arrange(double width)
+                {
+                    bool stack = width < 520;
+                    Grid.SetRow(trailing, stack ? 1 : 0);
+                    Grid.SetColumn(trailing, stack ? 1 : 2);
+                    trailing.Margin = stack ? new Thickness(0, 10, 0, 0) : new Thickness(16, 0, 0, 0);
+                }
+                Arrange(double.MaxValue);
+                grid.SizeChanged += (s, e) => { if (e.WidthChanged) Arrange(e.NewSize.Width); };
             }
             return grid;
         }
@@ -1100,12 +1118,12 @@ namespace Streamy
         // Cards
         // ============================================================
 
-        private Border MakeCatalogCard(CatalogItem item)
+        private Button MakeCatalogCard(CatalogItem item)
         {
             var meta = item.Year;
             if (item.Rating > 0) meta = (string.IsNullOrEmpty(meta) ? string.Empty : meta + "  ·  ") + "★ " + item.Rating.ToString("0.0");
             var card = MakePosterCardBase(item.Title, meta, item.PosterUrl, 0, item.ServiceId);
-            card.MouseLeftButtonUp += (s, e) => _ = ShowTitleDetailAsync(item);
+            card.Click += (s, e) => _ = ShowTitleDetailAsync(item);
 
             var menu = new ContextMenu();
             var openItem = new MenuItem { Header = "Where to watch" };
@@ -1121,12 +1139,12 @@ namespace Streamy
             return card;
         }
 
-        private Border MakeWatchlistCard(WatchlistItem item)
+        private Button MakeWatchlistCard(WatchlistItem item)
         {
             var src = Routes.FindSourceById(item.Service) ?? Routes.FindSource(item.Url);
             var sub = (src?.Name ?? item.Service) + (item.IsWatched ? "  ·  Watched" : string.Empty);
             var card = MakePosterCardBase(DisplayTitle(item.Title), sub, item.Artwork, 0, src?.Id ?? item.Service);
-            card.MouseLeftButtonUp += (s, e) => OpenStreamingUrl(item.Url);
+            card.Click += (s, e) => OpenStreamingUrl(item.Url);
             if (item.IsWatched) card.Opacity = 0.7;
 
             var menu = new ContextMenu();
@@ -1161,7 +1179,7 @@ namespace Streamy
         }
 
         // History items are mostly episodes and videos, so they get wide 16:9 tiles like the Mac app.
-        private Border MakeHistoryCard(HistoryItem item)
+        private Button MakeHistoryCard(HistoryItem item)
         {
             var src = Routes.FindSourceById(item.Service) ?? Routes.FindSource(item.Url);
             var serviceName = src?.Name ?? item.Service;
@@ -1172,7 +1190,7 @@ namespace Streamy
                 sub += "  ·  " + (left.TotalHours >= 1 ? (int)left.TotalHours + " h " + left.Minutes + " min left" : Math.Max(1, (int)Math.Round(left.TotalMinutes)) + " min left");
             }
             var card = MakeWideCardBase(DisplayTitle(Routes.CleanTitle(item.Title, src)), sub, item.Artwork, item.Progress, src);
-            card.MouseLeftButtonUp += (s, e) => OpenStreamingUrl(item.Url);
+            card.Click += (s, e) => OpenStreamingUrl(item.Url);
 
             var menu = new ContextMenu();
             var resume = new MenuItem { Header = item.IsInProgress ? "Resume in Streamy" : "Play in Streamy" };
@@ -1192,23 +1210,23 @@ namespace Streamy
             return card;
         }
 
-        private Border MakePosterCardBase(string title, string subtitle, string imageUrl, double progress, string serviceId = null)
+        private Button MakePosterCardBase(string title, string subtitle, string imageUrl, double progress, string serviceId = null)
             => MakeMediaCard(title, subtitle, imageUrl, progress, serviceId, wide: false);
 
-        private Border MakeWideCardBase(string title, string subtitle, string imageUrl, double progress, SourceDefinition src)
+        private Button MakeWideCardBase(string title, string subtitle, string imageUrl, double progress, SourceDefinition src)
             => MakeMediaCard(title, subtitle, imageUrl, progress, src?.Id, wide: true);
 
         // Artwork is layered: a service-tinted placeholder with the service logo sits underneath, the image
         // (if any) paints over it once downloaded, and a hairline frame sits on top. Slow or failed images
         // therefore still look intentional.
-        private Border MakeMediaCard(string title, string subtitle, string imageUrl, double progress, string serviceId, bool wide)
+        private Button MakeMediaCard(string title, string subtitle, string imageUrl, double progress, string serviceId, bool wide)
         {
             double w = wide ? 256 : 148, h = wide ? 144 : 222;
-            var card = new Border
+            var card = new Button
             {
                 Width = w,
                 Margin = new Thickness(0, 0, 16, 18),
-                Background = Brushes.Transparent,
+                Style = (Style)FindResource("CardButton"),
                 Cursor = Cursors.Hand,
                 ToolTip = title,
             };
@@ -1291,7 +1309,7 @@ namespace Streamy
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(2, 2, 2, 0),
             });
-            card.Child = stack;
+            card.Content = stack;
             AttachHoverLift(card, frame, placeholder);
             return card;
         }
@@ -1337,6 +1355,7 @@ namespace Streamy
             // Size the sheet to the space we actually have so text never collapses into a sliver.
             DetailSheet.Width = Math.Max(280, Math.Min(640, MainArea.ActualWidth - 64));
             DetailSheet.MaxHeight = Math.Max(300, MainArea.ActualHeight - 64);
+            if (DetailOverlay.Visibility != Visibility.Visible) _detailReturnFocus = Keyboard.FocusedElement;
             DetailOverlay.Visibility = Visibility.Visible;
             if (!MotionEnabled) return;
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
@@ -1348,9 +1367,20 @@ namespace Streamy
             scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.97, 1, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
         }
 
+        private IInputElement _detailReturnFocus;
+
+        private void CloseDetailOverlay()
+        {
+            if (DetailOverlay.Visibility != Visibility.Visible) return;
+            DetailOverlay.Visibility = Visibility.Collapsed;
+            var back = _detailReturnFocus as UIElement;
+            _detailReturnFocus = null;
+            if (back != null && back.IsVisible) back.Focus();
+        }
+
         private void DetailOverlay_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
-            if (e.OriginalSource == DetailOverlay) DetailOverlay.Visibility = Visibility.Collapsed;
+            if (e.OriginalSource == DetailOverlay) CloseDetailOverlay();
         }
 
         private async Task ShowTitleDetailAsync(CatalogItem item)
@@ -1388,7 +1418,7 @@ namespace Streamy
                 ToolTip = "Close (Esc)",
             };
             AutomationProperties.SetName(closeBtn, "Close");
-            closeBtn.Click += (s, e) => DetailOverlay.Visibility = Visibility.Collapsed;
+            closeBtn.Click += (s, e) => CloseDetailOverlay();
 
             var headRow = new DockPanel { LastChildFill = true, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(24, 64, 24, 4) };
             var poster = LoadImage(item.PosterUrl, 300);
@@ -1427,6 +1457,7 @@ namespace Streamy
             headRow.Children.Add(titleStack);
             header.Children.Add(headRow);
             header.Children.Add(closeBtn);
+            Dispatcher.BeginInvoke(new Action(() => closeBtn.Focus()), System.Windows.Threading.DispatcherPriority.Input);
             DetailOverlayContent.Children.Add(header);
 
             var body = new StackPanel { Margin = new Thickness(24, 16, 24, 24) };
@@ -1459,7 +1490,7 @@ namespace Streamy
             {
                 providersPanel.Children.Add(new TextBlock
                 {
-                    Text = "None of your services stream this in " + (RegionNames.TryGetValue(_region, out var rn2) ? rn2 : _region) + ". Open a service from the sidebar to search it directly.",
+                    Text = "No direct streaming links found for " + (RegionNames.TryGetValue(_region, out var rn2) ? rn2 : _region) + ". Open a service from the sidebar to search it there.",
                     Foreground = Res("TextSecondary"),
                     FontSize = 12.5,
                     TextWrapping = TextWrapping.Wrap,
@@ -1520,13 +1551,43 @@ namespace Streamy
         // Adaptive layout
         // ============================================================
 
+        private double _playbackBarHeight = 56;
+
+        // Below ~560 DIPs (e.g. 760 px window with sidebar + Watch Party drawer) the player keeps every command:
+        // browser navigation and zoom move into an overflow menu, and the seek track gets its own full-width row.
         private void MainArea_SizeChanged(object sender, SizeChangedEventArgs e)
         {
             var w = MainArea.ActualWidth;
-            PlayerNavGroup.Visibility = w < 520 ? Visibility.Collapsed : Visibility.Visible;
-            PlaybackTimeText.Visibility = w < 440 ? Visibility.Collapsed : Visibility.Visible;
-            BtnZoom.Visibility = w < 400 ? Visibility.Collapsed : Visibility.Visible;
+            bool compactToolbar = w < 520;
+            PlayerNavGroup.Visibility = compactToolbar ? Visibility.Collapsed : Visibility.Visible;
+            PlayerMoreButton.Visibility = compactToolbar ? Visibility.Visible : Visibility.Collapsed;
+
+            bool stacked = w < 560;
+            int controlsRow = stacked ? 1 : 0;
+            Grid.SetRow(PlaybackLeftGroup, controlsRow);
+            Grid.SetRow(PlaybackRightGroup, controlsRow);
+            // Stacked: [seek track ........ time] on top, [−10 ▶ +10 ....... mute ⤢] below.
+            Grid.SetColumn(PlaybackScrubber, stacked ? 0 : 1);
+            Grid.SetColumnSpan(PlaybackScrubber, stacked ? 3 : 1);
+            PlaybackScrubber.Margin = stacked ? new Thickness(4, 6, 10, 2) : new Thickness(14, 0, 12, 0);
+            Grid.SetRow(PlaybackTimeText, 0);
+            Grid.SetColumn(PlaybackTimeText, stacked ? 3 : 2);
+            PlaybackTimeText.HorizontalAlignment = HorizontalAlignment.Right;
+            PlaybackTimeText.Margin = stacked ? new Thickness(0, 6, 2, 2) : new Thickness(0, 0, 10, 0);
+            BtnZoom.Visibility = stacked ? Visibility.Collapsed : Visibility.Visible;
+            _playbackBarHeight = stacked ? 84 : 56;
+            if (!_isFullscreen) PlaybackBarRow.Height = new GridLength(_playbackBarHeight);
+
             LibraryContent.Margin = w < 640 ? new Thickness(18, 10, 14, 28) : new Thickness(28, 14, 24, 36);
+        }
+
+        private void PlayerMore_Click(object sender, RoutedEventArgs e)
+        {
+            var menu = PlayerMoreButton.ContextMenu;
+            if (menu == null) return;
+            menu.PlacementTarget = PlayerMoreButton;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            menu.IsOpen = true;
         }
 
         // Embedded WebView2 Player
@@ -1852,7 +1913,7 @@ namespace Streamy
                 PlayerToolbar.Visibility = Visibility.Visible;
                 PlayerToolbarRow.Height = new GridLength(48);
                 PlaybackBar.Visibility = Visibility.Visible;
-                PlaybackBarRow.Height = new GridLength(56);
+                PlaybackBarRow.Height = new GridLength(_playbackBarHeight);
             }
         }
 
@@ -2110,7 +2171,7 @@ namespace Streamy
             }
             else if (e.Key == Key.Escape)
             {
-                if (DetailOverlay.Visibility == Visibility.Visible) DetailOverlay.Visibility = Visibility.Collapsed;
+                if (DetailOverlay.Visibility == Visibility.Visible) CloseDetailOverlay();
                 else if (_isFullscreen) ToggleFullscreen(false);
             }
         }
