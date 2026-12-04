@@ -399,7 +399,7 @@ namespace Streamy
             };
             var stack = new StackPanel();
 
-            stack.Children.Add(new TextBlock { Text = "Account & Sync", FontSize = 15, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
+            stack.Children.Add(new TextBlock { Text = "Account & Sync", FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
             var status = _backend.IsSignedIn
                 ? "Signed in as " + (_backend.CurrentUser?.Email ?? _backend.CurrentUser?.Name) + " · " + _library.SyncStatus
                 : "Sign in with Google to sync your Watchlist, History, and Watch Parties with Mac, iOS, and Web.";
@@ -427,7 +427,7 @@ namespace Streamy
             }
             stack.Children.Add(acctBtns);
 
-            stack.Children.Add(new TextBlock { Text = "Player & Privacy", FontSize = 15, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
+            stack.Children.Add(new TextBlock { Text = "Player & Privacy", FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
             var adCheck = new CheckBox
             {
                 Content = "Enable AdGuard ad-blocking in streaming player",
@@ -608,7 +608,7 @@ namespace Streamy
             {
                 Text = title,
                 FontSize = 12.5,
-                FontWeight = FontWeight.SemiBold,
+                FontWeight = FontWeights.SemiBold,
                 Foreground = (Brush)FindResource("TextPrimary"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
             });
@@ -635,7 +635,7 @@ namespace Streamy
             closeBtn.Click += (s, e) => DetailOverlay.Visibility = Visibility.Collapsed;
             DockPanel.SetDock(closeBtn, Dock.Right);
             top.Children.Add(closeBtn);
-            top.Children.Add(new TextBlock { Text = item.Title + (string.IsNullOrEmpty(item.Year) ? string.Empty : " (" + item.Year + ")"), FontSize = 18, FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap });
+            top.Children.Add(new TextBlock { Text = item.Title + (string.IsNullOrEmpty(item.Year) ? string.Empty : " (" + item.Year + ")"), FontSize = 18, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap });
             DetailOverlayContent.Children.Add(top);
 
             if (!string.IsNullOrEmpty(item.Overview))
@@ -962,7 +962,7 @@ namespace Streamy
                     var line = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
                     if (!string.IsNullOrEmpty(msg.SenderName))
                     {
-                        line.Children.Add(new TextBlock { Text = msg.SenderName, FontSize = 10.5, FontWeight = FontWeight.SemiBold, Foreground = (Brush)FindResource("AccentBrush") });
+                        line.Children.Add(new TextBlock { Text = msg.SenderName, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("AccentBrush") });
                     }
                     line.Children.Add(new TextBlock { Text = msg.Body, FontSize = 12.5, Foreground = (Brush)FindResource("TextPrimary"), TextWrapping = TextWrapping.Wrap });
                     ChatMessagesPanel.Children.Add(line);
@@ -1133,7 +1133,7 @@ namespace Streamy
         {
             Text = text,
             FontSize = 24,
-            FontWeight = FontWeight.Bold,
+            FontWeight = FontWeights.Bold,
             Foreground = new SolidColorBrush(Color.FromRgb(0xF2, 0xF2, 0xF5)),
             Margin = new Thickness(0, 0, 0, 16),
         };
@@ -1142,7 +1142,7 @@ namespace Streamy
         {
             Text = text,
             FontSize = 15.5,
-            FontWeight = FontWeight.SemiBold,
+            FontWeight = FontWeights.SemiBold,
             Foreground = new SolidColorBrush(Color.FromRgb(0xD8, 0xD8, 0xE2)),
             Margin = new Thickness(0, 0, 0, 12),
         };
