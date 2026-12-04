@@ -83,7 +83,17 @@
 
   function publish() {
     var peerStates = {};
-    peers.forEach(function (peer, id) { peerStates[id] = { state: peer.pc.connectionState, speaking: peer.speaking }; });
+    peers.forEach(function (peer, id) {
+      peerStates[id] = {
+        state: peer.pc.connectionState || peer.pc.iceConnectionState || "new",
+        iceState: peer.pc.iceConnectionState || "new",
+        speaking: !!peer.speaking,
+        rxBytes: peer.rxBytes || 0,
+        txBytes: peer.txBytes || 0,
+        audioPaused: peer.audio ? !!peer.audio.paused : true,
+        audioMuted: peer.audio ? !!peer.audio.muted : false
+      };
+    });
     if (state.joined) wanted.forEach(function (id) { if (!peerStates[id]) peerStates[id] = { state: "waiting", speaking: false }; });
     var message = {
       type: "state", protocolVersion: PROTOCOL_VERSION, joined: state.joined, joining: state.joining,
@@ -164,15 +174,29 @@
       if (peer.pc && peer.pc.getStats) {
         peer.pc.getStats().then(function (stats) {
           var level = 0;
+          var rxBytes = peer.rxBytes || 0;
+          var txBytes = peer.txBytes || 0;
           stats.forEach(function (report) {
-            if (report.type === "inbound-rtp" && report.kind === "audio" && typeof report.audioLevel === "number") {
-              level = Math.max(level, report.audioLevel);
+            if (report.type === "inbound-rtp" && report.kind === "audio") {
+              if (typeof report.audioLevel === "number") level = Math.max(level, report.audioLevel);
+              if (typeof report.bytesReceived === "number") rxBytes = report.bytesReceived;
+            } else if (report.type === "outbound-rtp" && report.kind === "audio") {
+              if (typeof report.bytesSent === "number") txBytes = report.bytesSent;
             }
           });
+          var statsChanged = rxBytes !== peer.rxBytes || txBytes !== peer.txBytes;
+          peer.rxBytes = rxBytes;
+          peer.txBytes = txBytes;
+          if (rxBytes > 0 && peer.audio && peer.audio.paused && !state.deafened) {
+            startPlayback(peer.audio);
+          }
           var next = loud(peer.id, level, Date.now());
           if (next !== peer.speaking) {
             peer.speaking = next;
             post({ type: "speaking", peerId: peer.id, speaking: next });
+            publish();
+          } else if (statsChanged && (!peer.lastStatsPublish || Date.now() - peer.lastStatsPublish >= 1000)) {
+            peer.lastStatsPublish = Date.now();
             publish();
           }
         }).catch(function () {});

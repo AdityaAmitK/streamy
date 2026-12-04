@@ -32,8 +32,11 @@ namespace Streamy
         private CancellationTokenSource _pollCts;
         private long _lastAppliedVersion;
         private bool _pendingApply;
-        private DateTime _stateReceivedAtUtc = DateTime.UtcNow;
+        private long _updatedAtMs;
         private DateTime _suppressLocalUntil = DateTime.MinValue;
+        private DateTime _suppressDriftUntil = DateTime.MinValue;
+        private double _lastReportedPos;
+        private bool _lastReportedPlaying;
         private bool _voicePresenceConfirmed;
         private long _voiceGen;
         private readonly HashSet<string> _processedSignals = new HashSet<string>(StringComparer.Ordinal);
@@ -42,6 +45,10 @@ namespace Streamy
         public string Code { get; private set; }
         public string Title { get; private set; }
         public string MediaUrl { get; private set; }
+        public string HostPeerId { get; private set; }
+        public bool AllowParticipantControl { get; private set; }
+        public bool IsHost => !string.IsNullOrEmpty(HostPeerId) && HostPeerId == _backend.DeviceId;
+        public bool CanControlPlayback => IsHost || AllowParticipantControl;
         public bool IsPlaying { get; private set; }
         public double PositionSec { get; private set; }
         public double PlaybackRate { get; private set; } = 1.0;
@@ -68,20 +75,25 @@ namespace Streamy
         public double ExpectedPositionSec()
         {
             if (!IsPlaying) return PositionSec;
-            var elapsed = Math.Max(0, (DateTime.UtcNow - _stateReceivedAtUtc).TotalSeconds);
+            if (_updatedAtMs <= 0) return PositionSec;
+            var elapsed = Math.Max(0, (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - _updatedAtMs) / 1000.0);
             return PositionSec + elapsed * (PlaybackRate > 0 ? PlaybackRate : 1.0);
         }
 
         public void OnPlayerReady(string currentUrl, double currentPos, bool currentlyPlaying)
         {
+            _lastReportedPos = currentPos;
+            _lastReportedPlaying = currentlyPlaying;
             if (!IsInParty || string.IsNullOrEmpty(MediaUrl)) return;
             if (Routes.MediaKey(currentUrl) != Routes.MediaKey(MediaUrl)) return;
+            if (!_pendingApply && DateTime.UtcNow < _suppressDriftUntil) return;
 
             var targetPos = ExpectedPositionSec();
-            if (_pendingApply || currentlyPlaying != IsPlaying || Math.Abs(currentPos - targetPos) > 2.2)
+            if (_pendingApply || currentlyPlaying != IsPlaying || Math.Abs(currentPos - targetPos) > 2.5)
             {
                 _pendingApply = false;
                 _suppressLocalUntil = DateTime.UtcNow.AddSeconds(2.5);
+                _suppressDriftUntil = DateTime.UtcNow.AddSeconds(3.5);
                 ApplyPlaybackRequested?.Invoke(IsPlaying, targetPos, PlaybackRate);
             }
         }
@@ -108,10 +120,12 @@ namespace Streamy
                 Code = res.GetProperty("code").GetString();
                 Title = title;
                 MediaUrl = mediaUrl;
+                HostPeerId = _backend.DeviceId;
+                AllowParticipantControl = true;
                 PositionSec = positionSec;
                 IsPlaying = isPlaying;
                 PlaybackRate = 1.0;
-                _stateReceivedAtUtc = DateTime.UtcNow;
+                _updatedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 _lastAppliedVersion = 0;
                 _pendingApply = false;
                 StartPolling();
@@ -322,12 +336,19 @@ namespace Streamy
         public async Task BroadcastLocalPlaybackAsync(bool isPlaying, double positionSec, double playbackRate)
         {
             if (!IsInParty || DateTime.UtcNow < _suppressLocalUntil) return;
+            if (!CanControlPlayback)
+            {
+                Error = "Only the host can control playback in this room.";
+                StateChanged?.Invoke();
+                return;
+            }
+            _suppressDriftUntil = DateTime.UtcNow.AddSeconds(3.5);
             try
             {
                 IsPlaying = isPlaying;
                 PositionSec = positionSec;
                 PlaybackRate = playbackRate > 0 ? playbackRate : 1.0;
-                _stateReceivedAtUtc = DateTime.UtcNow;
+                _updatedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
                 var res = await _backend.RpcAsync("watchParty:syncPlayback", new
                 {
@@ -337,7 +358,7 @@ namespace Streamy
                     positionSec,
                     playbackRate = PlaybackRate,
                     baseVersion = StateVersion,
-                    clientUpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    clientUpdatedAt = _updatedAtMs,
                     actionId = Guid.NewGuid().ToString(),
                 });
                 if (res.ValueKind == JsonValueKind.Object && res.TryGetProperty("stateVersion", out var sv) && sv.TryGetInt64(out var svl))
@@ -368,7 +389,17 @@ namespace Streamy
                     tick++;
                     if (tick % 8 == 0 && IsInParty)
                     {
-                        try { await _backend.RpcAsync("watchParty:heartbeat", new { code = Code, peerId = _backend.DeviceId }); } catch { }
+                        try
+                        {
+                            await _backend.RpcAsync("watchParty:heartbeat", new
+                            {
+                                code = Code,
+                                peerId = _backend.DeviceId,
+                                reportedPositionSec = _lastReportedPos,
+                                reportedPlaying = _lastReportedPlaying,
+                            });
+                        }
+                        catch { }
                     }
                     try { await Task.Delay(1200, token); } catch { break; }
                 }
@@ -403,16 +434,21 @@ namespace Streamy
                     var playing = party.TryGetProperty("isPlaying", out var ip) && ip.ValueKind == JsonValueKind.True;
                     var pos = party.TryGetProperty("positionSec", out var ps) && ps.TryGetDouble(out var pd) ? pd : 0;
                     var rate = party.TryGetProperty("playbackRate", out var pr) && pr.TryGetDouble(out var rd) ? rd : 1.0;
+                    var updatedAt = party.TryGetProperty("updatedAt", out var ua) && ua.TryGetInt64(out var ual) ? ual : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     var updatedBy = party.TryGetProperty("updatedByPeerId", out var ub) ? ub.GetString() : null;
+                    var hostPeer = party.TryGetProperty("hostPeerId", out var hp) ? hp.GetString() : null;
+                    var allowGuest = party.TryGetProperty("allowParticipantControl", out var apc) && apc.ValueKind == JsonValueKind.True;
 
                     bool urlChanged = !string.IsNullOrEmpty(newUrl) && !string.Equals(newUrl, MediaUrl, StringComparison.OrdinalIgnoreCase);
                     Title = newTitle ?? Title;
                     MediaUrl = newUrl ?? MediaUrl;
+                    HostPeerId = hostPeer ?? HostPeerId;
+                    AllowParticipantControl = allowGuest;
                     IsPlaying = playing;
                     PositionSec = pos;
                     PlaybackRate = rate > 0 ? rate : 1.0;
                     StateVersion = version;
-                    _stateReceivedAtUtc = DateTime.UtcNow;
+                    _updatedAtMs = updatedAt;
 
                     if (urlChanged)
                     {
@@ -425,6 +461,7 @@ namespace Streamy
                         _lastAppliedVersion = version;
                         _pendingApply = true;
                         _suppressLocalUntil = DateTime.UtcNow.AddSeconds(2.5);
+                        _suppressDriftUntil = DateTime.UtcNow.AddSeconds(3.5);
                         ApplyPlaybackRequested?.Invoke(IsPlaying, ExpectedPositionSec(), PlaybackRate);
                     }
                 }

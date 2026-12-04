@@ -290,6 +290,7 @@ final class WatchPartyVoiceBridge: NSObject {
                 }
                 peerStates = nextStates
                 speakingPeers = nextSpeaking
+                writeVoiceDiagnostics(peers: peers)
             }
             if !wasJoined && isJoined {
                 onJoinedChanged?(true)
@@ -303,6 +304,27 @@ final class WatchPartyVoiceBridge: NSObject {
         default:
             break
         }
+    }
+
+    private func writeVoiceDiagnostics(peers: [String: [String: Any]]) {
+        #if os(macOS)
+        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let dir = appSupport.appendingPathComponent("Streamy", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let payload: [String: Any] = [
+            "updatedAt": ISO8601DateFormatter().string(from: Date()),
+            "peerId": myPeerId ?? "",
+            "joined": isJoined,
+            "joining": isJoining,
+            "muted": isMuted,
+            "deafened": isDeafened,
+            "error": error ?? "",
+            "peers": peers,
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: dir.appendingPathComponent("voice-diagnostics.json"), options: .atomic)
+        }
+        #endif
     }
 
     private func configureAudioSession(active: Bool) {

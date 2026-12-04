@@ -40,6 +40,11 @@ namespace Streamy
         private bool _lastVideoZoom;
         private bool _scrubberDragging;
         private bool _isFullscreen;
+        private DateTime _lastDiagWriteUtc = DateTime.MinValue;
+        private readonly string _diagnosticsPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Streamy",
+            "diagnostics.json");
         private WindowState _savedWindowState;
         private WindowStyle _savedWindowStyle;
         private ResizeMode _savedResizeMode;
@@ -523,7 +528,7 @@ namespace Streamy
 
             stack.Children.Add(new TextBlock
             {
-                Text = "Streamy for Windows 0.5.0 · Native WPF + Microsoft Edge WebView2 (PlayReady + Widevine DRM)",
+                Text = "Streamy for Windows 0.6.0 · Native WPF + Microsoft Edge WebView2 (PlayReady + Widevine DRM)",
                 Foreground = (Brush)FindResource("TextSecondary"),
                 FontSize = 11.5,
             });
@@ -993,6 +998,7 @@ namespace Streamy
                             _party.OnPlayerReady(pageUrl, pos, !paused);
                         }
                     }
+                    WriteDiagnosticsIfDue();
                 }
             }
             catch { }
@@ -1108,6 +1114,19 @@ namespace Streamy
                 PartyRoomPanel.Visibility = Visibility.Visible;
                 RoomCodeText.Text = _party.Code;
                 RoomTitleText.Text = _party.Title ?? "Watch Party";
+                RoomControlHintText.Text = _party.IsHost
+                    ? "Host · You control playback"
+                    : (_party.AllowParticipantControl ? "Guest · Anyone can control playback" : "Guest · Host controls playback");
+
+                if (!string.IsNullOrEmpty(_party.Error))
+                {
+                    RoomErrorText.Text = _party.Error;
+                    RoomErrorText.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    RoomErrorText.Visibility = Visibility.Collapsed;
+                }
 
                 // Voice bar
                 if (_voice.IsJoined)
@@ -1188,6 +1207,65 @@ namespace Streamy
                 PartyRoomPanel.Visibility = Visibility.Collapsed;
                 PartyErrorText.Text = _party.Error ?? string.Empty;
             }
+            WriteDiagnosticsIfDue(force: true);
+        }
+
+        private void WriteDiagnosticsIfDue(bool force = false)
+        {
+            var now = DateTime.UtcNow;
+            if (!force && (now - _lastDiagWriteUtc).TotalMilliseconds < 1000) return;
+            _lastDiagWriteUtc = now;
+            try
+            {
+                var dir = Path.GetDirectoryName(_diagnosticsPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                var expected = _party.IsInParty ? _party.ExpectedPositionSec() : 0;
+                var obj = new
+                {
+                    updatedAt = now.ToString("o"),
+                    version = "0.6.0",
+                    peerId = _backend.DeviceId,
+                    signedIn = _backend.IsSignedIn,
+                    player = new
+                    {
+                        url = _currentPlayerUrl ?? string.Empty,
+                        title = _currentPlayerTitle ?? string.Empty,
+                        frameId = _activeVideoFrameId ?? string.Empty,
+                        positionSec = Math.Round(_lastVideoPos, 2),
+                        durationSec = Math.Round(_lastVideoDuration, 2),
+                        playing = _lastVideoPlaying,
+                        muted = _lastVideoMuted,
+                    },
+                    party = new
+                    {
+                        inParty = _party.IsInParty,
+                        code = _party.Code ?? string.Empty,
+                        isHost = _party.IsHost,
+                        allowParticipantControl = _party.AllowParticipantControl,
+                        stateVersion = _party.StateVersion,
+                        isPlaying = _party.IsPlaying,
+                        expectedPositionSec = Math.Round(expected, 2),
+                        driftSec = _party.IsInParty ? Math.Round(_lastVideoPos - expected, 2) : 0,
+                        memberCount = _party.Members.Count,
+                        error = _party.Error ?? string.Empty,
+                    },
+                    voice = new
+                    {
+                        joined = _voice.IsJoined,
+                        joining = _voice.IsJoining,
+                        muted = _voice.IsMuted,
+                        deafened = _voice.IsDeafened,
+                        error = _voice.Error ?? string.Empty,
+                        peersJson = _voice.PeersRawJson,
+                    },
+                };
+                var json = JsonSerializer.Serialize(obj, new JsonSerializerOptions { WriteIndented = true });
+                var tmp = _diagnosticsPath + ".tmp";
+                File.WriteAllText(tmp, json);
+                File.Copy(tmp, _diagnosticsPath, true);
+                File.Delete(tmp);
+            }
+            catch { }
         }
 
         // Event handlers

@@ -225,9 +225,11 @@
                                 <StackPanel>
                                     <TextBlock x:Name="RoomCodeText" FontSize="15" FontWeight="Bold" Foreground="#4ADE80" />
                                     <TextBlock x:Name="RoomTitleText" FontSize="11.5" Foreground="#A0A0AE" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="RoomControlHintText" FontSize="10.5" Foreground="#808090" Margin="0,2,0,0" />
                                 </StackPanel>
                             </DockPanel>
                         </Border>
+                        <TextBlock x:Name="RoomErrorText" Foreground="#F87171" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />
 
                         <!-- Voice Call Bar -->
                         <Border Background="#1B1B22" BorderBrush="#2A2A34" BorderThickness="1" CornerRadius="9" Padding="9,7" Margin="0,0,0,8">

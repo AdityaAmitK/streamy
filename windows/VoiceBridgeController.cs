@@ -56,6 +56,7 @@ namespace Streamy
         public bool IsMuted { get; private set; }
         public bool IsDeafened { get; private set; }
         public string Error { get; private set; }
+        public string PeersRawJson { get; private set; } = "{}";
         public HashSet<string> SpeakingPeers { get; } = new HashSet<string>(StringComparer.Ordinal);
 
         public event Action StateChanged;
@@ -163,6 +164,11 @@ namespace Streamy
                     IsJoining = false;
                     _wantsJoin = false;
                     Error = "Voice bridge timed out. Check your connection and try again.";
+                    if (root.TryGetProperty("peers", out var peersProp) && peersProp.ValueKind == JsonValueKind.Object)
+                    {
+                        PeersRawJson = peersProp.GetRawText();
+                    }
+
                     StateChanged?.Invoke();
                 }
             }, token);
@@ -220,7 +226,12 @@ namespace Streamy
                         IsJoining = false;
                         _wantsJoin = false;
                         Error = "Voice bridge unreachable (" + e.WebErrorStatus + ").";
-                        StateChanged?.Invoke();
+                        if (root.TryGetProperty("peers", out var peersProp) && peersProp.ValueKind == JsonValueKind.Object)
+                    {
+                        PeersRawJson = peersProp.GetRawText();
+                    }
+
+                    StateChanged?.Invoke();
                     }
                 };
 
@@ -326,6 +337,11 @@ namespace Streamy
                         Error = null;
                     }
 
+                    if (root.TryGetProperty("peers", out var peersProp) && peersProp.ValueKind == JsonValueKind.Object)
+                    {
+                        PeersRawJson = peersProp.GetRawText();
+                    }
+
                     StateChanged?.Invoke();
                     if (!wasJoined && IsJoined) JoinedChanged?.Invoke(true);
                     else if (wasJoined && !IsJoined) JoinedChanged?.Invoke(false);
@@ -339,7 +355,12 @@ namespace Streamy
                         {
                             if (sp.ValueKind == JsonValueKind.True) SpeakingPeers.Add(id);
                             else SpeakingPeers.Remove(id);
-                            StateChanged?.Invoke();
+                            if (root.TryGetProperty("peers", out var peersProp) && peersProp.ValueKind == JsonValueKind.Object)
+                    {
+                        PeersRawJson = peersProp.GetRawText();
+                    }
+
+                    StateChanged?.Invoke();
                         }
                     }
                 }
