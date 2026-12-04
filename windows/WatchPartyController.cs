@@ -80,12 +80,29 @@ namespace Streamy
             return PositionSec + elapsed * (PlaybackRate > 0 ? PlaybackRate : 1.0);
         }
 
+        private static bool MatchesPartyMedia(string currentUrl, string partyUrl)
+        {
+            var keyA = Routes.MediaKey(currentUrl);
+            var keyB = Routes.MediaKey(partyUrl);
+            if (keyA != null && keyA == keyB) return true;
+            // Prime Video can open its full-screen overlay player directly on primevideo.com/ without a /detail/ path.
+            var srcA = Routes.FindSource(currentUrl);
+            var srcB = Routes.FindSource(partyUrl);
+            if (srcA != null && srcB != null && srcA.Id == "primevideo" && srcB.Id == "primevideo")
+            {
+                bool hasIdA = keyA != null && keyA.StartsWith("primevideo:", StringComparison.Ordinal);
+                bool hasIdB = keyB != null && keyB.StartsWith("primevideo:", StringComparison.Ordinal);
+                if (!hasIdA || !hasIdB) return true;
+            }
+            return false;
+        }
+
         public void OnPlayerReady(string currentUrl, double currentPos, bool currentlyPlaying)
         {
             _lastReportedPos = currentPos;
             _lastReportedPlaying = currentlyPlaying;
             if (!IsInParty || string.IsNullOrEmpty(MediaUrl)) return;
-            if (Routes.MediaKey(currentUrl) != Routes.MediaKey(MediaUrl)) return;
+            if (!MatchesPartyMedia(currentUrl, MediaUrl)) return;
             if (!_pendingApply && DateTime.UtcNow < _suppressDriftUntil) return;
 
             var targetPos = ExpectedPositionSec();

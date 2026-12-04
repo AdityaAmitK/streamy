@@ -528,7 +528,7 @@ namespace Streamy
 
             stack.Children.Add(new TextBlock
             {
-                Text = "Streamy for Windows 0.7.0 · Native WPF + Microsoft Edge WebView2 (PlayReady + Widevine DRM)",
+                Text = "Streamy for Windows 0.8.0 · Native WPF + Microsoft Edge WebView2 (PlayReady + Widevine DRM)",
                 Foreground = (Brush)FindResource("TextSecondary"),
                 FontSize = 11.5,
             });
@@ -897,20 +897,22 @@ namespace Streamy
 
                 core.NavigationCompleted += (s, e) =>
                 {
-                    _currentPlayerUrl = core.Source;
-                    _currentPlayerTitle = core.DocumentTitle;
-                    var src = Routes.FindSource(_currentPlayerUrl);
-                    if (src != null) _activeSourceId = src.Id;
-                    PlayerTitleText.Text = Routes.CleanTitle(_currentPlayerTitle, src);
-                    UpdatePlayerWatchlistButton();
-                    HighlightNav();
+                    SyncCurrentPlayerMeta(core);
+                };
+
+                core.HistoryChanged += (s, e) =>
+                {
+                    SyncCurrentPlayerMeta(core);
+                };
+
+                core.SourceChanged += (s, e) =>
+                {
+                    SyncCurrentPlayerMeta(core);
                 };
 
                 core.DocumentTitleChanged += (s, e) =>
                 {
-                    _currentPlayerTitle = core.DocumentTitle;
-                    var src = Routes.FindSource(core.Source);
-                    PlayerTitleText.Text = Routes.CleanTitle(_currentPlayerTitle, src);
+                    SyncCurrentPlayerMeta(core);
                 };
 
                 core.ContainsFullScreenElementChanged += (s, e) => ToggleFullscreen(core.ContainsFullScreenElement);
@@ -937,6 +939,11 @@ namespace Streamy
                 var root = doc.RootElement;
                 var channel = root.TryGetProperty("channel", out var c) ? c.GetString() : null;
                 var pageUrl = root.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : core.Source;
+                if (Routes.StreamingUrl(pageUrl) != null && !string.Equals(_currentPlayerUrl, pageUrl, StringComparison.Ordinal))
+                {
+                    _currentPlayerUrl = pageUrl;
+                    UpdatePlayerWatchlistButton();
+                }
 
                 if (channel == "ready")
                 {
@@ -1223,7 +1230,7 @@ namespace Streamy
                 var obj = new
                 {
                     updatedAt = now.ToString("o"),
-                    version = "0.7.0",
+                    version = "0.8.0",
                     peerId = _backend.DeviceId,
                     signedIn = _backend.IsSignedIn,
                     player = new
@@ -1403,8 +1410,23 @@ namespace Streamy
             UpdatePlayerWatchlistButton();
         }
 
+        private void SyncCurrentPlayerMeta(CoreWebView2 core)
+        {
+            if (core == null) return;
+            var sourceUrl = core.Source;
+            if (!string.IsNullOrEmpty(sourceUrl)) _currentPlayerUrl = sourceUrl;
+            _currentPlayerTitle = core.DocumentTitle;
+            var src = Routes.FindSource(_currentPlayerUrl);
+            if (src != null) _activeSourceId = src.Id;
+            PlayerTitleText.Text = Routes.CleanTitle(_currentPlayerTitle, src);
+            UpdatePlayerWatchlistButton();
+            HighlightNav();
+        }
+
         private async void CreateParty_Click(object sender, RoutedEventArgs e)
         {
+            var liveUrl = PlayerWebView?.CoreWebView2?.Source;
+            if (Routes.StreamingUrl(liveUrl) != null) _currentPlayerUrl = liveUrl;
             if (string.IsNullOrEmpty(_currentPlayerUrl) || Routes.StreamingUrl(_currentPlayerUrl) == null)
             {
                 PartyErrorText.Text = "Open a video in Netflix, Prime Video, Hotstar, or YouTube first.";
