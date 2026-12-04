@@ -4,11 +4,15 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using Microsoft.Web.WebView2.Core;
 
@@ -123,7 +127,7 @@ namespace Streamy
             if (_isFullscreen) return;
             _sidebarVisible = !_sidebarVisible;
             SidebarPanel.Visibility = _sidebarVisible ? Visibility.Visible : Visibility.Collapsed;
-            SidebarColumn.Width = new GridLength(_sidebarVisible ? 228 : 0);
+            SidebarColumn.Width = new GridLength(_sidebarVisible ? SidebarWidth : 0);
         }
 
         private string _pendingPartyCode;
@@ -183,10 +187,274 @@ namespace Streamy
             }
         }
 
+        // ============================================================
+        // UI helpers (visual only)
+        // ============================================================
+
+        private const double SidebarWidth = 232;
+        private const double PartyDrawerWidth = 320;
+
+        private static readonly Dictionary<string, Color> ServiceTints = new Dictionary<string, Color>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "netflix", Color.FromRgb(0xB2, 0x07, 0x10) },
+            { "primevideo", Color.FromRgb(0x00, 0x6E, 0x96) },
+            { "jiohotstar", Color.FromRgb(0x3B, 0x2A, 0x9E) },
+            { "sonyliv", Color.FromRgb(0x8A, 0x5A, 0x12) },
+            { "zee5", Color.FromRgb(0x6A, 0x22, 0xA8) },
+            { "fancode", Color.FromRgb(0xB8, 0x45, 0x10) },
+            { "youtube", Color.FromRgb(0xB0, 0x0F, 0x0F) },
+        };
+
+        private static readonly Dictionary<string, string> RegionNames = new Dictionary<string, string>
+        {
+            { "IN", "India" }, { "US", "the US" }, { "GB", "the UK" }, { "CA", "Canada" },
+        };
+
+        private static readonly Regex NotificationPrefix = new Regex(@"^\(\d+\)\s*", RegexOptions.Compiled);
+
+        private Brush Res(string key) => (Brush)FindResource(key);
+
+        private static bool MotionEnabled => SystemParameters.ClientAreaAnimation;
+
+        // Strip the "(267) " unread badge that sites put in document titles and "Prime Video: " prefixes.
+        private static string DisplayTitle(string raw)
+        {
+            var t = NotificationPrefix.Replace((raw ?? string.Empty).Trim(), string.Empty);
+            if (t.StartsWith("Prime Video: ", StringComparison.OrdinalIgnoreCase)) t = t.Substring("Prime Video: ".Length);
+            return string.IsNullOrWhiteSpace(t) ? "Untitled" : t;
+        }
+
+        private static ImageSource LoadImage(string url, int decodeWidth)
+        {
+            if (string.IsNullOrEmpty(url)) return null;
+            try
+            {
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.UriSource = new Uri(url);
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                if (decodeWidth > 0) bmp.DecodePixelWidth = decodeWidth;
+                bmp.EndInit();
+                // Local files decode synchronously (OnLoad), so they can be frozen right away. Remote images are
+                // still downloading here and must stay unfrozen until their download completes.
+                if (bmp.UriSource.IsFile && bmp.CanFreeze) bmp.Freeze();
+                return bmp;
+            }
+            catch { return null; }
+        }
+
+        // Decoded, frozen service icons keyed by icon file, so re-renders don't re-read them from disk per card.
+        private static readonly Dictionary<string, ImageSource> ServiceIconCache = new Dictionary<string, ImageSource>(StringComparer.OrdinalIgnoreCase);
+
+        private static ImageSource LoadServiceIcon(SourceDefinition src)
+        {
+            if (src == null || string.IsNullOrEmpty(src.IconFile)) return null;
+            if (ServiceIconCache.TryGetValue(src.IconFile, out var cached)) return cached;
+            var path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets", "services", src.IconFile);
+            var icon = File.Exists(path) ? LoadImage(path, 96) : null;
+            ServiceIconCache[src.IconFile] = icon;
+            return icon;
+        }
+
+        private static Color TintFor(string serviceId)
+        {
+            return serviceId != null && ServiceTints.TryGetValue(serviceId, out var c) ? c : Color.FromRgb(0x2A, 0x2D, 0x3A);
+        }
+
+        private static Brush PlaceholderBrush(string serviceId)
+        {
+            var c = TintFor(serviceId);
+            var brush = new LinearGradientBrush(
+                Color.FromArgb(0xFF, (byte)(c.R * 0.55), (byte)(c.G * 0.55), (byte)(c.B * 0.55)),
+                Color.FromRgb(0x14, 0x15, 0x1B),
+                new Point(0, 0), new Point(1, 1));
+            brush.Freeze();
+            return brush;
+        }
+
+        private static Color AvatarColor(string seed)
+        {
+            Color[] palette =
+            {
+                Color.FromRgb(0x2B, 0x6C, 0xFF), Color.FromRgb(0x7C, 0x3A, 0xED), Color.FromRgb(0xDB, 0x27, 0x77),
+                Color.FromRgb(0x05, 0x96, 0x69), Color.FromRgb(0xD9, 0x77, 0x06), Color.FromRgb(0x08, 0x91, 0xB2),
+            };
+            int h = 0;
+            foreach (var ch in seed ?? string.Empty) h = (h * 31 + ch) & 0x7FFFFFFF;
+            return palette[h % palette.Length];
+        }
+
+        private static string Initials(string name)
+        {
+            var parts = (name ?? string.Empty).Split(new[] { ' ', '.', '@', '_' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) return "?";
+            if (parts.Length == 1) return parts[0].Substring(0, 1).ToUpperInvariant();
+            return (parts[0].Substring(0, 1) + parts[1].Substring(0, 1)).ToUpperInvariant();
+        }
+
+        private TextBlock Glyph(string code, double size, Brush fg = null) => new TextBlock
+        {
+            Text = code,
+            FontFamily = (FontFamily)FindResource("IconFont"),
+            FontSize = size,
+            Foreground = fg ?? Res("TextSecondary"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        private Border MakeAvatar(string name, double size)
+        {
+            return new Border
+            {
+                Width = size,
+                Height = size,
+                CornerRadius = new CornerRadius(size / 2),
+                Background = new SolidColorBrush(AvatarColor(name)),
+                Child = new TextBlock
+                {
+                    Text = Initials(name),
+                    FontSize = Math.Round(size * 0.42),
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Brushes.White,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+            };
+        }
+
+        // Gentle hover lift for cards; replaced by a brightness change when animations are off.
+        private static void AttachHoverLift(FrameworkElement target, Border frame, Border shadowHost)
+        {
+            var shift = new TranslateTransform();
+            target.RenderTransform = shift;
+            var idleBorder = frame.BorderBrush;
+            var hoverBorder = new SolidColorBrush(Color.FromArgb(0x59, 0xFF, 0xFF, 0xFF));
+            void Raise()
+            {
+                frame.BorderBrush = hoverBorder;
+                if (MotionEnabled)
+                {
+                    shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-4, TimeSpan.FromMilliseconds(160)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+                    shadowHost.Effect = new DropShadowEffect { BlurRadius = 22, ShadowDepth = 6, Opacity = 0.5, Color = Colors.Black };
+                }
+            }
+            void Settle()
+            {
+                if (target.IsMouseOver || target.IsKeyboardFocused) return;
+                frame.BorderBrush = idleBorder;
+                if (MotionEnabled)
+                {
+                    shift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(200)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+                }
+                shadowHost.Effect = null;
+            }
+            target.MouseEnter += (s, e) => Raise();
+            target.MouseLeave += (s, e) => Settle();
+            target.GotKeyboardFocus += (s, e) => Raise();
+            target.LostKeyboardFocus += (s, e) => Settle();
+        }
+
+        private static TextBlock MakeSubheading(string text) => new TextBlock
+        {
+            Text = text,
+            FontFamily = (FontFamily)Application.Current.FindResource("DisplayFont"),
+            FontSize = 17,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = (Brush)Application.Current.FindResource("TextPrimary"),
+            Margin = new Thickness(0, 0, 0, 12),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        // A horizontal shelf of cards. Vertical wheel keeps scrolling the page; Shift+wheel or the arrows move the shelf.
+        private FrameworkElement MakeShelf(string title, IEnumerable<FrameworkElement> cards, string caption = null)
+        {
+            var root = new StackPanel { Margin = new Thickness(0, 0, 0, 30) };
+
+            var header = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 12) };
+            var arrows = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var prev = new Button { Content = "", Style = (Style)FindResource("IconButton"), Width = 32, Height = 32, FontSize = 11, ToolTip = "Scroll left" };
+            var next = new Button { Content = "", Style = (Style)FindResource("IconButton"), Width = 32, Height = 32, FontSize = 11, ToolTip = "Scroll right" };
+            AutomationProperties.SetName(prev, "Scroll " + title + " left");
+            AutomationProperties.SetName(next, "Scroll " + title + " right");
+            arrows.Children.Add(prev);
+            arrows.Children.Add(next);
+            DockPanel.SetDock(arrows, Dock.Right);
+            header.Children.Add(arrows);
+
+            var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
+            var heading = MakeSubheading(title);
+            heading.Margin = new Thickness(0);
+            titleRow.Children.Add(heading);
+            if (!string.IsNullOrEmpty(caption))
+            {
+                titleRow.Children.Add(new TextBlock { Text = caption, FontSize = 12.5, Foreground = Res("TextTertiary"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 2, 0, 0) });
+            }
+            header.Children.Add(titleRow);
+            root.Children.Add(header);
+
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            foreach (var c in cards) row.Children.Add(c);
+
+            var scroller = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Focusable = false,
+                Content = row,
+                Padding = new Thickness(0, 6, 0, 6),
+                Margin = new Thickness(0, -6, 0, -6),
+            };
+            scroller.PreviewMouseWheel += (s, e) =>
+            {
+                e.Handled = true;
+                if (Keyboard.Modifiers == ModifierKeys.Shift) scroller.ScrollToHorizontalOffset(scroller.HorizontalOffset - e.Delta);
+                else LibraryScrollView.ScrollToVerticalOffset(LibraryScrollView.VerticalOffset - e.Delta);
+            };
+            void UpdateArrows()
+            {
+                prev.IsEnabled = scroller.HorizontalOffset > 1;
+                next.IsEnabled = scroller.HorizontalOffset < scroller.ScrollableWidth - 1;
+                arrows.Visibility = scroller.ScrollableWidth > 1 ? Visibility.Visible : Visibility.Hidden;
+            }
+            scroller.ScrollChanged += (s, e) => UpdateArrows();
+            prev.Click += (s, e) => scroller.ScrollToHorizontalOffset(Math.Max(0, scroller.HorizontalOffset - scroller.ViewportWidth * 0.85));
+            next.Click += (s, e) => scroller.ScrollToHorizontalOffset(scroller.HorizontalOffset + scroller.ViewportWidth * 0.85);
+            root.Children.Add(scroller);
+            return root;
+        }
+
+        private FrameworkElement MakeEmptyState(string glyph, string title, string body, string actionLabel = null, Action action = null)
+        {
+            var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 56, 0, 24), MaxWidth = 380 };
+            stack.Children.Add(new Border
+            {
+                Width = 56,
+                Height = 56,
+                CornerRadius = new CornerRadius(28),
+                Background = Res("BgCard"),
+                BorderBrush = Res("BorderSubtle"),
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 16),
+                Child = new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 22, Foreground = Res("TextSecondary"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            });
+            stack.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) });
+            stack.Children.Add(new TextBlock { Text = body, FontSize = 13, Foreground = Res("TextSecondary"), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, LineHeight = 19 });
+            if (!string.IsNullOrEmpty(actionLabel) && action != null)
+            {
+                var btn = new Button { Content = actionLabel, Style = (Style)FindResource("SecondaryButton"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 18, 0, 0) };
+                btn.Click += (s, e) => action();
+                stack.Children.Add(btn);
+            }
+            return stack;
+        }
+
+        // ============================================================
+        // Sidebar
+        // ============================================================
+
         private void BuildSourcesSidebar()
         {
             SourcesNavList.Children.Clear();
-            var baseDir = AppDomain.CurrentDomain.BaseDirectory;
             for (int i = 0; i < Routes.BuiltInSources.Length; i++)
             {
                 var src = Routes.BuiltInSources[i];
@@ -194,35 +462,36 @@ namespace Streamy
                 var btn = new Button
                 {
                     Style = (Style)FindResource("SidebarNavButton"),
-                    Tag = "source:" + src.Id,
+                    CommandParameter = src.Id,
+                    ToolTip = "Open " + src.Name + " (Ctrl+" + idx + ")",
                 };
+                AutomationProperties.SetName(btn, src.Name);
 
-                var dock = new DockPanel { LastChildFill = true, Width = 180 };
+                var dock = new DockPanel { LastChildFill = true };
                 var hint = new TextBlock
                 {
-                    Text = "Ctrl+" + idx,
+                    Text = "Ctrl " + idx,
                     FontSize = 10.5,
-                    Foreground = new SolidColorBrush(Color.FromRgb(0x6E, 0x6E, 0x7C)),
+                    Foreground = Res("TextTertiary"),
                     VerticalAlignment = VerticalAlignment.Center,
                 };
                 DockPanel.SetDock(hint, Dock.Right);
                 dock.Children.Add(hint);
 
                 var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                var iconPath = Path.Combine(baseDir, "assets", "services", src.IconFile);
-                if (File.Exists(iconPath))
+                var icon = LoadServiceIcon(src);
+                if (icon != null)
                 {
-                    try
+                    var iconHost = new Border
                     {
-                        row.Children.Add(new Image
-                        {
-                            Source = new BitmapImage(new Uri(iconPath)),
-                            Width = 18,
-                            Height = 18,
-                            Margin = new Thickness(0, 0, 9, 0),
-                        });
-                    }
-                    catch { }
+                        Width = 20,
+                        Height = 20,
+                        CornerRadius = new CornerRadius(5),
+                        Margin = new Thickness(-1, 0, 9, 0),
+                        Background = new ImageBrush(icon) { Stretch = Stretch.UniformToFill },
+                    };
+                    RenderOptions.SetBitmapScalingMode(iconHost, BitmapScalingMode.HighQuality);
+                    row.Children.Add(iconHost);
                 }
                 row.Children.Add(new TextBlock { Text = src.Name, VerticalAlignment = VerticalAlignment.Center });
                 dock.Children.Add(row);
@@ -237,17 +506,41 @@ namespace Streamy
         {
             if (_backend.IsSignedIn && _backend.CurrentUser != null)
             {
-                AccountNameText.Text = !string.IsNullOrWhiteSpace(_backend.CurrentUser.Name)
+                var name = !string.IsNullOrWhiteSpace(_backend.CurrentUser.Name)
                     ? _backend.CurrentUser.Name
                     : _backend.CurrentUser.Email;
+                AccountNameText.Text = name;
                 SyncStatusText.Text = _library.SyncStatus;
-                AccountActionButton.Content = "Sync";
+                AccountAvatarText.FontFamily = (FontFamily)FindResource("TextFont");
+                AccountAvatarText.Text = Initials(name);
+                // Same identity colour as the Settings avatar (MakeAvatar).
+                AccountAvatar.Background = new SolidColorBrush(AvatarColor(name));
+                AccountAvatar.BorderThickness = new Thickness(0);
+                AccountAvatarText.Foreground = Brushes.White;
+                AccountActionButton.Style = (Style)FindResource("IconButton");
+                AccountActionButton.Width = 30;
+                AccountActionButton.Height = 30;
+                AccountActionButton.FontSize = 13;
+                AccountActionButton.Content = "";
+                AccountActionButton.ToolTip = "Sync now";
+                AutomationProperties.SetName(AccountActionButton, "Sync now");
             }
             else
             {
                 AccountNameText.Text = "Not signed in";
-                SyncStatusText.Text = "Local library";
-                AccountActionButton.Content = "Sign In";
+                SyncStatusText.Text = "Library stays on this PC";
+                AccountAvatar.Background = Res("BgControl");
+                AccountAvatar.BorderThickness = new Thickness(1);
+                AccountAvatarText.Foreground = Res("TextSecondary");
+                AccountAvatarText.FontFamily = (FontFamily)FindResource("IconFont");
+                AccountAvatarText.Text = "";
+                AccountActionButton.Style = (Style)FindResource("SecondaryButton");
+                AccountActionButton.ClearValue(WidthProperty);
+                AccountActionButton.ClearValue(HeightProperty);
+                AccountActionButton.FontSize = 12;
+                AccountActionButton.Content = "Sign in";
+                AccountActionButton.ToolTip = "Sign in with Google to sync across devices";
+                AutomationProperties.SetName(AccountActionButton, "Sign in");
             }
         }
 
@@ -268,12 +561,9 @@ namespace Streamy
 
             foreach (var child in SourcesNavList.Children)
             {
-                if (child is Button b && b.Tag is string t && t.StartsWith("source:", StringComparison.Ordinal))
+                if (child is Button b && b.CommandParameter is string id)
                 {
-                    var id = t.Substring("source:".Length);
-                    b.Background = (_activeSection == "player" && _activeSourceId == id)
-                        ? new SolidColorBrush(Color.FromRgb(0x2A, 0x2A, 0x36))
-                        : Brushes.Transparent;
+                    b.Tag = (_activeSection == "player" && _activeSourceId == id) ? "active" : null;
                 }
             }
         }
@@ -281,7 +571,7 @@ namespace Streamy
         private void ShowSection(string section)
         {
             _activeSection = section;
-            DetailOverlay.Visibility = Visibility.Collapsed;
+            CloseDetailOverlay(restoreFocus: false);
             if (section == "player")
             {
                 LibraryHost.Visibility = Visibility.Collapsed;
@@ -301,6 +591,7 @@ namespace Streamy
                 else if (section == "watchlist") RenderWatchlist();
                 else if (section == "history") RenderHistory();
                 else if (section == "settings") RenderSettings();
+                LibraryScrollView.ScrollToTop();
             }
             HighlightNav();
         }
@@ -316,98 +607,222 @@ namespace Streamy
             if (_activeSection == "home") RenderHome();
         }
 
+        // ============================================================
+        // Home
+        // ============================================================
+
         private void RenderHome()
         {
+            var offset = LibraryScrollView.VerticalOffset;
             LibraryContent.Children.Clear();
 
-            var continuing = _library.History.Where(h => h.IsInProgress).Take(8).ToList();
-            if (continuing.Count > 0)
+            if (_catalogLoaded)
             {
-                LibraryContent.Children.Add(MakeSubheading("Continue Watching"));
-                var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 20) };
-                foreach (var h in continuing) wrap.Children.Add(MakeHistoryCard(h));
-                LibraryContent.Children.Add(wrap);
+                var spotlight = _popularMovies.Concat(_popularShows).FirstOrDefault(i => !string.IsNullOrEmpty(i.BackdropUrl));
+                if (spotlight != null) LibraryContent.Children.Add(MakeSpotlight(spotlight));
+            }
+            else
+            {
+                LibraryContent.Children.Add(new Border { Height = 300, CornerRadius = new CornerRadius(14), Background = Res("BgCard"), Margin = new Thickness(0, 0, 0, 32) });
             }
 
-            var toWatch = _library.Watchlist.Where(w => !w.IsWatched).Take(8).ToList();
+            var continuing = _library.History.Where(h => h.IsInProgress).Take(12).ToList();
+            if (continuing.Count > 0)
+            {
+                LibraryContent.Children.Add(MakeShelf("Continue watching", continuing.Select(h => (FrameworkElement)MakeHistoryCard(h))));
+            }
+
+            var toWatch = _library.Watchlist.Where(w => !w.IsWatched).Take(20).ToList();
             if (toWatch.Count > 0)
             {
-                LibraryContent.Children.Add(MakeSubheading("From Your Watchlist"));
-                var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 20) };
-                foreach (var w in toWatch) wrap.Children.Add(MakeWatchlistCard(w));
-                LibraryContent.Children.Add(wrap);
+                LibraryContent.Children.Add(MakeShelf("From your Watchlist", toWatch.Select(w => (FrameworkElement)MakeWatchlistCard(w))));
             }
 
             if (!_catalogLoaded)
             {
-                LibraryContent.Children.Add(MakeSubheading("Popular Movies"));
-                LibraryContent.Children.Add(new TextBlock { Text = "Loading catalog…", Foreground = (Brush)FindResource("TextSecondary"), FontSize = 13 });
+                LibraryContent.Children.Add(MakeShelf("Popular movies", Enumerable.Range(0, 8).Select(_ => (FrameworkElement)MakeSkeletonCard())));
                 return;
             }
 
             if (_popularMovies.Count == 0 && _popularShows.Count == 0)
             {
-                LibraryContent.Children.Add(MakeSubheading("Discover"));
-                var errRow = new StackPanel { Orientation = Orientation.Horizontal };
-                errRow.Children.Add(new TextBlock { Text = "Couldn't load catalog right now. ", Foreground = (Brush)FindResource("TextSecondary"), VerticalAlignment = VerticalAlignment.Center, FontSize = 13 });
-                var retry = new Button { Content = "Retry", Style = (Style)FindResource("SecondaryButton"), Margin = new Thickness(6, 0, 0, 0) };
-                retry.Click += async (s, e) => { _catalogLoaded = false; RenderHome(); await LoadDiscoverAsync(); };
-                errRow.Children.Add(retry);
-                LibraryContent.Children.Add(errRow);
+                LibraryContent.Children.Add(MakeEmptyState("", "Couldn't load popular titles",
+                    "Check your internet connection, then try again. Your services in the sidebar still work.",
+                    "Try again", async () => { _catalogLoaded = false; RenderHome(); await LoadDiscoverAsync(); }));
                 return;
             }
 
+            var where = RegionNames.TryGetValue(_region, out var rn) ? "in " + rn : null;
             if (_popularMovies.Count > 0)
             {
-                LibraryContent.Children.Add(MakeSubheading("Popular Movies"));
-                var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 20) };
-                foreach (var item in _popularMovies.Take(12)) wrap.Children.Add(MakeCatalogCard(item));
-                LibraryContent.Children.Add(wrap);
+                LibraryContent.Children.Add(MakeShelf("Popular movies", _popularMovies.Select(i => (FrameworkElement)MakeCatalogCard(i)), where));
             }
 
             if (_popularShows.Count > 0)
             {
-                LibraryContent.Children.Add(MakeSubheading("Popular TV Shows"));
-                var wrap = new WrapPanel();
-                foreach (var item in _popularShows.Take(12)) wrap.Children.Add(MakeCatalogCard(item));
-                LibraryContent.Children.Add(wrap);
+                LibraryContent.Children.Add(MakeShelf("Popular TV shows", _popularShows.Select(i => (FrameworkElement)MakeCatalogCard(i)), where));
             }
+
+            LibraryScrollView.ScrollToVerticalOffset(offset);
         }
+
+        // The signature element: the top title's backdrop as a cinematic spotlight.
+        private FrameworkElement MakeSpotlight(CatalogItem item)
+        {
+            var host = new Grid { Height = 320, Margin = new Thickness(0, 0, 0, 34) };
+
+            var backdrop = LoadImage(item.BackdropUrl, 1280);
+            host.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(14),
+                Background = backdrop != null
+                    ? (Brush)new ImageBrush(backdrop) { Stretch = Stretch.UniformToFill, AlignmentY = AlignmentY.Top }
+                    : PlaceholderBrush(item.ServiceId),
+            });
+
+            var sideScrim = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
+            sideScrim.GradientStops.Add(new GradientStop(Color.FromArgb(0xF2, 0x0B, 0x0C, 0x10), 0));
+            sideScrim.GradientStops.Add(new GradientStop(Color.FromArgb(0xD8, 0x0B, 0x0C, 0x10), 0.42));
+            sideScrim.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0x0B, 0x0C, 0x10), 0.8));
+            host.Children.Add(new Border { CornerRadius = new CornerRadius(14), Background = sideScrim });
+
+            var bottomScrim = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+            bottomScrim.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0x0B, 0x0C, 0x10), 0.55));
+            bottomScrim.GradientStops.Add(new GradientStop(Color.FromArgb(0xCC, 0x0B, 0x0C, 0x10), 1));
+            host.Children.Add(new Border { CornerRadius = new CornerRadius(14), Background = bottomScrim });
+
+            host.Children.Add(new Border { CornerRadius = new CornerRadius(14), BorderBrush = new SolidColorBrush(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1) });
+
+            var copy = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(32, 0, 32, 30), MaxWidth = 480 };
+            var eyebrow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            eyebrow.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(0x33, 0x0A, 0x84, 0xFF)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(0x66, 0x0A, 0x84, 0xFF)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(9, 2, 9, 3),
+                Child = new TextBlock
+                {
+                    Text = "Popular " + (RegionNames.TryGetValue(_region, out var rn) ? "in " + rn : "right now"),
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Res("AccentText"),
+                },
+            });
+            copy.Children.Add(eyebrow);
+            copy.Children.Add(new TextBlock
+            {
+                Text = item.Title,
+                FontFamily = (FontFamily)FindResource("DisplayFont"),
+                FontSize = 34,
+                FontWeight = FontWeights.Bold,
+                Foreground = Brushes.White,
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 38,
+                Margin = new Thickness(0, 0, 0, 6),
+            });
+            var meta = new List<string>();
+            if (!string.IsNullOrEmpty(item.Year)) meta.Add(item.Year);
+            meta.Add(item.MediaType == "tv" ? "Series" : "Film");
+            if (item.Rating > 0) meta.Add("★ " + item.Rating.ToString("0.0"));
+            copy.Children.Add(new TextBlock { Text = string.Join("  ·  ", meta), FontSize = 12.5, Foreground = new SolidColorBrush(Color.FromRgb(0xC9, 0xCC, 0xD6)), Margin = new Thickness(0, 0, 0, 8) });
+            if (!string.IsNullOrEmpty(item.Overview))
+            {
+                copy.Children.Add(new TextBlock
+                {
+                    Text = item.Overview,
+                    FontSize = 13,
+                    Foreground = new SolidColorBrush(Color.FromRgb(0xC9, 0xCC, 0xD6)),
+                    TextWrapping = TextWrapping.Wrap,
+                    TextTrimming = TextTrimming.WordEllipsis,
+                    MaxHeight = 38,
+                    LineHeight = 19,
+                    Margin = new Thickness(0, 0, 0, 16),
+                });
+            }
+            var actions = new StackPanel { Orientation = Orientation.Horizontal };
+            var watch = new Button { Style = (Style)FindResource("PrimaryButton"), MinHeight = 36, Padding = new Thickness(16, 0, 18, 0) };
+            var watchContent = new StackPanel { Orientation = Orientation.Horizontal };
+            watchContent.Children.Add(Glyph("", 12, Brushes.White));
+            watchContent.Children.Add(new TextBlock { Text = "Where to watch", Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            watch.Content = watchContent;
+            watch.Click += (s, e) => _ = ShowTitleDetailAsync(item);
+            actions.Children.Add(watch);
+            copy.Children.Add(actions);
+            host.Children.Add(copy);
+            return host;
+        }
+
+        // ============================================================
+        // Search
+        // ============================================================
+
+        private bool _searching;
 
         private void RenderSearch()
         {
             LibraryContent.Children.Clear();
 
-            var bar = new DockPanel { LastChildFill = true, MaxWidth = 540, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 20) };
-            var goBtn = new Button { Content = "Search", Style = (Style)FindResource("PrimaryButton"), Margin = new Thickness(8, 0, 0, 0) };
-            DockPanel.SetDock(goBtn, Dock.Right);
-            var box = new TextBox
+            var field = new Border
             {
-                Text = _lastSearchQuery,
-                Width = 400,
-                Background = new SolidColorBrush(Color.FromRgb(0x1C, 0x1C, 0x22)),
-                Foreground = (Brush)FindResource("TextPrimary"),
-                CaretBrush = (Brush)FindResource("AccentBrush"),
-                BorderBrush = (Brush)FindResource("BorderSubtle"),
+                Background = Res("BgInput"),
+                BorderBrush = Res("BorderStrong"),
                 BorderThickness = new Thickness(1),
-                Padding = new Thickness(10, 8, 10, 8),
-                FontSize = 13.5,
+                CornerRadius = new CornerRadius(10),
+                Height = 46,
+                MaxWidth = 620,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(14, 0, 6, 0),
+                Margin = new Thickness(0, 4, 0, 24),
             };
+            var fieldGrid = new Grid();
+            fieldGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            fieldGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            fieldGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var icon = Glyph("", 15, Res("TextTertiary"));
+            icon.Margin = new Thickness(0, 0, 10, 0);
+            fieldGrid.Children.Add(icon);
+            var box = new TextBox { Text = _lastSearchQuery, Style = (Style)FindResource("BareInput"), FontSize = 15 };
+            AutomationProperties.SetName(box, "Search movies and TV shows");
+            Grid.SetColumn(box, 1);
+            fieldGrid.Children.Add(box);
+            var placeholder = new TextBlock { Text = "Movies and TV shows", FontSize = 15, Foreground = Res("TextTertiary"), IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(2, 0, 10, 0), Visibility = string.IsNullOrEmpty(_lastSearchQuery) ? Visibility.Visible : Visibility.Collapsed };
+            Grid.SetColumn(placeholder, 1);
+            fieldGrid.Children.Add(placeholder);
+            box.TextChanged += (s, e) => placeholder.Visibility = string.IsNullOrEmpty(box.Text) ? Visibility.Visible : Visibility.Collapsed;
+            var goBtn = new Button { Content = "Search", Style = (Style)FindResource("PrimaryButton"), MinHeight = 34, Margin = new Thickness(8, 0, 0, 0) };
+            Grid.SetColumn(goBtn, 2);
+            fieldGrid.Children.Add(goBtn);
+            field.Child = fieldGrid;
+            box.GotKeyboardFocus += (s, e) => field.BorderBrush = Res("AccentBrush");
+            box.LostKeyboardFocus += (s, e) => field.BorderBrush = Res("BorderStrong");
             goBtn.Click += async (s, e) => await RunSearchAsync(box.Text);
             box.KeyDown += async (s, e) => { if (e.Key == Key.Enter) await RunSearchAsync(box.Text); };
-            bar.Children.Add(goBtn);
-            bar.Children.Add(box);
-            LibraryContent.Children.Add(bar);
+            LibraryContent.Children.Add(field);
+            Dispatcher.BeginInvoke(new Action(() => { box.Focus(); box.CaretIndex = box.Text.Length; }), System.Windows.Threading.DispatcherPriority.Input);
 
-            if (_searchResults.Count == 0)
+            if (_searching)
             {
-                var hint = string.IsNullOrWhiteSpace(_lastSearchQuery)
-                    ? "Search movies and TV shows to see where they stream."
-                    : "No results found for \"" + _lastSearchQuery + "\".";
-                LibraryContent.Children.Add(new TextBlock { Text = hint, Foreground = (Brush)FindResource("TextSecondary"), FontSize = 13 });
+                var wrap = new WrapPanel();
+                for (int i = 0; i < 10; i++) wrap.Children.Add(MakeSkeletonCard());
+                LibraryContent.Children.Add(wrap);
+            }
+            else if (_searchResults.Count == 0)
+            {
+                LibraryContent.Children.Add(string.IsNullOrWhiteSpace(_lastSearchQuery)
+                    ? MakeEmptyState("", "Find something to watch", "Search any movie or TV show to see which of your services streams it.")
+                    : MakeEmptyState("", "No results for “" + _lastSearchQuery + "”", "Check the spelling, or try the original title."));
             }
             else
             {
+                LibraryContent.Children.Add(new TextBlock
+                {
+                    Text = _searchResults.Count + (_searchResults.Count == 1 ? " result" : " results") + " for “" + _lastSearchQuery + "”",
+                    FontSize = 12.5,
+                    Foreground = Res("TextTertiary"),
+                    Margin = new Thickness(0, 0, 0, 14),
+                });
                 var wrap = new WrapPanel();
                 foreach (var item in _searchResults) wrap.Children.Add(MakeCatalogCard(item));
                 LibraryContent.Children.Add(wrap);
@@ -418,19 +833,33 @@ namespace Streamy
         {
             _lastSearchQuery = (query ?? string.Empty).Trim();
             if (string.IsNullOrEmpty(_lastSearchQuery)) return;
+            _searching = true;
             ShowSection("search");
-            _searchResults = await _backend.FetchTmdbListAsync("search/multi?language=en-US&query=" + Uri.EscapeDataString(_lastSearchQuery));
+            try
+            {
+                _searchResults = await _backend.FetchTmdbListAsync("search/multi?language=en-US&query=" + Uri.EscapeDataString(_lastSearchQuery));
+            }
+            finally
+            {
+                _searching = false;
+            }
             if (_activeSection == "search") RenderSearch();
         }
+
+        // ============================================================
+        // Watchlist
+        // ============================================================
 
         private void RenderWatchlist()
         {
             LibraryContent.Children.Clear();
 
-            var filters = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 18) };
-            filters.Children.Add(MakeFilterButton("All", "all"));
-            filters.Children.Add(MakeFilterButton("To Watch", "unwatched"));
-            filters.Children.Add(MakeFilterButton("Watched", "watched"));
+            int all = _library.Watchlist.Count;
+            int unwatched = _library.Watchlist.Count(w => !w.IsWatched);
+            var filters = new WrapPanel { Margin = new Thickness(0, 4, 0, 14) };
+            filters.Children.Add(MakeFilterButton("All  " + all, "all"));
+            filters.Children.Add(MakeFilterButton("To watch  " + unwatched, "unwatched"));
+            filters.Children.Add(MakeFilterButton("Watched  " + (all - unwatched), "watched"));
             LibraryContent.Children.Add(filters);
 
             var items = _library.Watchlist.Where(w =>
@@ -440,13 +869,12 @@ namespace Streamy
 
             if (items.Count == 0)
             {
-                LibraryContent.Children.Add(new TextBlock
-                {
-                    Text = "Your watchlist is empty. Right-click any poster (in Library or inside Netflix/Prime/Hotstar) or click '+ Watchlist' in the player.",
-                    Foreground = (Brush)FindResource("TextSecondary"),
-                    FontSize = 13,
-                    TextWrapping = TextWrapping.Wrap,
-                });
+                LibraryContent.Children.Add(all == 0
+                    ? MakeEmptyState("", "Your Watchlist is empty",
+                        "Right-click any poster and choose Add to Watchlist, or press the bookmark button while a title is playing.",
+                        "Browse popular titles", () => ShowSection("home"))
+                    : MakeEmptyState("", _watchlistFilter == "watched" ? "Nothing marked as watched" : "You're all caught up",
+                        _watchlistFilter == "watched" ? "Titles you mark as watched show up here." : "Everything on your Watchlist is marked as watched."));
             }
             else
             {
@@ -461,12 +889,17 @@ namespace Streamy
             var btn = new Button
             {
                 Content = label,
-                Style = (Style)FindResource(_watchlistFilter == key ? "PrimaryButton" : "SecondaryButton"),
-                Margin = new Thickness(0, 0, 8, 0),
+                Style = (Style)FindResource("ChipButton"),
+                Tag = _watchlistFilter == key ? "active" : null,
+                Margin = new Thickness(0, 0, 8, 8),
             };
             btn.Click += (s, e) => { _watchlistFilter = key; RenderWatchlist(); };
             return btn;
         }
+
+        // ============================================================
+        // History
+        // ============================================================
 
         private void RenderHistory()
         {
@@ -474,120 +907,254 @@ namespace Streamy
 
             if (_library.History.Count == 0)
             {
-                LibraryContent.Children.Add(new TextBlock
-                {
-                    Text = "No playback history yet. Watch something in any source and your progress will sync here.",
-                    Foreground = (Brush)FindResource("TextSecondary"),
-                    FontSize = 13,
-                });
+                LibraryContent.Children.Add(MakeEmptyState("", "Nothing watched yet",
+                    "Play something from any service in the sidebar and your progress will appear here.",
+                    "Go to Home", () => ShowSection("home")));
                 return;
             }
 
-            var wrap = new WrapPanel();
-            foreach (var h in _library.History) wrap.Children.Add(MakeHistoryCard(h));
-            LibraryContent.Children.Add(wrap);
+            var inProgress = _library.History.Where(h => h.IsInProgress).ToList();
+            if (inProgress.Count > 0)
+            {
+                LibraryContent.Children.Add(MakeSubheading("In progress"));
+                var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 18) };
+                foreach (var h in inProgress) wrap.Children.Add(MakeHistoryCard(h));
+                LibraryContent.Children.Add(wrap);
+            }
+
+            var rest = _library.History.Where(h => !h.IsInProgress)
+                .GroupBy(h => h.UpdatedAt.ToLocalTime().Date)
+                .OrderByDescending(g => g.Key);
+            foreach (var day in rest)
+            {
+                var today = DateTime.Now.Date;
+                var label = day.Key == today ? "Today"
+                    : day.Key == today.AddDays(-1) ? "Yesterday"
+                    : day.Key.Year == today.Year ? day.Key.ToString("dddd, d MMMM")
+                    : day.Key.ToString("d MMMM yyyy");
+                LibraryContent.Children.Add(MakeSubheading(label));
+                var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 18) };
+                foreach (var h in day) wrap.Children.Add(MakeHistoryCard(h));
+                LibraryContent.Children.Add(wrap);
+            }
+        }
+
+        // ============================================================
+        // Settings
+        // ============================================================
+
+        private FrameworkElement MakeSettingsGroup(string title, params FrameworkElement[] rows)
+        {
+            var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 26) };
+            stack.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Res("TextSecondary"), Margin = new Thickness(2, 0, 0, 8) });
+            var card = new Border
+            {
+                Background = Res("BgCard"),
+                BorderBrush = Res("BorderSubtle"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+            };
+            var inner = new StackPanel();
+            for (int i = 0; i < rows.Length; i++)
+            {
+                if (i > 0) inner.Children.Add(new Border { Height = 1, Background = Res("BorderSubtle"), Margin = new Thickness(16, 0, 0, 0) });
+                inner.Children.Add(rows[i]);
+            }
+            card.Child = inner;
+            stack.Children.Add(card);
+            return stack;
+        }
+
+        private FrameworkElement MakeSettingsRow(string glyph, string title, string description, FrameworkElement trailing, FrameworkElement leading = null)
+        {
+            var grid = new Grid { Margin = new Thickness(16, 14, 16, 14), MinHeight = 36 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            FrameworkElement lead = leading;
+            if (lead == null && glyph != null)
+            {
+                lead = Glyph(glyph, 17, Res("TextSecondary"));
+                ((TextBlock)lead).Width = 22;
+            }
+            if (lead != null)
+            {
+                lead.Margin = new Thickness(0, 0, 14, 0);
+                lead.VerticalAlignment = VerticalAlignment.Center;
+                grid.Children.Add(lead);
+            }
+
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            text.Children.Add(new TextBlock { Text = title, FontSize = 13.5, Foreground = Res("TextPrimary"), TextTrimming = TextTrimming.CharacterEllipsis });
+            if (!string.IsNullOrEmpty(description))
+            {
+                text.Children.Add(new TextBlock { Text = description, FontSize = 12, Foreground = Res("TextSecondary"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0), LineHeight = 17 });
+            }
+            Grid.SetColumn(text, 1);
+            grid.Children.Add(text);
+
+            if (trailing != null)
+            {
+                trailing.VerticalAlignment = VerticalAlignment.Center;
+                trailing.HorizontalAlignment = HorizontalAlignment.Left;
+                Grid.SetColumn(trailing, 2);
+                grid.Children.Add(trailing);
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+                // When the row's real width can't fit the trailing control beside ~220 DIP of text, the control
+                // drops below the text instead of squeezing it. Decided per row, so a small toggle stays inline
+                // while wider button groups stack.
+                void Arrange(double width)
+                {
+                    trailing.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                    double trailW = trailing.DesiredSize.Width - trailing.Margin.Left - trailing.Margin.Right;
+                    double leadW = lead != null ? lead.DesiredSize.Width : 0;
+                    bool stack = width - leadW - trailW - 16 < 220;
+                    Grid.SetRow(trailing, stack ? 1 : 0);
+                    Grid.SetColumn(trailing, stack ? 1 : 2);
+                    trailing.Margin = stack ? new Thickness(0, 10, 0, 0) : new Thickness(16, 0, 0, 0);
+                }
+                Arrange(double.MaxValue);
+                grid.SizeChanged += (s, e) => { if (e.WidthChanged) Arrange(e.NewSize.Width); };
+            }
+            return grid;
+        }
+
+        private FrameworkElement MakeShortcutRow(string action, params string[] keys)
+        {
+            var dock = new DockPanel { LastChildFill = true, Margin = new Thickness(16, 10, 16, 10) };
+            var keysPanel = new StackPanel { Orientation = Orientation.Horizontal };
+            for (int i = 0; i < keys.Length; i++)
+            {
+                if (i > 0) keysPanel.Children.Add(new TextBlock { Text = "or", FontSize = 11.5, Foreground = Res("TextTertiary"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0) });
+                foreach (var part in keys[i].Split('+'))
+                {
+                    keysPanel.Children.Add(new Border
+                    {
+                        Background = Res("BgControl"),
+                        BorderBrush = Res("BorderStrong"),
+                        BorderThickness = new Thickness(1, 1, 1, 2),
+                        CornerRadius = new CornerRadius(4),
+                        Padding = new Thickness(6, 1, 6, 1),
+                        Margin = new Thickness(0, 0, 3, 0),
+                        MinWidth = 22,
+                        Child = new TextBlock { Text = part, FontSize = 11.5, Foreground = Res("TextPrimary"), HorizontalAlignment = HorizontalAlignment.Center },
+                    });
+                }
+            }
+            DockPanel.SetDock(keysPanel, Dock.Right);
+            dock.Children.Add(keysPanel);
+            dock.Children.Add(new TextBlock { Text = action, FontSize = 13, Foreground = Res("TextPrimary"), VerticalAlignment = VerticalAlignment.Center });
+            return dock;
         }
 
         private void RenderSettings()
         {
             LibraryContent.Children.Clear();
+            // The page stretches to the real available width (capped at 760 by pageHost below, anchored left) so
+            // settings rows measure the space they actually have rather than their own content width.
+            var page = new StackPanel { HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 4, 0, 0) };
 
-            var card = new Border
-            {
-                Background = (Brush)FindResource("BgCard"),
-                BorderBrush = (Brush)FindResource("BorderSubtle"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(20),
-                MaxWidth = 560,
-                HorizontalAlignment = HorizontalAlignment.Left,
-            };
-            var stack = new StackPanel();
-
-            stack.Children.Add(new TextBlock { Text = "Account & Sync", FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
-            var status = _backend.IsSignedIn
-                ? "Signed in as " + (_backend.CurrentUser?.Email ?? _backend.CurrentUser?.Name) + " · " + _library.SyncStatus
-                : "Sign in with Google to sync your Watchlist, History, and Watch Parties with Mac, iOS, and Web.";
-            stack.Children.Add(new TextBlock { Text = status, Foreground = (Brush)FindResource("TextSecondary"), FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) });
-
-            var acctBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 20) };
+            // Account
+            FrameworkElement accountRow;
             if (_backend.IsSignedIn)
             {
-                var syncBtn = new Button { Content = "Sync Now", Style = (Style)FindResource("PrimaryButton"), Margin = new Thickness(0, 0, 8, 0) };
+                var name = _backend.CurrentUser?.Name;
+                var email = _backend.CurrentUser?.Email;
+                var btns = new WrapPanel();
+                var syncBtn = new Button { Content = "Sync now", Style = (Style)FindResource("SecondaryButton"), Margin = new Thickness(0, 3, 8, 3) };
                 syncBtn.Click += async (s, e) => await _library.SyncNowAsync(resetCursor: true);
-                var outBtn = new Button { Content = "Sign Out", Style = (Style)FindResource("SecondaryButton") };
+                var outBtn = new Button { Content = "Sign out", Style = (Style)FindResource("GhostButton"), Margin = new Thickness(0, 3, 0, 3) };
                 outBtn.Click += (s, e) => _backend.SignOut();
-                acctBtns.Children.Add(syncBtn);
-                acctBtns.Children.Add(outBtn);
+                btns.Children.Add(syncBtn);
+                btns.Children.Add(outBtn);
+                accountRow = MakeSettingsRow(null,
+                    string.IsNullOrWhiteSpace(name) ? email : name,
+                    (string.IsNullOrWhiteSpace(name) ? string.Empty : email + "  ·  ") + _library.SyncStatus,
+                    btns,
+                    MakeAvatar(string.IsNullOrWhiteSpace(name) ? email : name, 36));
             }
             else
             {
-                var inBtn = new Button { Content = "Sign In with Google", Style = (Style)FindResource("PrimaryButton") };
+                var inBtn = new Button { Content = "Sign in with Google", Style = (Style)FindResource("PrimaryButton") };
                 inBtn.Click += async (s, e) =>
                 {
                     var err = await _backend.SignInAsync();
                     if (!string.IsNullOrEmpty(err)) MessageBox.Show(err, "Streamy Sign-In", MessageBoxButton.OK, MessageBoxImage.Warning);
                 };
-                acctBtns.Children.Add(inBtn);
+                accountRow = MakeSettingsRow("", "Not signed in",
+                    "Sign in to sync your Watchlist, History, and Watch Parties with Mac, iPhone, and the web.", inBtn);
             }
-            stack.Children.Add(acctBtns);
+            page.Children.Add(MakeSettingsGroup("Account", accountRow));
 
-            stack.Children.Add(new TextBlock { Text = "Player & Privacy", FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
-            var adCheck = new CheckBox
-            {
-                Content = "Enable AdGuard ad-blocking in streaming player",
-                IsChecked = _adGuardEnabled,
-                Foreground = (Brush)FindResource("TextPrimary"),
-                FontSize = 13,
-                Margin = new Thickness(0, 0, 0, 14),
-            };
-            adCheck.Checked += (s, e) => _adGuardEnabled = true;
-            adCheck.Unchecked += (s, e) => _adGuardEnabled = false;
-            stack.Children.Add(adCheck);
+            // Playback
+            var adToggle = new CheckBox { Style = (Style)FindResource("ToggleSwitch"), IsChecked = _adGuardEnabled };
+            AutomationProperties.SetName(adToggle, "Block ads in the player");
+            adToggle.Checked += (s, e) => _adGuardEnabled = true;
+            adToggle.Unchecked += (s, e) => _adGuardEnabled = false;
+            page.Children.Add(MakeSettingsGroup("Playback",
+                MakeSettingsRow("\uEA18", "Block ads in the player", "Uses AdGuard filters on streaming pages. Turn off if a service won't load.", adToggle)));
 
-            stack.Children.Add(new TextBlock { Text = "Streaming Region", FontSize = 13, Foreground = (Brush)FindResource("TextSecondary"), Margin = new Thickness(0, 0, 0, 6) });
-            var regionRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 18) };
+            // Discovery
+            var regionRow = new WrapPanel();
             foreach (var r in new[] { "IN", "US", "GB", "CA" })
             {
                 var code = r;
                 var rb = new Button
                 {
                     Content = code,
-                    Style = (Style)FindResource(_region == code ? "PrimaryButton" : "SecondaryButton"),
-                    Margin = new Thickness(0, 0, 8, 0),
+                    Style = (Style)FindResource("ChipButton"),
+                    Tag = _region == code ? "active" : null,
+                    Margin = new Thickness(0, 3, 6, 3),
+                    Padding = new Thickness(12, 0, 12, 0),
+                    ToolTip = RegionNames.TryGetValue(code, out var full) ? "Show what's streaming in " + full : null,
                 };
                 rb.Click += async (s, e) => { _region = code; RenderSettings(); await LoadDiscoverAsync(); };
                 regionRow.Children.Add(rb);
             }
-            stack.Children.Add(regionRow);
+            page.Children.Add(MakeSettingsGroup("Discovery",
+                MakeSettingsRow("", "Streaming region", "Popular titles and where-to-watch links follow this region.", regionRow)));
 
-            stack.Children.Add(new TextBlock { Text = "Keyboard Shortcuts", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
-            stack.Children.Add(new TextBlock
-            {
-                Text = "Ctrl+S / Ctrl+\\ — Toggle sidebar   ·   Ctrl+K — Search   ·   Ctrl+1..7 — Open source\nAlt+Ctrl+P — Play/Pause   ·   Alt+Ctrl+← / → — Seek ±10s",
-                Foreground = (Brush)FindResource("TextSecondary"),
-                FontSize = 12,
-                Margin = new Thickness(0, 0, 0, 16),
-            });
+            // Shortcuts
+            page.Children.Add(MakeSettingsGroup("Keyboard shortcuts",
+                MakeShortcutRow("Search", "Ctrl+K"),
+                MakeShortcutRow("Show or hide the sidebar", "Ctrl+S", "Ctrl+\\"),
+                MakeShortcutRow("Open a service", "Ctrl+1…7"),
+                MakeShortcutRow("Play or pause", "Ctrl+Alt+P"),
+                MakeShortcutRow("Skip back or forward 10 seconds", "Ctrl+Alt+←", "Ctrl+Alt+→"),
+                MakeShortcutRow("Exit full screen or close a sheet", "Esc")));
 
-            stack.Children.Add(new TextBlock
+            var version = typeof(MainWindow).Assembly.GetName().Version;
+            page.Children.Add(new TextBlock
             {
-                Text = "Streamy for Windows 0.9.0 · Native WPF + Microsoft Edge WebView2 (PlayReady + Widevine DRM)",
-                Foreground = (Brush)FindResource("TextSecondary"),
+                Text = "Streamy for Windows " + version.Major + "." + version.Minor + "." + version.Build + "  ·  Plays protected streams with Microsoft Edge WebView2",
+                Foreground = Res("TextTertiary"),
                 FontSize = 11.5,
+                Margin = new Thickness(2, 0, 0, 0),
             });
 
-            card.Child = stack;
-            LibraryContent.Children.Add(card);
+            var pageHost = new Grid();
+            pageHost.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MaxWidth = 760 });
+            pageHost.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            pageHost.Children.Add(page);
+            LibraryContent.Children.Add(pageHost);
         }
 
-        private Border MakeCatalogCard(CatalogItem item)
+        // ============================================================
+        // Cards
+        // ============================================================
+
+        private Button MakeCatalogCard(CatalogItem item)
         {
-            var card = MakePosterCardBase(item.Title, item.Year + (item.Rating > 0 ? " · ★ " + item.Rating.ToString("0.0") : string.Empty), item.PosterUrl, 0);
-            card.MouseLeftButtonUp += (s, e) => _ = ShowTitleDetailAsync(item);
+            var meta = item.Year;
+            if (item.Rating > 0) meta = (string.IsNullOrEmpty(meta) ? string.Empty : meta + "  ·  ") + "★ " + item.Rating.ToString("0.0");
+            var card = MakePosterCardBase(item.Title, meta, item.PosterUrl, 0, item.ServiceId);
+            card.Click += (s, e) => _ = ShowTitleDetailAsync(item);
 
             var menu = new ContextMenu();
-            var openItem = new MenuItem { Header = "View Streaming Options" };
+            var openItem = new MenuItem { Header = "Where to watch" };
             openItem.Click += (s, e) => _ = ShowTitleDetailAsync(item);
             menu.Items.Add(openItem);
 
@@ -600,19 +1167,21 @@ namespace Streamy
             return card;
         }
 
-        private Border MakeWatchlistCard(WatchlistItem item)
+        private Button MakeWatchlistCard(WatchlistItem item)
         {
             var src = Routes.FindSourceById(item.Service) ?? Routes.FindSource(item.Url);
-            var sub = (src?.Name ?? item.Service) + (item.IsWatched ? " · Watched" : string.Empty);
-            var card = MakePosterCardBase(item.Title, sub, item.Artwork, 0);
-            card.MouseLeftButtonUp += (s, e) => OpenStreamingUrl(item.Url);
+            var sub = (src?.Name ?? item.Service) + (item.IsWatched ? "  ·  Watched" : string.Empty);
+            var card = MakePosterCardBase(DisplayTitle(item.Title), sub, item.Artwork, 0, src?.Id ?? item.Service);
+            card.Click += (s, e) => OpenStreamingUrl(item.Url);
+            // Dim only the artwork so the title and "Watched" text keep 4.5:1 contrast.
+            if (item.IsWatched && card.Content is StackPanel watchedStack && watchedStack.Children.Count > 0) watchedStack.Children[0].Opacity = 0.6;
 
             var menu = new ContextMenu();
             var play = new MenuItem { Header = "Play in Streamy" };
             play.Click += (s, e) => OpenStreamingUrl(item.Url);
             menu.Items.Add(play);
 
-            var partyItem = new MenuItem { Header = "Start Watch Party" };
+            var partyItem = new MenuItem { Header = "Start a Watch Party" };
             partyItem.Click += async (s, e) =>
             {
                 OpenStreamingUrl(item.Url);
@@ -621,16 +1190,16 @@ namespace Streamy
             };
             menu.Items.Add(partyItem);
 
-            var toggleWatched = new MenuItem { Header = item.IsWatched ? "Mark as Unwatched" : "Mark as Watched" };
+            var toggleWatched = new MenuItem { Header = item.IsWatched ? "Mark as unwatched" : "Mark as watched" };
             toggleWatched.Click += (s, e) => _library.ToggleWatched(item.Id);
             menu.Items.Add(toggleWatched);
 
-            var copy = new MenuItem { Header = "Copy Link" };
+            var copy = new MenuItem { Header = "Copy link" };
             copy.Click += (s, e) => { try { Clipboard.SetText(item.Url); } catch { } };
             menu.Items.Add(copy);
 
             menu.Items.Add(new Separator());
-            var remove = new MenuItem { Header = "Remove from Watchlist" };
+            var remove = new MenuItem { Header = "Remove from Watchlist", Foreground = Res("DangerBrush") };
             remove.Click += (s, e) => _library.RemoveFromWatchlist(item.Id);
             menu.Items.Add(remove);
 
@@ -638,15 +1207,22 @@ namespace Streamy
             return card;
         }
 
-        private Border MakeHistoryCard(HistoryItem item)
+        // History items are mostly episodes and videos, so they get wide 16:9 tiles like the Mac app.
+        private Button MakeHistoryCard(HistoryItem item)
         {
             var src = Routes.FindSourceById(item.Service) ?? Routes.FindSource(item.Url);
-            var sub = src?.Name ?? item.Service;
-            var card = MakePosterCardBase(item.Title, sub, item.Artwork, item.Progress);
-            card.MouseLeftButtonUp += (s, e) => OpenStreamingUrl(item.Url);
+            var serviceName = src?.Name ?? item.Service;
+            string sub = serviceName;
+            if (item.IsInProgress && item.Duration > item.Position)
+            {
+                var left = TimeSpan.FromSeconds(item.Duration - item.Position);
+                sub += "  ·  " + (left.TotalHours >= 1 ? (int)left.TotalHours + " h " + left.Minutes + " min left" : Math.Max(1, (int)Math.Round(left.TotalMinutes)) + " min left");
+            }
+            var card = MakeWideCardBase(DisplayTitle(Routes.CleanTitle(item.Title, src)), sub, item.Artwork, item.Progress, src);
+            card.Click += (s, e) => OpenStreamingUrl(item.Url);
 
             var menu = new ContextMenu();
-            var resume = new MenuItem { Header = "Resume in Streamy" };
+            var resume = new MenuItem { Header = item.IsInProgress ? "Resume in Streamy" : "Play in Streamy" };
             resume.Click += (s, e) => OpenStreamingUrl(item.Url);
             menu.Items.Add(resume);
 
@@ -655,7 +1231,7 @@ namespace Streamy
             menu.Items.Add(addWl);
 
             menu.Items.Add(new Separator());
-            var remove = new MenuItem { Header = "Remove from History" };
+            var remove = new MenuItem { Header = "Remove from History", Foreground = Res("DangerBrush") };
             remove.Click += (s, e) => _library.RemoveHistory(item.Id);
             menu.Items.Add(remove);
 
@@ -663,110 +1239,289 @@ namespace Streamy
             return card;
         }
 
-        private Border MakePosterCardBase(string title, string subtitle, string imageUrl, double progress)
+        private Button MakePosterCardBase(string title, string subtitle, string imageUrl, double progress, string serviceId = null)
+            => MakeMediaCard(title, subtitle, imageUrl, progress, serviceId, wide: false);
+
+        private Button MakeWideCardBase(string title, string subtitle, string imageUrl, double progress, SourceDefinition src)
+            => MakeMediaCard(title, subtitle, imageUrl, progress, src?.Id, wide: true);
+
+        // Artwork is layered: a service-tinted placeholder with the service logo sits underneath, the image
+        // (if any) paints over it once downloaded, and a hairline frame sits on top. Slow or failed images
+        // therefore still look intentional.
+        private Button MakeMediaCard(string title, string subtitle, string imageUrl, double progress, string serviceId, bool wide)
         {
-            var card = new Border
+            double w = wide ? 256 : 148, h = wide ? 144 : 222;
+            var card = new Button
             {
-                Width = 148,
-                Margin = new Thickness(0, 0, 12, 14),
-                Background = (Brush)FindResource("BgCard"),
-                BorderBrush = (Brush)FindResource("BorderSubtle"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
+                Width = w,
+                Margin = new Thickness(0, 0, 16, 18),
+                Style = (Style)FindResource("CardButton"),
                 Cursor = Cursors.Hand,
+                ToolTip = title,
             };
-            card.MouseEnter += (s, e) => card.Background = (Brush)FindResource("BgCardHover");
-            card.MouseLeave += (s, e) => card.Background = (Brush)FindResource("BgCard");
+            ToolTipService.SetInitialShowDelay(card, 900);
+            AutomationProperties.SetName(card, title);
+
+            var src = Routes.FindSourceById(serviceId);
+            var logo = LoadServiceIcon(src);
+            var img = LoadImage(imageUrl, wide ? 520 : 300);
+
+            var artGrid = new Grid { Height = h };
+            var placeholder = new Border { CornerRadius = new CornerRadius(8), Background = PlaceholderBrush(serviceId) };
+            artGrid.Children.Add(placeholder);
+
+            double logoSize = wide ? 40 : 34;
+            artGrid.Children.Add(logo != null
+                ? (UIElement)new Border
+                {
+                    Width = logoSize,
+                    Height = logoSize,
+                    CornerRadius = new CornerRadius(logoSize * 0.22),
+                    Background = new ImageBrush(logo),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                }
+                : new TextBlock
+                {
+                    Text = "",
+                    FontFamily = (FontFamily)FindResource("IconFont"),
+                    FontSize = 26,
+                    Foreground = new SolidColorBrush(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF)),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+
+            if (img != null)
+            {
+                artGrid.Children.Add(new Border { CornerRadius = new CornerRadius(8), Background = new ImageBrush(img) { Stretch = Stretch.UniformToFill } });
+                if (wide && logo != null)
+                {
+                    artGrid.Children.Add(new Border
+                    {
+                        Width = 22,
+                        Height = 22,
+                        CornerRadius = new CornerRadius(5),
+                        Background = new ImageBrush(logo),
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Margin = new Thickness(10),
+                    });
+                }
+            }
+
+            var frame = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)),
+                BorderThickness = new Thickness(1),
+            };
+            artGrid.Children.Add(frame);
+
+            if (progress > 0.02) artGrid.Children.Add(MakeProgressPill(progress, w - 20));
 
             var stack = new StackPanel();
-            var imgHost = new Grid { Height = 204, Background = new SolidColorBrush(Color.FromRgb(0x18, 0x18, 0x20)), ClipToBounds = true };
-            if (!string.IsNullOrEmpty(imageUrl))
-            {
-                try
-                {
-                    var bmp = new BitmapImage();
-                    bmp.BeginInit();
-                    bmp.UriSource = new Uri(imageUrl);
-                    bmp.CacheOption = BitmapCacheOption.OnLoad;
-                    bmp.EndInit();
-                    imgHost.Children.Add(new Image { Source = bmp, Stretch = Stretch.UniformToFill });
-                }
-                catch { }
-            }
-            else
-            {
-                imgHost.Children.Add(new TextBlock
-                {
-                    Text = title,
-                    Foreground = (Brush)FindResource("TextSecondary"),
-                    TextWrapping = TextWrapping.Wrap,
-                    TextAlignment = TextAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(10),
-                    FontSize = 12,
-                });
-            }
-
-            if (progress > 0.02)
-            {
-                var track = new Border { Height = 4, VerticalAlignment = VerticalAlignment.Bottom, Background = new SolidColorBrush(Color.FromArgb(0xAA, 0x00, 0x00, 0x00)) };
-                var fill = new Border { Height = 4, Width = 146 * progress, HorizontalAlignment = HorizontalAlignment.Left, Background = (Brush)FindResource("AccentBrush") };
-                track.Child = fill;
-                imgHost.Children.Add(track);
-            }
-
-            stack.Children.Add(imgHost);
-
-            var meta = new StackPanel { Margin = new Thickness(9, 8, 9, 9) };
-            meta.Children.Add(new TextBlock
+            stack.Children.Add(artGrid);
+            stack.Children.Add(new TextBlock
             {
                 Text = title,
                 FontSize = 12.5,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = (Brush)FindResource("TextPrimary"),
+                Foreground = Res("TextPrimary"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(2, 9, 2, 0),
             });
-            meta.Children.Add(new TextBlock
+            stack.Children.Add(new TextBlock
             {
                 Text = subtitle ?? string.Empty,
-                FontSize = 11,
-                Foreground = (Brush)FindResource("TextSecondary"),
+                FontSize = 11.5,
+                Foreground = Res("TextTertiary"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 2, 0, 0),
+                Margin = new Thickness(2, 2, 2, 0),
             });
-            stack.Children.Add(meta);
-            card.Child = stack;
+            card.Content = stack;
+            AttachHoverLift(card, frame, placeholder);
             return card;
+        }
+
+        private static FrameworkElement MakeProgressPill(double progress, double width)
+        {
+            var track = new Border
+            {
+                Height = 4,
+                Width = width,
+                CornerRadius = new CornerRadius(2),
+                VerticalAlignment = VerticalAlignment.Bottom,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 10),
+                Background = new SolidColorBrush(Color.FromArgb(0x8C, 0x00, 0x00, 0x00)),
+            };
+            track.Child = new Border
+            {
+                Height = 4,
+                Width = Math.Max(4, width * Math.Min(1, progress)),
+                CornerRadius = new CornerRadius(2),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Background = (Brush)Application.Current.FindResource("AccentBrush"),
+            };
+            return track;
+        }
+
+        private Border MakeSkeletonCard()
+        {
+            var stack = new StackPanel();
+            stack.Children.Add(new Border { Height = 222, CornerRadius = new CornerRadius(8), Background = Res("BgCard") });
+            stack.Children.Add(new Border { Height = 10, Width = 110, CornerRadius = new CornerRadius(3), Background = Res("BgCard"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(2, 12, 0, 0) });
+            stack.Children.Add(new Border { Height = 8, Width = 60, CornerRadius = new CornerRadius(3), Background = Res("BgCard"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(2, 7, 0, 0) });
+            return new Border { Width = 148, Margin = new Thickness(0, 0, 16, 18), Child = stack, Opacity = 0.8 };
+        }
+
+        // ============================================================
+        // Title detail sheet
+        // ============================================================
+
+        private void ShowDetailOverlay()
+        {
+            SizeDetailSheet();
+            if (DetailOverlay.Visibility != Visibility.Visible) _detailReturnFocus = Keyboard.FocusedElement;
+            DetailOverlay.Visibility = Visibility.Visible;
+            if (!MotionEnabled) return;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            DetailOverlay.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)));
+            var scale = new ScaleTransform(0.97, 0.97);
+            DetailSheet.RenderTransformOrigin = new Point(0.5, 0.5);
+            DetailSheet.RenderTransform = scale;
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.97, 1, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.97, 1, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
+        }
+
+        // Size the sheet to the window space we actually have (minus the scrim's 32 px padding) so text never
+        // collapses into a sliver. Runs on open and whenever the window resizes while the sheet is up.
+        private void SizeDetailSheet()
+        {
+            var root = (FrameworkElement)DetailOverlay.Parent;
+            DetailSheet.Width = Math.Max(280, Math.Min(640, root.ActualWidth - 64));
+            DetailSheet.MaxHeight = Math.Max(300, root.ActualHeight - 64);
+        }
+
+        private void DetailOverlay_SizeChanged(object sender, SizeChangedEventArgs e) => SizeDetailSheet();
+
+        private IInputElement _detailReturnFocus;
+
+        // Every dismissal goes through here so _detailReturnFocus never goes stale. Navigating away
+        // (ShowSection, opening a stream) passes restoreFocus: false; focus follows the new view instead.
+        private void CloseDetailOverlay(bool restoreFocus = true)
+        {
+            var back = _detailReturnFocus as UIElement;
+            _detailReturnFocus = null;
+            if (DetailOverlay.Visibility != Visibility.Visible) return;
+            DetailOverlay.Visibility = Visibility.Collapsed;
+            if (restoreFocus && back != null && back.IsVisible) back.Focus();
+        }
+
+        private void DetailOverlay_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.OriginalSource == DetailOverlay) CloseDetailOverlay();
         }
 
         private async Task ShowTitleDetailAsync(CatalogItem item)
         {
             DetailOverlayContent.Children.Clear();
-            DetailOverlay.Visibility = Visibility.Visible;
+            ShowDetailOverlay();
 
-            var top = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 12) };
-            var closeBtn = new Button { Content = "✕", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(8, 3, 8, 3) };
-            closeBtn.Click += (s, e) => DetailOverlay.Visibility = Visibility.Collapsed;
-            DockPanel.SetDock(closeBtn, Dock.Right);
-            top.Children.Add(closeBtn);
-            top.Children.Add(new TextBlock { Text = item.Title + (string.IsNullOrEmpty(item.Year) ? string.Empty : " (" + item.Year + ")"), FontSize = 18, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap });
-            DetailOverlayContent.Children.Add(top);
+            // Header: backdrop with the poster and title laid over it
+            var header = new Grid { MinHeight = 250 };
+            var backdrop = LoadImage(item.BackdropUrl, 1000);
+            header.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(13, 13, 0, 0),
+                Background = backdrop != null
+                    ? (Brush)new ImageBrush(backdrop) { Stretch = Stretch.UniformToFill, AlignmentY = AlignmentY.Top, Opacity = 0.55 }
+                    : PlaceholderBrush(item.ServiceId),
+            });
+            var fade = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+            fade.GradientStops.Add(new GradientStop(Color.FromArgb(0x30, 0x15, 0x16, 0x1C), 0));
+            fade.GradientStops.Add(new GradientStop(Color.FromArgb(0xFF, 0x15, 0x16, 0x1C), 1));
+            header.Children.Add(new Border { CornerRadius = new CornerRadius(13, 13, 0, 0), Background = fade });
 
+            var closeBtn = new Button
+            {
+                Content = "",
+                Style = (Style)FindResource("IconButton"),
+                Width = 32,
+                Height = 32,
+                FontSize = 12,
+                Foreground = Brushes.White,
+                Background = new SolidColorBrush(Color.FromArgb(0x66, 0x00, 0x00, 0x00)),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 14, 14, 0),
+                ToolTip = "Close (Esc)",
+            };
+            AutomationProperties.SetName(closeBtn, "Close");
+            closeBtn.Click += (s, e) => CloseDetailOverlay();
+
+            var headRow = new DockPanel { LastChildFill = true, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(24, 64, 24, 4) };
+            var poster = LoadImage(item.PosterUrl, 300);
+            if (poster != null && DetailSheet.Width >= 460)
+            {
+                var posterBorder = new Border
+                {
+                    Width = 120,
+                    Height = 180,
+                    CornerRadius = new CornerRadius(8),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)),
+                    BorderThickness = new Thickness(1),
+                    Background = new ImageBrush(poster) { Stretch = Stretch.UniformToFill },
+                    Margin = new Thickness(0, 0, 20, 0),
+                    Effect = new DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Opacity = 0.55, Color = Colors.Black },
+                };
+                DockPanel.SetDock(posterBorder, Dock.Left);
+                headRow.Children.Add(posterBorder);
+            }
+            var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
+            titleStack.Children.Add(new TextBlock
+            {
+                Text = item.Title,
+                FontFamily = (FontFamily)FindResource("DisplayFont"),
+                FontSize = 26,
+                FontWeight = FontWeights.Bold,
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 31,
+                Foreground = Brushes.White,
+            });
+            var meta = new List<string>();
+            if (!string.IsNullOrEmpty(item.Year)) meta.Add(item.Year);
+            meta.Add(item.MediaType == "tv" ? "Series" : "Film");
+            if (item.Rating > 0) meta.Add("★ " + item.Rating.ToString("0.0"));
+            titleStack.Children.Add(new TextBlock { Text = string.Join("  ·  ", meta), FontSize = 12.5, Foreground = Res("TextSecondary"), Margin = new Thickness(0, 6, 0, 2) });
+            headRow.Children.Add(titleStack);
+            header.Children.Add(headRow);
+            header.Children.Add(closeBtn);
+            Dispatcher.BeginInvoke(new Action(() => closeBtn.Focus()), System.Windows.Threading.DispatcherPriority.Input);
+            DetailOverlayContent.Children.Add(header);
+
+            var body = new StackPanel { Margin = new Thickness(24, 16, 24, 24) };
             if (!string.IsNullOrEmpty(item.Overview))
             {
-                DetailOverlayContent.Children.Add(new TextBlock
+                body.Children.Add(new TextBlock
                 {
                     Text = item.Overview,
-                    Foreground = (Brush)FindResource("TextSecondary"),
+                    Foreground = Res("TextSecondary"),
                     FontSize = 13,
+                    LineHeight = 20,
                     TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(0, 0, 0, 16),
+                    Margin = new Thickness(0, 0, 0, 20),
                 });
             }
 
-            var providersPanel = new WrapPanel { Margin = new Thickness(0, 0, 0, 14) };
-            providersPanel.Children.Add(new TextBlock { Text = "Checking streaming availability…", Foreground = (Brush)FindResource("TextSecondary"), FontSize = 12.5 });
-            DetailOverlayContent.Children.Add(providersPanel);
+            body.Children.Add(new TextBlock { Text = "Where to watch", FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Res("TextPrimary"), Margin = new Thickness(0, 0, 0, 10) });
+            var providersPanel = new WrapPanel();
+            var checking = new StackPanel { Orientation = Orientation.Horizontal };
+            checking.Children.Add(Glyph("", 13, Res("TextTertiary")));
+            checking.Children.Add(new TextBlock { Text = "Checking your services in " + (RegionNames.TryGetValue(_region, out var rn) ? rn : _region) + "…", Foreground = Res("TextTertiary"), FontSize = 12.5, Margin = new Thickness(8, 0, 0, 0) });
+            providersPanel.Children.Add(checking);
+            body.Children.Add(providersPanel);
+            DetailOverlayContent.Children.Add(body);
 
             var links = await _backend.FetchWatchLinksAsync(item.MediaType, item.TmdbId, _region);
             providersPanel.Children.Clear();
@@ -775,45 +1530,132 @@ namespace Streamy
             {
                 providersPanel.Children.Add(new TextBlock
                 {
-                    Text = "No direct stream link found for region " + _region + ". Open a source from the sidebar to search directly.",
-                    Foreground = (Brush)FindResource("TextSecondary"),
+                    Text = "No direct streaming links found for " + (RegionNames.TryGetValue(_region, out var rn2) ? rn2 : _region) + ". Open a service from the sidebar to search it there.",
+                    Foreground = Res("TextSecondary"),
                     FontSize = 12.5,
                     TextWrapping = TextWrapping.Wrap,
                 });
             }
             else
             {
+                bool firstLink = true;
                 foreach (var link in links)
                 {
                     var l = link;
+                    var btnContent = new StackPanel { Orientation = Orientation.Horizontal };
+                    var logo = LoadServiceIcon(Routes.FindSourceById(l.ServiceId));
+                    if (logo != null) btnContent.Children.Add(new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(4), Background = new ImageBrush(logo), Margin = new Thickness(0, 0, 8, 0) });
+                    btnContent.Children.Add(new TextBlock { Text = "Watch on " + l.Name, VerticalAlignment = VerticalAlignment.Center });
                     var playBtn = new Button
                     {
-                        Content = "Watch on " + l.Name,
-                        Style = (Style)FindResource("PrimaryButton"),
+                        Content = btnContent,
+                        Style = (Style)FindResource(firstLink ? "PrimaryButton" : "SecondaryButton"),
+                        MinHeight = 36,
+                        Padding = new Thickness(logo != null ? 10 : 14, 0, 14, 0),
                         Margin = new Thickness(0, 0, 8, 8),
                     };
                     playBtn.Click += (s, e) =>
                     {
-                        DetailOverlay.Visibility = Visibility.Collapsed;
+                        CloseDetailOverlay(restoreFocus: false);
                         OpenStreamingUrl(l.Url);
                     };
                     providersPanel.Children.Add(playBtn);
+                    firstLink = false;
                 }
 
                 var first = links[0];
+                var wlContent = new StackPanel { Orientation = Orientation.Horizontal };
+                var wlGlyph = Glyph("", 12, Res("TextPrimary"));
+                var wlText = new TextBlock { Text = "Add to Watchlist", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+                wlContent.Children.Add(wlGlyph);
+                wlContent.Children.Add(wlText);
                 var wlBtn = new Button
                 {
-                    Content = "+ Add to Watchlist",
+                    Content = wlContent,
                     Style = (Style)FindResource("SecondaryButton"),
+                    MinHeight = 36,
                     Margin = new Thickness(0, 0, 8, 8),
                 };
                 wlBtn.Click += (s, e) =>
                 {
                     _library.AddToWatchlist(item.Title, first.ServiceId, first.Url, item.PosterUrl);
-                    wlBtn.Content = "Saved in Watchlist";
+                    wlGlyph.Text = "";
+                    wlGlyph.Foreground = Res("SuccessBrush");
+                    wlText.Text = "Added to Watchlist";
                 };
                 providersPanel.Children.Add(wlBtn);
             }
+        }
+
+        // ============================================================
+        // Adaptive layout
+        // ============================================================
+
+        private double _playbackBarHeight = 56;
+
+        // The player keeps every command reachable at any width. One breakpoint (560 DIP) drives both bars, so
+        // a control never leaves a bar without the "More" overflow that holds it being visible:
+        //   < 560: browser navigation and zoom move into "More"; the seek track gets its own full-width row.
+        //   < 240: (760 px window with sidebar + Watch Party drawer, ~208 DIP) mute and the Watchlist toggle
+        //          also move into "More" and the ±10 buttons tighten, so both bars fit down to ~200 DIP.
+        private void MainArea_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            var w = MainArea.ActualWidth;
+            bool compact = w < 560;
+            bool tight = w < 240;
+            PlayerNavGroup.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            PlayerMoreButton.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+            PlayerWatchlistButton.Visibility = tight ? Visibility.Collapsed : Visibility.Visible;
+            MoreWatchlistItem.Visibility = tight ? Visibility.Visible : Visibility.Collapsed;
+            BtnMute.Visibility = tight ? Visibility.Collapsed : Visibility.Visible;
+            MoreMuteItem.Visibility = tight ? Visibility.Visible : Visibility.Collapsed;
+            BtnBack10.Width = BtnFwd10.Width = compact ? 42 : 48;
+            BtnPlayPause.Margin = compact ? new Thickness(4, 0, 4, 0) : new Thickness(6, 0, 6, 0);
+
+            bool stacked = compact;
+            int controlsRow = stacked ? 1 : 0;
+            Grid.SetRow(PlaybackLeftGroup, controlsRow);
+            Grid.SetRow(PlaybackRightGroup, controlsRow);
+            // Stacked: [seek track ........ time] on top, [−10 ▶ +10 ....... mute ⤢] below. The top row spans every
+            // column (time overlaid on the right, the track reserving room for it) so it never shares column
+            // widths with the controls row and the time readout can't clip.
+            _playbackStacked = stacked;
+            Grid.SetColumn(PlaybackScrubber, stacked ? 0 : 1);
+            Grid.SetColumnSpan(PlaybackScrubber, stacked ? 4 : 1);
+            Grid.SetRow(PlaybackTimeText, 0);
+            Grid.SetColumn(PlaybackTimeText, stacked ? 0 : 2);
+            Grid.SetColumnSpan(PlaybackTimeText, stacked ? 4 : 1);
+            PlaybackTimeText.HorizontalAlignment = HorizontalAlignment.Right;
+            PlaybackTimeText.Margin = stacked ? new Thickness(0, 6, 2, 2) : new Thickness(0, 0, 10, 0);
+            UpdateScrubberMargin();
+            BtnZoom.Visibility = stacked ? Visibility.Collapsed : Visibility.Visible;
+            _playbackBarHeight = stacked ? 84 : 56;
+            if (!_isFullscreen) PlaybackBarRow.Height = new GridLength(_playbackBarHeight);
+
+            LibraryContent.Margin = w < 640 ? new Thickness(18, 10, 14, 28) : new Thickness(28, 14, 24, 36);
+        }
+
+        private bool _playbackStacked;
+
+        private void UpdateScrubberMargin()
+        {
+            PlaybackScrubber.Margin = _playbackStacked
+                ? new Thickness(4, 6, PlaybackTimeText.ActualWidth + 14, 2)
+                : new Thickness(14, 0, 12, 0);
+        }
+
+        private void PlaybackTimeText_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (_playbackStacked && e.WidthChanged) UpdateScrubberMargin();
+        }
+
+        private void PlayerMore_Click(object sender, RoutedEventArgs e)
+        {
+            var menu = PlayerMoreButton.ContextMenu;
+            if (menu == null) return;
+            menu.PlacementTarget = PlayerMoreButton;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            menu.IsOpen = true;
         }
 
         // Embedded WebView2 Player
@@ -1086,9 +1928,14 @@ namespace Streamy
 
         private void UpdatePlaybackBar(bool hasVideo, double pos, double dur, bool playing, bool muted, bool zoom)
         {
-            BtnPlayPause.Content = playing ? "⏸ Pause" : "▶ Play";
-            BtnMute.Content = muted ? "🔇" : "🔊";
-            BtnZoom.Content = zoom ? "Fit" : "Fill";
+            BtnPlayPause.Content = playing ? "" : "";
+            BtnPlayPause.ToolTip = (playing ? "Pause" : "Play") + " (Ctrl+Alt+P)";
+            BtnMute.Content = muted ? "" : "";
+            BtnMute.ToolTip = muted ? "Unmute" : "Mute";
+            BtnZoom.Content = zoom ? "" : "";
+            BtnZoom.ToolTip = zoom ? "Fit video to window" : "Zoom to fill";
+            MoreMuteItem.Header = muted ? "Unmute" : "Mute";
+            MoreZoomItem.Header = zoom ? "Fit video to window" : "Zoom to fill";
             PlaybackTimeText.Text = FormatTime(pos) + " / " + FormatTime(dur);
             if (!_scrubberDragging)
             {
@@ -1132,18 +1979,22 @@ namespace Streamy
                 ResizeMode = _savedResizeMode;
                 WindowState = _savedWindowState;
                 SidebarPanel.Visibility = _sidebarVisible ? Visibility.Visible : Visibility.Collapsed;
-                SidebarColumn.Width = new GridLength(_sidebarVisible ? 228 : 0);
+                SidebarColumn.Width = new GridLength(_sidebarVisible ? SidebarWidth : 0);
                 PlayerToolbar.Visibility = Visibility.Visible;
-                PlayerToolbarRow.Height = new GridLength(44);
+                PlayerToolbarRow.Height = new GridLength(48);
                 PlaybackBar.Visibility = Visibility.Visible;
-                PlaybackBarRow.Height = new GridLength(48);
+                PlaybackBarRow.Height = new GridLength(_playbackBarHeight);
             }
         }
 
         private void UpdatePlayerWatchlistButton()
         {
             bool saved = _library.IsInWatchlist(_currentPlayerUrl);
-            PlayerWatchlistButton.Content = saved ? "✓ In Watchlist" : "+ Watchlist";
+            PlayerWatchlistButton.Content = saved ? "" : "";
+            PlayerWatchlistButton.Foreground = saved ? Res("SuccessBrush") : Res("TextSecondary");
+            PlayerWatchlistButton.ToolTip = saved ? "In your Watchlist (click to remove)" : "Add to Watchlist";
+            AutomationProperties.SetName(PlayerWatchlistButton, saved ? "Remove from Watchlist" : "Add to Watchlist");
+            MoreWatchlistItem.Header = saved ? "Remove from Watchlist" : "Add to Watchlist";
         }
 
         // Watch Party + Voice UI
@@ -1151,7 +2002,7 @@ namespace Streamy
         private void OpenPartyDrawer()
         {
             PartyDrawer.Visibility = Visibility.Visible;
-            PartyColumn.Width = new GridLength(320);
+            PartyColumn.Width = new GridLength(PartyDrawerWidth);
             UpdatePartyUi();
         }
 
@@ -1164,7 +2015,7 @@ namespace Streamy
                 PartyLobbyPanel.Visibility = Visibility.Collapsed;
                 PartyRoomPanel.Visibility = Visibility.Visible;
                 RoomCodeText.Text = _party.Code;
-                RoomTitleText.Text = _party.Title ?? "Watch Party";
+                RoomTitleText.Text = DisplayTitle(_party.Title ?? "Watch Party");
                 RoomControlHintText.Text = "Anyone in the room can control playback";
 
                 if (!string.IsNullOrEmpty(_party.Error))
@@ -1180,8 +2031,8 @@ namespace Streamy
                 // Voice bar
                 if (_voice.IsJoined)
                 {
-                    VoiceStatusText.Text = "Voice Connected";
-                    VoiceStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x4A, 0xDE, 0x80));
+                    VoiceStatusText.Text = "Voice connected";
+                    VoiceStatusText.Foreground = Res("SuccessBrush");
                     VoiceJoinButton.Visibility = Visibility.Collapsed;
                     VoiceMuteButton.Visibility = Visibility.Visible;
                     VoiceLeaveButton.Visibility = Visibility.Visible;
@@ -1197,7 +2048,7 @@ namespace Streamy
                 }
                 else
                 {
-                    VoiceStatusText.Text = "Voice Call";
+                    VoiceStatusText.Text = "Voice";
                     VoiceStatusText.Foreground = (Brush)FindResource("TextPrimary");
                     VoiceJoinButton.Visibility = Visibility.Visible;
                     VoiceMuteButton.Visibility = Visibility.Collapsed;
@@ -1218,29 +2069,59 @@ namespace Streamy
                 foreach (var m in _party.Members)
                 {
                     bool speaking = _voice.SpeakingPeers.Contains(m.PeerId);
-                    var label = m.DisplayName + (m.VoiceJoined ? (m.VoiceMuted ? " 🔇" : " 🎙") : string.Empty);
+                    var chipRow = new StackPanel { Orientation = Orientation.Horizontal };
+                    var avatar = MakeAvatar(m.DisplayName, 20);
+                    avatar.Margin = new Thickness(0, 0, 7, 0);
+                    chipRow.Children.Add(avatar);
+                    chipRow.Children.Add(new TextBlock { Text = m.DisplayName, FontSize = 12, Foreground = Res("TextPrimary"), VerticalAlignment = VerticalAlignment.Center, MaxWidth = 140, TextTrimming = TextTrimming.CharacterEllipsis });
+                    if (m.VoiceJoined)
+                    {
+                        var mic = Glyph(m.VoiceMuted ? "" : "", 11.5, m.VoiceMuted ? Res("DangerBrush") : speaking ? Res("SuccessBrush") : Res("TextTertiary"));
+                        mic.Margin = new Thickness(7, 0, 0, 0);
+                        chipRow.Children.Add(mic);
+                    }
                     var chip = new Border
                     {
-                        Background = new SolidColorBrush(speaking ? Color.FromRgb(0x1D, 0x3A, 0x2A) : Color.FromRgb(0x24, 0x24, 0x30)),
-                        BorderBrush = new SolidColorBrush(speaking ? Color.FromRgb(0x4A, 0xDE, 0x80) : Colors.Transparent),
+                        Background = speaking ? Res("SuccessSoft") : Res("BgCard"),
+                        BorderBrush = speaking ? Res("SuccessBrush") : Res("BorderSubtle"),
                         BorderThickness = new Thickness(1),
-                        CornerRadius = new CornerRadius(10),
-                        Padding = new Thickness(8, 3, 8, 3),
+                        CornerRadius = new CornerRadius(14),
+                        Padding = new Thickness(4, 4, 10, 4),
                         Margin = new Thickness(0, 0, 6, 6),
-                        Child = new TextBlock { Text = label, FontSize = 11.5, Foreground = (Brush)FindResource("TextPrimary") },
+                        Child = chipRow,
+                        ToolTip = m.DisplayName + (m.VoiceJoined ? (m.VoiceMuted ? " · muted" : speaking ? " · speaking" : " · in voice") : string.Empty),
                     };
                     RoomMembersPanel.Children.Add(chip);
                 }
 
                 ChatMessagesPanel.Children.Clear();
+                if (_party.Messages.Count == 0)
+                {
+                    ChatMessagesPanel.Children.Add(new TextBlock
+                    {
+                        Text = "No messages yet. Chat is shared with everyone in the room.",
+                        FontSize = 12,
+                        Foreground = Res("TextTertiary"),
+                        TextWrapping = TextWrapping.Wrap,
+                        TextAlignment = TextAlignment.Center,
+                        Margin = new Thickness(12, 20, 12, 0),
+                    });
+                }
                 foreach (var msg in _party.Messages)
                 {
-                    var line = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
+                    var line = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
                     if (!string.IsNullOrEmpty(msg.SenderName))
                     {
-                        line.Children.Add(new TextBlock { Text = msg.SenderName, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = (Brush)FindResource("AccentBrush") });
+                        line.Children.Add(new TextBlock { Text = msg.SenderName, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(AvatarColor(msg.SenderName)), Margin = new Thickness(2, 0, 0, 3) });
                     }
-                    line.Children.Add(new TextBlock { Text = msg.Body, FontSize = 12.5, Foreground = (Brush)FindResource("TextPrimary"), TextWrapping = TextWrapping.Wrap });
+                    line.Children.Add(new Border
+                    {
+                        Background = Res("BgCard"),
+                        CornerRadius = new CornerRadius(2, 10, 10, 10),
+                        Padding = new Thickness(10, 7, 10, 7),
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        Child = new TextBlock { Text = msg.Body, FontSize = 12.5, Foreground = Res("TextPrimary"), TextWrapping = TextWrapping.Wrap, LineHeight = 18 },
+                    });
                     ChatMessagesPanel.Children.Add(line);
                 }
                 ChatScrollView.ScrollToEnd();
@@ -1322,6 +2203,7 @@ namespace Streamy
             {
                 if (e.Key == Key.K)
                 {
+                    if (DetailOverlay.Visibility == Visibility.Visible) CloseDetailOverlay(restoreFocus: false);
                     if (!_sidebarVisible) ToggleSidebar();
                     SidebarSearchBox.Focus();
                     e.Handled = true;
@@ -1361,7 +2243,7 @@ namespace Streamy
             }
             else if (e.Key == Key.Escape)
             {
-                if (DetailOverlay.Visibility == Visibility.Visible) DetailOverlay.Visibility = Visibility.Collapsed;
+                if (DetailOverlay.Visibility == Visibility.Visible) { CloseDetailOverlay(); e.Handled = true; }
                 else if (_isFullscreen) ToggleFullscreen(false);
             }
         }
@@ -1457,7 +2339,10 @@ namespace Streamy
             _currentPlayerTitle = core.DocumentTitle;
             var src = Routes.FindSource(_currentPlayerUrl);
             if (src != null) _activeSourceId = src.Id;
-            PlayerTitleText.Text = Routes.CleanTitle(_currentPlayerTitle, src);
+            PlayerTitleText.Text = DisplayTitle(Routes.CleanTitle(_currentPlayerTitle, src));
+            var srcIcon = LoadServiceIcon(src);
+            PlayerSourceIcon.Source = srcIcon;
+            PlayerSourceIcon.Visibility = srcIcon != null ? Visibility.Visible : Visibility.Collapsed;
             UpdatePlayerWatchlistButton();
             HighlightNav();
         }
@@ -1485,7 +2370,7 @@ namespace Streamy
                 Clipboard.SetText(Routes.StreamyOrigin + "/party/" + _party.Code);
                 CopyPartyLinkButton.Content = "Copied";
                 await Task.Delay(1800);
-                CopyPartyLinkButton.Content = "Copy Link";
+                CopyPartyLinkButton.Content = "Copy link";
             }
             catch { }
         }
@@ -1511,15 +2396,6 @@ namespace Streamy
                 await _party.SendChatAsync(text);
             }
         }
-
-        private static TextBlock MakeSubheading(string text) => new TextBlock
-        {
-            Text = text,
-            FontSize = 15.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(Color.FromRgb(0xD8, 0xD8, 0xE2)),
-            Margin = new Thickness(0, 0, 0, 12),
-        };
 
         private static void OpenExternal(string url)
         {

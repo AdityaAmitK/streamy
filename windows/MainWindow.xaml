@@ -7,41 +7,37 @@
         Height="680"
         MinWidth="760"
         MinHeight="480"
-        Background="#111114"
-        Foreground="#F2F2F5"
-        FontFamily="Segoe UI Variable, Segoe UI"
+        Background="{StaticResource BgCanvas}"
+        Foreground="{StaticResource TextPrimary}"
+        FontFamily="{StaticResource TextFont}"
+        TextOptions.TextFormattingMode="Display"
+        UseLayoutRounding="True"
         WindowStartupLocation="CenterScreen"
         PreviewKeyDown="Window_PreviewKeyDown">
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition x:Name="SidebarColumn" Width="228" />
+            <ColumnDefinition x:Name="SidebarColumn" Width="232" />
             <ColumnDefinition Width="*" />
             <ColumnDefinition x:Name="PartyColumn" Width="0" />
         </Grid.ColumnDefinitions>
 
         <!-- Hidden 1x1 WebView2 for WebRTC Voice Bridge (in-bounds behind sidebar so WebView2 never suspends audio) -->
-        <wv2:WebView2 x:Name="VoiceWebView" Width="1" Height="1" HorizontalAlignment="Left" VerticalAlignment="Top" DefaultBackgroundColor="#16161A" IsHitTestVisible="False" />
+        <wv2:WebView2 x:Name="VoiceWebView" Width="1" Height="1" HorizontalAlignment="Left" VerticalAlignment="Top" DefaultBackgroundColor="#111218" IsHitTestVisible="False" />
 
-        <!-- Left Sidebar -->
-        <Border x:Name="SidebarPanel" Grid.Column="0" Background="#16161A" BorderBrush="#24242C" BorderThickness="0,0,1,0">
-            <DockPanel LastChildFill="True" Margin="12,12,12,12">
-                <!-- Quick Search -->
-                <Border DockPanel.Dock="Top" Background="#1E1E24" BorderBrush="#2C2C36" BorderThickness="1" CornerRadius="8" Padding="8,5" Margin="0,0,0,12">
+        <!-- ============================== Sidebar ============================== -->
+        <Border x:Name="SidebarPanel" Grid.Column="0" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource Divider}" BorderThickness="0,0,1,0">
+            <DockPanel LastChildFill="True" Margin="12,14,12,12">
+                <!-- Quick search -->
+                <Border x:Name="SidebarSearchField" DockPanel.Dock="Top" Background="{StaticResource BgInput}" Style="{StaticResource InputField}" CornerRadius="7" Height="34" Padding="10,0,6,0" Margin="0,0,0,4">
                     <Grid>
-                        <TextBox x:Name="SidebarSearchBox"
-                                 Background="Transparent"
-                                 Foreground="#F2F2F5"
-                                 CaretBrush="#0A84FF"
-                                 BorderThickness="0"
-                                 FontSize="12.5"
-                                 VerticalContentAlignment="Center"
-                                 KeyDown="SidebarSearchBox_KeyDown" />
-                        <TextBlock Text="Search titles… (Ctrl+K)"
-                                   Foreground="#767684"
-                                   FontSize="12"
-                                   IsHitTestVisible="False"
-                                   VerticalAlignment="Center"
-                                   Margin="2,0,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="&#xE721;" Style="{StaticResource Glyph}" FontSize="13" Foreground="{StaticResource TextTertiary}" Margin="0,0,8,0" />
+                        <TextBox x:Name="SidebarSearchBox" Grid.Column="1" Style="{StaticResource BareInput}" FontSize="13" AutomationProperties.Name="Search titles" KeyDown="SidebarSearchBox_KeyDown" />
+                        <TextBlock Grid.Column="1" Text="Search titles" Foreground="{StaticResource TextTertiary}" FontSize="13" IsHitTestVisible="False" VerticalAlignment="Center" Margin="2,0,0,0">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="Visibility" Value="Collapsed" />
@@ -53,213 +49,366 @@
                                 </Style>
                             </TextBlock.Style>
                         </TextBlock>
+                        <Border Grid.Column="2" Background="#1E2028" BorderBrush="#2A2D37" BorderThickness="1" CornerRadius="4" Padding="5,1" VerticalAlignment="Center">
+                            <TextBlock Text="Ctrl K" FontSize="10.5" Foreground="{StaticResource TextTertiary}" />
+                        </Border>
                     </Grid>
                 </Border>
 
-                <!-- Account Footer -->
-                <Border DockPanel.Dock="Bottom" Background="#1C1C22" BorderBrush="#2A2A33" BorderThickness="1" CornerRadius="9" Padding="10,8" Margin="0,10,0,0">
+                <!-- Account footer -->
+                <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource Divider}" BorderThickness="0,1,0,0" Padding="2,12,0,0" Margin="0,8,0,0">
                     <Grid>
                         <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                            <TextBlock x:Name="AccountNameText" Text="Not signed in" FontSize="12.5" FontWeight="SemiBold" Foreground="#F2F2F5" TextTrimming="CharacterEllipsis" />
-                            <TextBlock x:Name="SyncStatusText" Text="Local library" FontSize="11" Foreground="#8C8C9A" TextTrimming="CharacterEllipsis" />
+                        <Border x:Name="AccountAvatar" Grid.Column="0" Width="32" Height="32" CornerRadius="16" Margin="0,0,10,0" Background="{StaticResource BgControl}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1">
+                            <TextBlock x:Name="AccountAvatarText" Text="&#xE77B;" FontFamily="{StaticResource IconFont}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock x:Name="AccountNameText" Text="Not signed in" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="SyncStatusText" Text="Local library" FontSize="11.5" Foreground="{StaticResource TextTertiary}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
                         </StackPanel>
-                        <Button x:Name="AccountActionButton" Grid.Column="1" Content="Sign In" Style="{StaticResource SecondaryButton}" Padding="9,4" FontSize="11.5" Click="AccountActionButton_Click" />
+                        <Button x:Name="AccountActionButton" Grid.Column="2" Content="Sign in" Style="{StaticResource SecondaryButton}" MinHeight="28" Padding="10,0" FontSize="12" Margin="6,0,0,0" Click="AccountActionButton_Click" />
                     </Grid>
                 </Border>
 
-                <!-- Navigation Scroll -->
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <!-- Navigation -->
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                     <StackPanel>
-                        <TextBlock Text="LIBRARY" FontSize="10.5" FontWeight="SemiBold" Foreground="#7A7A88" Margin="10,2,0,5" />
-                        <Button x:Name="NavHome" Style="{StaticResource SidebarNavButton}" Click="NavHome_Click">
-                            <TextBlock Text="Home" />
+                        <TextBlock Text="Library" Style="{StaticResource SidebarSectionLabel}" Margin="10,14,0,6" />
+                        <Button x:Name="NavHome" Style="{StaticResource SidebarNavButton}" Click="NavHome_Click" AutomationProperties.Name="Home">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE80F;" Style="{StaticResource Glyph}" Width="18" FontSize="14" Margin="0,0,10,0" />
+                                <TextBlock Text="Home" VerticalAlignment="Center" />
+                            </StackPanel>
                         </Button>
-                        <Button x:Name="NavSearch" Style="{StaticResource SidebarNavButton}" Click="NavSearch_Click">
-                            <TextBlock Text="Search" />
+                        <Button x:Name="NavSearch" Style="{StaticResource SidebarNavButton}" Click="NavSearch_Click" AutomationProperties.Name="Search">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE721;" Style="{StaticResource Glyph}" Width="18" FontSize="14" Margin="0,0,10,0" />
+                                <TextBlock Text="Search" VerticalAlignment="Center" />
+                            </StackPanel>
                         </Button>
-                        <Button x:Name="NavWatchlist" Style="{StaticResource SidebarNavButton}" Click="NavWatchlist_Click">
-                            <DockPanel LastChildFill="True" Width="180">
-                                <Border x:Name="WatchlistCountPill" DockPanel.Dock="Right" Background="#2B2B36" CornerRadius="9" Padding="6,1" Visibility="Collapsed">
-                                    <TextBlock x:Name="WatchlistCountText" FontSize="11" Foreground="#C8C8D4" />
+                        <Button x:Name="NavWatchlist" Style="{StaticResource SidebarNavButton}" Click="NavWatchlist_Click" AutomationProperties.Name="Watchlist">
+                            <DockPanel LastChildFill="True">
+                                <Border x:Name="WatchlistCountPill" DockPanel.Dock="Right" Background="#262935" CornerRadius="8" MinWidth="20" Height="18" Padding="6,0" Visibility="Collapsed" VerticalAlignment="Center">
+                                    <TextBlock x:Name="WatchlistCountText" FontSize="11" FontWeight="SemiBold" Foreground="#C9CCD8" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock Text="Watchlist" VerticalAlignment="Center" />
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE728;" Style="{StaticResource Glyph}" Width="18" FontSize="14" Margin="0,0,10,0" />
+                                    <TextBlock Text="Watchlist" VerticalAlignment="Center" />
+                                </StackPanel>
                             </DockPanel>
                         </Button>
-                        <Button x:Name="NavHistory" Style="{StaticResource SidebarNavButton}" Click="NavHistory_Click">
-                            <TextBlock Text="History" />
+                        <Button x:Name="NavHistory" Style="{StaticResource SidebarNavButton}" Click="NavHistory_Click" AutomationProperties.Name="History">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE81C;" Style="{StaticResource Glyph}" Width="18" FontSize="14" Margin="0,0,10,0" />
+                                <TextBlock Text="History" VerticalAlignment="Center" />
+                            </StackPanel>
                         </Button>
 
-                        <TextBlock Text="SOURCES" FontSize="10.5" FontWeight="SemiBold" Foreground="#7A7A88" Margin="10,14,0,5" />
+                        <TextBlock Text="Services" Style="{StaticResource SidebarSectionLabel}" />
                         <StackPanel x:Name="SourcesNavList" />
 
-                        <TextBlock Text="MORE" FontSize="10.5" FontWeight="SemiBold" Foreground="#7A7A88" Margin="10,14,0,5" />
-                        <Button x:Name="NavWatchParty" Style="{StaticResource SidebarNavButton}" Click="NavWatchParty_Click">
-                            <DockPanel LastChildFill="True" Width="180">
-                                <Border x:Name="PartyCodePill" DockPanel.Dock="Right" Background="#1D3A2A" CornerRadius="9" Padding="6,1" Visibility="Collapsed">
-                                    <TextBlock x:Name="PartyCodePillText" FontSize="10.5" FontWeight="SemiBold" Foreground="#4ADE80" />
+                        <TextBlock Text="Together" Style="{StaticResource SidebarSectionLabel}" />
+                        <Button x:Name="NavWatchParty" Style="{StaticResource SidebarNavButton}" Click="NavWatchParty_Click" AutomationProperties.Name="Watch Party">
+                            <DockPanel LastChildFill="True">
+                                <Border x:Name="PartyCodePill" DockPanel.Dock="Right" Background="{StaticResource SuccessSoft}" CornerRadius="8" Height="18" Padding="7,0" Visibility="Collapsed" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="6" Height="6" Fill="{StaticResource SuccessBrush}" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="PartyCodePillText" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource SuccessBrush}" VerticalAlignment="Center" />
+                                    </StackPanel>
                                 </Border>
-                                <TextBlock Text="Watch Party" VerticalAlignment="Center" />
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE716;" Style="{StaticResource Glyph}" Width="18" FontSize="14" Margin="0,0,10,0" />
+                                    <TextBlock Text="Watch Party" VerticalAlignment="Center" />
+                                </StackPanel>
                             </DockPanel>
                         </Button>
-                        <Button x:Name="NavSettings" Style="{StaticResource SidebarNavButton}" Click="NavSettings_Click">
-                            <TextBlock Text="Settings" />
+                        <Button x:Name="NavSettings" Style="{StaticResource SidebarNavButton}" Click="NavSettings_Click" AutomationProperties.Name="Settings">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE713;" Style="{StaticResource Glyph}" Width="18" FontSize="14" Margin="0,0,10,0" />
+                                <TextBlock Text="Settings" VerticalAlignment="Center" />
+                            </StackPanel>
                         </Button>
                     </StackPanel>
                 </ScrollViewer>
             </DockPanel>
         </Border>
 
-        <!-- Main Content Area -->
-        <Grid Grid.Column="1" Background="#111114">
-            <!-- Native Library / Search / Settings Canvas -->
+        <!-- ============================== Main content ============================== -->
+        <Grid x:Name="MainArea" Grid.Column="1" Background="{StaticResource BgCanvas}" SizeChanged="MainArea_SizeChanged">
+            <!-- Native library / search / settings canvas -->
             <DockPanel x:Name="LibraryHost" LastChildFill="True">
-                <Border DockPanel.Dock="Top" Background="#141418" BorderBrush="#22222A" BorderThickness="0,0,0,1" Padding="14,8">
+                <Border DockPanel.Dock="Top" Background="{StaticResource BgCanvas}" Padding="14,10,16,6">
                     <DockPanel LastChildFill="True">
-                        <Button DockPanel.Dock="Left" Content="☰" Style="{StaticResource SecondaryButton}" Padding="9,4" Margin="0,0,10,0" Click="ToggleSidebar_Click" ToolTip="Toggle Sidebar (Ctrl+S)" />
-                        <Button DockPanel.Dock="Right" Content="Watch Party" Style="{StaticResource SecondaryButton}" Padding="10,4" Click="NavWatchParty_Click" />
-                        <TextBlock x:Name="LibraryHeaderTitle" Text="Home" FontSize="14" FontWeight="SemiBold" Foreground="#E8E8F0" VerticalAlignment="Center" />
+                        <Button DockPanel.Dock="Left" Content="&#xE700;" Style="{StaticResource IconButton}" Margin="0,0,10,0" Click="ToggleSidebar_Click" ToolTip="Toggle sidebar (Ctrl+S)" AutomationProperties.Name="Toggle sidebar" />
+                        <Button DockPanel.Dock="Right" Style="{StaticResource SecondaryButton}" Click="NavWatchParty_Click" AutomationProperties.Name="Open Watch Party">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE716;" Style="{StaticResource Glyph}" FontSize="13" Margin="0,0,8,0" />
+                                <TextBlock Text="Watch Party" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <TextBlock x:Name="LibraryHeaderTitle" Text="Home" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
                     </DockPanel>
                 </Border>
-                <ScrollViewer x:Name="LibraryScrollView" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <StackPanel x:Name="LibraryContent" Margin="24,20,24,32" />
+                <ScrollViewer x:Name="LibraryScrollView" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <StackPanel x:Name="LibraryContent" Margin="28,14,24,36" />
                 </ScrollViewer>
             </DockPanel>
 
-            <!-- Embedded WebView2 Streaming Player -->
+            <!-- Embedded WebView2 streaming player -->
             <Grid x:Name="PlayerContainer" Visibility="Collapsed">
                 <Grid.RowDefinitions>
-                    <RowDefinition x:Name="PlayerToolbarRow" Height="44" />
+                    <RowDefinition x:Name="PlayerToolbarRow" Height="48" />
                     <RowDefinition Height="*" />
-                    <RowDefinition x:Name="PlaybackBarRow" Height="48" />
+                    <RowDefinition x:Name="PlaybackBarRow" Height="56" />
                 </Grid.RowDefinitions>
-                <Border x:Name="PlayerToolbar" Grid.Row="0" Background="#16161A" BorderBrush="#24242C" BorderThickness="0,0,0,1" Padding="10,5">
-                    <DockPanel LastChildFill="True">
-                        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Content="☰" Style="{StaticResource SecondaryButton}" Padding="9,4" Margin="0,0,6,0" Click="ToggleSidebar_Click" ToolTip="Toggle Sidebar (Ctrl+S)" />
-                            <Button Content="←" Style="{StaticResource SecondaryButton}" Padding="8,4" Margin="0,0,5,0" Click="PlayerBack_Click" ToolTip="Back" />
-                            <Button Content="→" Style="{StaticResource SecondaryButton}" Padding="8,4" Margin="0,0,5,0" Click="PlayerForward_Click" ToolTip="Forward" />
-                            <Button Content="⟳" Style="{StaticResource SecondaryButton}" Padding="8,4" Margin="0,0,10,0" Click="PlayerReload_Click" ToolTip="Reload" />
+                <Border x:Name="PlayerToolbar" Grid.Row="0" Background="{StaticResource BgToolbar}" BorderBrush="{StaticResource Divider}" BorderThickness="0,0,0,1" Padding="8,0">
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="&#xE700;" Style="{StaticResource IconButton}" Click="ToggleSidebar_Click" ToolTip="Toggle sidebar (Ctrl+S)" AutomationProperties.Name="Toggle sidebar" />
+                            <Border Width="1" Height="18" Background="{StaticResource BorderSubtle}" Margin="6,0" />
+                            <StackPanel x:Name="PlayerNavGroup" Orientation="Horizontal">
+                                <Button Content="&#xE72B;" Style="{StaticResource IconButton}" Click="PlayerBack_Click" ToolTip="Back" AutomationProperties.Name="Back" />
+                                <Button Content="&#xE72A;" Style="{StaticResource IconButton}" Click="PlayerForward_Click" ToolTip="Forward" AutomationProperties.Name="Forward" />
+                                <Button Content="&#xE72C;" Style="{StaticResource IconButton}" Click="PlayerReload_Click" ToolTip="Reload" AutomationProperties.Name="Reload" />
+                            </StackPanel>
                         </StackPanel>
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="PlayerWatchlistButton" Content="+ Watchlist" Style="{StaticResource SecondaryButton}" Margin="6,0,0,0" Click="PlayerWatchlist_Click" />
-                            <Button x:Name="PlayerPartyButton" Content="Watch Party" Style="{StaticResource SecondaryButton}" Margin="6,0,0,0" Click="NavWatchParty_Click" />
-                            <Button Content="Library" Style="{StaticResource SecondaryButton}" Margin="6,0,0,0" Click="NavHome_Click" />
+                        <DockPanel Grid.Column="1" LastChildFill="True" VerticalAlignment="Center" Margin="12,0">
+                            <Image x:Name="PlayerSourceIcon" DockPanel.Dock="Left" Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center" Visibility="Collapsed" RenderOptions.BitmapScalingMode="HighQuality" />
+                            <TextBlock x:Name="PlayerTitleText"
+                                       Text="Streamy Player"
+                                       Foreground="{StaticResource TextPrimary}"
+                                       FontSize="13"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" />
+                        </DockPanel>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="PlayerMoreButton" Content="&#xE712;" Style="{StaticResource IconButton}" Visibility="Collapsed" Click="PlayerMore_Click" ToolTip="More" AutomationProperties.Name="More player commands">
+                                <Button.ContextMenu>
+                                    <ContextMenu>
+                                        <MenuItem Header="Back" Click="PlayerBack_Click" />
+                                        <MenuItem Header="Forward" Click="PlayerForward_Click" />
+                                        <MenuItem Header="Reload" Click="PlayerReload_Click" />
+                                        <Separator />
+                                        <MenuItem x:Name="MoreZoomItem" Header="Zoom to fill" Click="PlaybackZoom_Click" />
+                                        <MenuItem x:Name="MoreMuteItem" Header="Mute" Click="PlaybackMute_Click" Visibility="Collapsed" />
+                                        <MenuItem x:Name="MoreWatchlistItem" Header="Add to Watchlist" Click="PlayerWatchlist_Click" Visibility="Collapsed" />
+                                    </ContextMenu>
+                                </Button.ContextMenu>
+                            </Button>
+                            <Button x:Name="PlayerWatchlistButton" Content="&#xE710;" Style="{StaticResource IconButton}" Click="PlayerWatchlist_Click" ToolTip="Add to Watchlist" AutomationProperties.Name="Add to Watchlist" />
+                            <Button x:Name="PlayerPartyButton" Content="&#xE716;" Style="{StaticResource IconButton}" Click="NavWatchParty_Click" ToolTip="Watch Party" AutomationProperties.Name="Watch Party" />
+                            <Border Width="1" Height="18" Background="{StaticResource BorderSubtle}" Margin="6,0" />
+                            <Button Content="&#xE711;" Style="{StaticResource IconButton}" Click="NavHome_Click" ToolTip="Close player and return to Library" AutomationProperties.Name="Close player" />
                         </StackPanel>
-                        <TextBlock x:Name="PlayerTitleText"
-                                   Text="Streamy Player"
-                                   Foreground="#E6E6EE"
-                                   FontSize="13"
-                                   FontWeight="SemiBold"
-                                   VerticalAlignment="Center"
-                                   TextTrimming="CharacterEllipsis"
-                                   Margin="4,0,12,0" />
-                    </DockPanel>
+                    </Grid>
                 </Border>
-                <wv2:WebView2 x:Name="PlayerWebView" Grid.Row="1" DefaultBackgroundColor="#111114" />
+                <wv2:WebView2 x:Name="PlayerWebView" Grid.Row="1" DefaultBackgroundColor="#0B0C10" />
 
-                <!-- Native Playback Controls Bar (mirrors macOS PlaybackControls) -->
-                <Border x:Name="PlaybackBar" Grid.Row="2" Background="#16161A" BorderBrush="#24242C" BorderThickness="0,1,0,0" Padding="12,6">
-                    <DockPanel LastChildFill="True">
-                        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="BtnBack10" Content="↺ 10s" Style="{StaticResource SecondaryButton}" Padding="8,4" FontSize="11.5" Margin="0,0,5,0" Click="PlaybackBack10_Click" ToolTip="Back 10s (Alt+Ctrl+Left)" />
-                            <Button x:Name="BtnPlayPause" Content="▶ Play" Style="{StaticResource PrimaryButton}" Padding="11,4" FontSize="12" Margin="0,0,5,0" Click="PlaybackPlayPause_Click" ToolTip="Play / Pause (Alt+Ctrl+P)" />
-                            <Button x:Name="BtnFwd10" Content="10s ↻" Style="{StaticResource SecondaryButton}" Padding="8,4" FontSize="11.5" Margin="0,0,12,0" Click="PlaybackFwd10_Click" ToolTip="Forward 10s (Alt+Ctrl+Right)" />
-                            <TextBlock x:Name="PlaybackTimeText" Text="0:00 / 0:00" Foreground="#A8A8B6" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,10,0" />
-                        </StackPanel>
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="BtnMute" Content="🔊" Style="{StaticResource SecondaryButton}" Padding="8,4" FontSize="12" Margin="10,0,5,0" Click="PlaybackMute_Click" ToolTip="Mute / Unmute" />
-                            <Button x:Name="BtnZoom" Content="Fill" Style="{StaticResource SecondaryButton}" Padding="9,4" FontSize="11.5" Margin="0,0,5,0" Click="PlaybackZoom_Click" ToolTip="Zoom to Fill" />
-                            <Button x:Name="BtnFullscreen" Content="⛶" Style="{StaticResource SecondaryButton}" Padding="8,4" FontSize="12" Click="PlaybackFullscreen_Click" ToolTip="Toggle Fullscreen (Esc to exit)" />
+                <!-- Native playback controls bar (mirrors macOS PlaybackControls) -->
+                <Border x:Name="PlaybackBar" Grid.Row="2" Background="{StaticResource BgToolbar}" BorderBrush="{StaticResource Divider}" BorderThickness="0,1,0,0" Padding="10,0,10,0">
+                    <Grid x:Name="PlaybackGrid" VerticalAlignment="Center">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel x:Name="PlaybackLeftGroup" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="BtnBack10" Style="{StaticResource IconButton}" Width="48" Click="PlaybackBack10_Click" ToolTip="Back 10 seconds (Ctrl+Alt+Left)" AutomationProperties.Name="Back 10 seconds">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE7A7;" Style="{StaticResource Glyph}" FontSize="13" />
+                                    <TextBlock Text="10" FontFamily="{StaticResource TextFont}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="4,0,0,0" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="BtnPlayPause" Content="&#xE768;" Style="{StaticResource PlayButton}" Margin="6,0" Click="PlaybackPlayPause_Click" ToolTip="Play / Pause (Ctrl+Alt+P)" AutomationProperties.Name="Play or pause" />
+                            <Button x:Name="BtnFwd10" Style="{StaticResource IconButton}" Width="48" Click="PlaybackFwd10_Click" ToolTip="Forward 10 seconds (Ctrl+Alt+Right)" AutomationProperties.Name="Forward 10 seconds">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="10" FontFamily="{StaticResource TextFont}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                    <TextBlock Text="&#xE7A6;" Style="{StaticResource Glyph}" FontSize="13" />
+                                </StackPanel>
+                            </Button>
                         </StackPanel>
                         <Slider x:Name="PlaybackScrubber"
+                                Grid.Column="1"
                                 Minimum="0"
                                 Maximum="1"
                                 Value="0"
+                                Margin="14,0,12,0"
                                 VerticalAlignment="Center"
                                 IsMoveToPointEnabled="True"
+                                AutomationProperties.Name="Playback position"
                                 PreviewMouseLeftButtonDown="PlaybackScrubber_DragStart"
                                 PreviewMouseLeftButtonUp="PlaybackScrubber_DragEnd" />
-                    </DockPanel>
+                        <TextBlock x:Name="PlaybackTimeText" Grid.Column="2" SizeChanged="PlaybackTimeText_SizeChanged" Text="0:00 / 0:00" Foreground="{StaticResource TextSecondary}" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0" />
+                        <StackPanel x:Name="PlaybackRightGroup" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="BtnMute" Content="&#xE767;" Style="{StaticResource IconButton}" Click="PlaybackMute_Click" ToolTip="Mute" AutomationProperties.Name="Mute or unmute" />
+                            <Button x:Name="BtnZoom" Content="&#xE8A3;" Style="{StaticResource IconButton}" Click="PlaybackZoom_Click" ToolTip="Zoom to fill" AutomationProperties.Name="Zoom to fill" />
+                            <Button x:Name="BtnFullscreen" Content="&#xE740;" Style="{StaticResource IconButton}" Click="PlaybackFullscreen_Click" ToolTip="Full screen (Esc to exit)" AutomationProperties.Name="Full screen" />
+                        </StackPanel>
+                    </Grid>
                 </Border>
             </Grid>
-
-            <!-- Title Detail Overlay Modal -->
-            <Border x:Name="DetailOverlay" Background="#CC0A0A0D" Visibility="Collapsed" Padding="32">
-                <Border Background="#18181E" BorderBrush="#2E2E3A" BorderThickness="1" CornerRadius="14" MaxWidth="620" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="22">
-                    <StackPanel x:Name="DetailOverlayContent" />
-                </Border>
-            </Border>
         </Grid>
 
-        <!-- Inline Watch Party Right Drawer -->
-        <Border x:Name="PartyDrawer" Grid.Column="2" Background="#16161A" BorderBrush="#24242C" BorderThickness="1,0,0,0" Visibility="Collapsed">
-            <DockPanel LastChildFill="True" Margin="14,14,14,14">
-                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-                    <Button DockPanel.Dock="Right" Content="✕" Style="{StaticResource SecondaryButton}" Padding="8,3" Click="ClosePartyDrawer_Click" />
-                    <TextBlock Text="Watch Party" FontSize="15" FontWeight="SemiBold" Foreground="#F2F2F5" VerticalAlignment="Center" />
+        <!-- ============================== Watch Party drawer ============================== -->
+        <Border x:Name="PartyDrawer" Grid.Column="2" Background="{StaticResource BgSidebar}" BorderBrush="{StaticResource Divider}" BorderThickness="1,0,0,0" Visibility="Collapsed">
+            <DockPanel LastChildFill="True" Margin="16,12,16,16">
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+                    <Button DockPanel.Dock="Right" Content="&#xE711;" Style="{StaticResource IconButton}" Width="30" Height="30" FontSize="12" Click="ClosePartyDrawer_Click" ToolTip="Close" AutomationProperties.Name="Close Watch Party panel" />
+                    <TextBlock Text="Watch Party" FontFamily="{StaticResource DisplayFont}" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
                 </DockPanel>
 
-                <!-- Lobby (not in party) -->
+                <!-- Lobby (not in a party) -->
                 <StackPanel x:Name="PartyLobbyPanel" DockPanel.Dock="Top">
-                    <TextBlock Text="Watch together with synced playback, live chat, and voice across Mac, iOS, Web, and Windows."
-                               Foreground="#9A9AA6" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,14" />
-                    <Button Content="Start Party with Current Video" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Stretch" Margin="0,0,0,12" Click="CreateParty_Click" />
-                    <TextBlock Text="Or join by room code" FontSize="12" Foreground="#9A9AA6" Margin="0,4,0,6" />
+                    <Border Width="52" Height="52" CornerRadius="26" Background="{StaticResource AccentSoft}" HorizontalAlignment="Left" Margin="0,4,0,14">
+                        <TextBlock Text="&#xE716;" Style="{StaticResource Glyph}" FontSize="22" Foreground="{StaticResource AccentText}" />
+                    </Border>
+                    <TextBlock Text="Watch together" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,4" />
+                    <TextBlock Text="Playback stays in sync for everyone, with chat and voice. Works across Mac, iPhone, web, and Windows."
+                               Foreground="{StaticResource TextSecondary}" FontSize="12.5" LineHeight="18" TextWrapping="Wrap" Margin="0,0,0,16" />
+                    <Button Style="{StaticResource PrimaryButton}" HorizontalAlignment="Stretch" MinHeight="36" Click="CreateParty_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE768;" Style="{StaticResource Glyph}" FontSize="12" Margin="0,0,8,0" />
+                            <TextBlock Text="Start a party with this video" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Grid Margin="0,20,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Height="1" Background="{StaticResource BorderSubtle}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="or join with a code" FontSize="11.5" Foreground="{StaticResource TextTertiary}" Margin="10,0" />
+                        <Border Grid.Column="2" Height="1" Background="{StaticResource BorderSubtle}" VerticalAlignment="Center" />
+                    </Grid>
                     <DockPanel LastChildFill="True">
-                        <Button DockPanel.Dock="Right" Content="Join" Style="{StaticResource SecondaryButton}" Margin="6,0,0,0" Click="JoinParty_Click" />
-                        <TextBox x:Name="JoinCodeBox" Background="#1E1E24" Foreground="#F2F2F5" BorderBrush="#2E2E38" BorderThickness="1" Padding="8,6" FontSize="13" CharacterCasing="Upper" />
+                        <Button DockPanel.Dock="Right" Content="Join" Style="{StaticResource SecondaryButton}" MinHeight="36" Margin="8,0,0,0" Click="JoinParty_Click" />
+                        <Grid>
+                            <TextBox x:Name="JoinCodeBox" Style="{StaticResource InputBox}" MinHeight="36" FontSize="14" FontFamily="Cascadia Mono, Consolas" CharacterCasing="Upper" AutomationProperties.Name="Room code" />
+                            <TextBlock Text="Room code" Foreground="{StaticResource TextTertiary}" FontSize="13" IsHitTestVisible="False" VerticalAlignment="Center" Margin="13,0,8,0" TextTrimming="CharacterEllipsis">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text, ElementName=JoinCodeBox}" Value="">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
                     </DockPanel>
-                    <TextBlock x:Name="PartyErrorText" Foreground="#F87171" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0" />
+                    <TextBlock x:Name="PartyErrorText" Foreground="{StaticResource DangerBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0" />
                 </StackPanel>
 
-                <!-- Active Room -->
+                <!-- Active room -->
                 <DockPanel x:Name="PartyRoomPanel" Visibility="Collapsed" LastChildFill="True">
                     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-                        <Border Background="#1E1E26" CornerRadius="9" Padding="10,8" Margin="0,0,0,8">
-                            <DockPanel LastChildFill="True">
-                                <Button x:Name="CopyPartyLinkButton" DockPanel.Dock="Right" Content="Copy Link" Style="{StaticResource SecondaryButton}" Padding="8,3" FontSize="11.5" Click="CopyPartyCode_Click" />
-                                <StackPanel>
-                                    <TextBlock x:Name="RoomCodeText" FontSize="15" FontWeight="Bold" Foreground="#4ADE80" />
-                                    <TextBlock x:Name="RoomTitleText" FontSize="11.5" Foreground="#A0A0AE" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock x:Name="RoomControlHintText" FontSize="10.5" Foreground="#808090" Margin="0,2,0,0" />
-                                </StackPanel>
-                            </DockPanel>
-                        </Border>
-                        <TextBlock x:Name="RoomErrorText" Foreground="#F87171" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,6" Visibility="Collapsed" />
-
-                        <!-- Voice Call Bar -->
-                        <Border Background="#1B1B22" BorderBrush="#2A2A34" BorderThickness="1" CornerRadius="9" Padding="9,7" Margin="0,0,0,8">
+                        <!-- Room code card -->
+                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="14,12" Margin="0,0,0,10">
                             <StackPanel>
                                 <DockPanel LastChildFill="True">
-                                    <StackPanel x:Name="VoiceControlsRow" DockPanel.Dock="Right" Orientation="Horizontal">
-                                        <Button x:Name="VoiceJoinButton" Content="Join Voice" Style="{StaticResource PrimaryButton}" Padding="9,4" FontSize="11.5" Click="VoiceJoin_Click" />
-                                        <Button x:Name="VoiceMuteButton" Content="Mute" Style="{StaticResource SecondaryButton}" Padding="8,4" FontSize="11.5" Margin="0,0,5,0" Visibility="Collapsed" Click="VoiceMute_Click" />
-                                        <Button x:Name="VoiceLeaveButton" Content="Leave" Style="{StaticResource SecondaryButton}" Padding="8,4" FontSize="11.5" Visibility="Collapsed" Click="VoiceLeave_Click" />
+                                    <Button x:Name="CopyPartyLinkButton" DockPanel.Dock="Right" Content="Copy link" Style="{StaticResource SecondaryButton}" MinHeight="28" Padding="10,0" FontSize="12" VerticalAlignment="Center" Click="CopyPartyCode_Click" />
+                                    <StackPanel>
+                                        <TextBlock Text="Room code" FontSize="11" Foreground="{StaticResource TextTertiary}" />
+                                        <TextBlock x:Name="RoomCodeText" FontFamily="Cascadia Mono, Consolas" FontSize="20" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="0,1,0,0" />
                                     </StackPanel>
-                                    <TextBlock x:Name="VoiceStatusText" Text="Voice Call" FontSize="12" FontWeight="SemiBold" Foreground="#C8C8D4" VerticalAlignment="Center" />
                                 </DockPanel>
-                                <TextBlock x:Name="VoiceErrorText" Foreground="#F87171" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" />
+                                <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,10" />
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="7" Height="7" Fill="{StaticResource SuccessBrush}" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="RoomTitleText" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis" MaxWidth="240" />
+                                </StackPanel>
+                                <TextBlock x:Name="RoomControlHintText" FontSize="11.5" Foreground="{StaticResource TextTertiary}" Margin="14,3,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                        <TextBlock x:Name="RoomErrorText" Foreground="{StaticResource DangerBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed" />
+
+                        <!-- Voice -->
+                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
+                            <StackPanel>
+                                <DockPanel LastChildFill="True">
+                                    <StackPanel x:Name="VoiceControlsRow" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="VoiceJoinButton" Content="Join voice" Style="{StaticResource PrimaryButton}" MinHeight="28" Padding="12,0" FontSize="12" Click="VoiceJoin_Click" />
+                                        <Button x:Name="VoiceMuteButton" Content="Mute" Style="{StaticResource SecondaryButton}" MinHeight="28" Padding="10,0" FontSize="12" Margin="0,0,6,0" Visibility="Collapsed" Click="VoiceMute_Click" />
+                                        <Button x:Name="VoiceLeaveButton" Content="Leave" Style="{StaticResource DangerButton}" MinHeight="28" Padding="10,0" FontSize="12" Visibility="Collapsed" Click="VoiceLeave_Click" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="&#xE720;" Style="{StaticResource Glyph}" FontSize="14" Foreground="{StaticResource TextSecondary}" Margin="0,0,8,0" />
+                                        <TextBlock x:Name="VoiceStatusText" Text="Voice" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </DockPanel>
+                                <TextBlock x:Name="VoiceErrorText" Foreground="{StaticResource DangerBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed" />
                             </StackPanel>
                         </Border>
 
+                        <TextBlock Text="In the room" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextTertiary}" Margin="2,0,0,6" />
                         <WrapPanel x:Name="RoomMembersPanel" Margin="0,0,0,8" />
-                        <Button Content="Leave Watch Party" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" Click="LeaveParty_Click" />
+                        <Button Style="{StaticResource GhostButton}" HorizontalAlignment="Left" MinHeight="28" Padding="6,0" Foreground="{StaticResource DangerBrush}" Click="LeaveParty_Click">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE89B;" Style="{StaticResource Glyph}" FontSize="12" Margin="0,0,7,0" />
+                                <TextBlock Text="Leave party" VerticalAlignment="Center" FontSize="12.5" />
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
 
-                    <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
-                        <Button DockPanel.Dock="Right" Content="Send" Style="{StaticResource PrimaryButton}" Padding="10,6" Margin="6,0,0,0" Click="SendChat_Click" />
-                        <TextBox x:Name="ChatInputBox" Background="#1E1E24" Foreground="#F2F2F5" BorderBrush="#2E2E38" BorderThickness="1" Padding="8,6" FontSize="12.5" KeyDown="ChatInputBox_KeyDown" />
-                    </DockPanel>
+                    <!-- Chat composer -->
+                    <Border DockPanel.Dock="Bottom" Background="{StaticResource BgInput}" Style="{StaticResource InputField}" CornerRadius="8" Padding="12,0,4,0" Margin="0,10,0,0" MinHeight="40">
+                        <DockPanel LastChildFill="True">
+                            <Button DockPanel.Dock="Right" Content="&#xE724;" Style="{StaticResource IconButton}" Width="32" Height="32" Foreground="{StaticResource AccentText}" Click="SendChat_Click" ToolTip="Send (Enter)" AutomationProperties.Name="Send message" />
+                            <Grid>
+                                <TextBox x:Name="ChatInputBox" Style="{StaticResource BareInput}" FontSize="13" AutomationProperties.Name="Chat message" KeyDown="ChatInputBox_KeyDown" />
+                                <TextBlock Text="Message the room" Foreground="{StaticResource TextTertiary}" FontSize="13" IsHitTestVisible="False" VerticalAlignment="Center" Margin="2,0,0,0">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Text, ElementName=ChatInputBox}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+                        </DockPanel>
+                    </Border>
 
-                    <ScrollViewer x:Name="ChatScrollView" VerticalScrollBarVisibility="Auto" Background="#121216" Padding="8">
-                        <StackPanel x:Name="ChatMessagesPanel" />
-                    </ScrollViewer>
+                    <Border Background="#0E0F14" BorderBrush="{StaticResource Divider}" BorderThickness="1" CornerRadius="10">
+                        <ScrollViewer x:Name="ChatScrollView" VerticalScrollBarVisibility="Auto" Padding="10" Focusable="False">
+                            <StackPanel x:Name="ChatMessagesPanel" />
+                        </ScrollViewer>
+                    </Border>
                 </DockPanel>
             </DockPanel>
+        </Border>
+
+        <!-- Title detail sheet: a window-level modal whose scrim covers the sidebar and Watch Party drawer too -->
+        <Border x:Name="DetailOverlay" Grid.Column="0" Grid.ColumnSpan="3" Panel.ZIndex="100" Background="#D9050609" Visibility="Collapsed" Padding="32" SizeChanged="DetailOverlay_SizeChanged" MouseLeftButtonDown="DetailOverlay_MouseLeftButtonDown" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained">
+            <Border x:Name="DetailSheet" Background="#15161C" BorderBrush="#2A2C36" BorderThickness="1" CornerRadius="14" MaxWidth="640" VerticalAlignment="Center" HorizontalAlignment="Center" ClipToBounds="True">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="40" ShadowDepth="10" Opacity="0.55" Color="Black" />
+                </Border.Effect>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <StackPanel x:Name="DetailOverlayContent" />
+                </ScrollViewer>
+            </Border>
         </Border>
     </Grid>
 </Window>
