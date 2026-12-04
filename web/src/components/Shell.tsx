@@ -13,7 +13,9 @@ import { Avatar, ServiceBadge } from "./ui";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const isWindows = typeof navigator !== "undefined" && /Win/i.test(navigator.platform || navigator.userAgent);
-const isElectron = typeof navigator !== "undefined" && /\bElectron\//i.test(navigator.userAgent);
+const isDesktopShell =
+  (typeof navigator !== "undefined" && /\bElectron\//i.test(navigator.userAgent)) ||
+  (typeof document !== "undefined" && document.documentElement.dataset.streamyDesktop === "1");
 export const modKey = isMac ? "⌘" : "Ctrl";
 
 function current(path: string, prefix: string) {
@@ -31,7 +33,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const lib = useStore(library);
   const mode = useStore(theme);
   const isNativeBridge = useStore(extensionNative);
-  const isDesktopApp = isElectron || isNativeBridge;
+  const isDesktopApp = isDesktopShell || isNativeBridge;
   const partyCode = /^\/party\/([^/]+)/.exec(path)?.[1]?.toUpperCase();
   const unwatched = lib.watchlist.filter((item) => !item.watchedAt).length;
 

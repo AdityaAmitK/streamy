@@ -106,7 +106,7 @@
 
   // MARK: Speaking indicator
 
-  function makeMeter(mediaStream) {
+  function makeMeter(mediaStream, ownsStream) {
     if (!context) return null;
     try {
       var source = context.createMediaStreamSource(mediaStream);
@@ -116,7 +116,12 @@
       source.connect(analyser);
       var data = new Uint8Array(analyser.fftSize);
       return {
-        stop: function () { try { source.disconnect(); } catch (e) {} },
+        stop: function () {
+          try { source.disconnect(); } catch (e) {}
+          if (ownsStream) {
+            try { mediaStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+          }
+        },
         level: function () {
           analyser.getByteTimeDomainData(data);
           var sum = 0;
@@ -125,7 +130,26 @@
         }
       };
     } catch (e) {
+      if (ownsStream) {
+        try { mediaStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e2) {}
+      }
       return null;
+    }
+  }
+
+  function startPlayback(audio) {
+    audio.volume = 1;
+    audio.muted = state.deafened;
+    var playing = audio.play();
+    if (playing && playing.then) {
+      playing.then(function () {
+        if (state.audioError) { state.audioError = undefined; publish(); }
+      }, function (error) {
+        if (error && error.name === "AbortError") return;
+        console.warn("[voice-bridge] couldn’t play remote audio", error);
+        state.audioError = (error && error.name) || "playback failed";
+        publish();
+      });
     }
   }
 
@@ -185,19 +209,15 @@
     pc.ontrack = function (event) {
       var remote = event.streams[0] || new MediaStream([event.track]);
       audio.srcObject = remote;
-      var playing = audio.play();
-      if (playing && playing.then) {
-        playing.then(function () {
-          if (state.audioError) { state.audioError = undefined; publish(); }
-        }, function (error) {
-          if (error && error.name === "AbortError") return;
-          console.warn("[voice-bridge] couldn’t play remote audio", error);
-          state.audioError = (error && error.name) || "playback failed";
-          publish();
-        });
+      audio.onloadedmetadata = function () { startPlayback(audio); };
+      if (event.track) {
+        event.track.onunmute = function () { startPlayback(audio); };
       }
+      startPlayback(audio);
       if (peer.meter) peer.meter.stop();
-      peer.meter = makeMeter(remote);
+      // Clone the track for WebAudio metering so WebKit's AudioContext never silences the <audio> element's live track.
+      var meterStream = event.track && event.track.clone ? new MediaStream([event.track.clone()]) : null;
+      peer.meter = meterStream ? makeMeter(meterStream, true) : null;
     };
     pc.onconnectionstatechange = function () {
       var connectionState = pc.connectionState;
@@ -452,7 +472,10 @@
 
     setDeafened: function (deafened) {
       state.deafened = !!deafened;
-      peers.forEach(function (peer) { peer.audio.muted = state.deafened; });
+      peers.forEach(function (peer) {
+        peer.audio.muted = state.deafened;
+        if (!state.deafened && peer.audio.srcObject) startPlayback(peer.audio);
+      });
       publish();
     },
 

@@ -18,34 +18,24 @@ jobs:
         working-directory: windows
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-dotnet@v4
         with:
-          node-version: '24'
-          architecture: x64
-          cache: npm
-          cache-dependency-path: windows/package-lock.json
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: npm ci
-      - run: npm run typecheck
-      - name: Build installer and portable app
+          dotnet-version: '8.0.x'
+      - name: Publish Windows WebView2 app
         shell: pwsh
-        env:
-          EVS_ACCOUNT_NAME: ${{ secrets.EVS_ACCOUNT_NAME }}
-          EVS_PASSWD: ${{ secrets.EVS_PASSWD }}
         run: |
-          if ([bool]$env:EVS_ACCOUNT_NAME -ne [bool]$env:EVS_PASSWD) {
-            throw 'Set both EVS_ACCOUNT_NAME and EVS_PASSWD, or leave both unset.'
-          }
-          if ($env:EVS_ACCOUNT_NAME) {
-            python -m pip install castlabs-evs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $env:STREAMY_EVS_SIGN = '1'
-          }
-          npm run package:win
+          dotnet publish Streamy.csproj -c Release -o publish
+          New-Item -ItemType Directory -Force release | Out-Null
+      - name: Build NSIS installer and portable zip
+        shell: pwsh
+        run: |
+          makensis installer\streamy.nsi
+          Compress-Archive -Path publish\* -DestinationPath release\Streamy-0.2.0-portable.zip -Force
+          Get-ChildItem release | Format-Table Name, @{Name="MB";Expression={[math]::Round($_.Length / 1MB, 2)}}
       - uses: actions/upload-artifact@v4
         with:
           name: Streamy-windows-x64
-          path: windows/release/*.exe
+          path: |
+            windows/release/*.exe
+            windows/release/*.zip
           if-no-files-found: error

@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>Streamy</AssemblyName>
+    <RootNamespace>Streamy</RootNamespace>
+    <ApplicationIcon>build\icon.ico</ApplicationIcon>
+    <Version>0.2.0</Version>
+    <Product>Streamy</Product>
+    <Authors>Aditya Kinjawadekar</Authors>
+    <Description>Streamy desktop for Windows</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\Resources\AdGuard\adguard-rules.json" Link="vendor\AdGuard\adguard-rules.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\Resources\AdGuard\adguard-scriptlets.js" Link="vendor\AdGuard\adguard-scriptlets.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\Resources\SonyLIV\google-ima3.js" Link="vendor\SonyLIV\google-ima3.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\Resources\SonyLIV\LICENSE.adguard" Link="vendor\SonyLIV\LICENSE.adguard" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\extension\netflix-seek.js" Link="vendor\netflix-seek.js" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

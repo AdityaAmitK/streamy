@@ -213,7 +213,8 @@ final class WatchPartyVoiceBridge: NSObject {
         guard let host = targetWindow?.contentView else { return }
         if view.superview !== host {
             view.removeFromSuperview()
-            view.frame = CGRect(x: -2, y: -2, width: 1, height: 1)
+            // Keep the 1x1 bridge view inside the window bounds so WebKit does not treat it as occluded and suspend audio.
+            view.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
             host.addSubview(view)
         }
         #else
@@ -271,6 +272,8 @@ final class WatchPartyVoiceBridge: NSObject {
             if let err = dict["error"] as? String, !err.isEmpty {
                 error = err
                 isJoining = false
+            } else if let audioErr = dict["audioError"] as? String, !audioErr.isEmpty {
+                error = "Voice audio blocked (\(audioErr))."
             } else if dict["error"] is NSNull {
                 error = nil
             }
