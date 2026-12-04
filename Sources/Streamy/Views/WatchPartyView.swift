@@ -209,7 +209,7 @@ struct WatchPartyView: View {
 
             // Media & Playback Sync Bar
             VStack(alignment: .leading, spacing: 10) {
-                if store.isHost, party.isActive, let currentURL, !store.matchesPartyMedia(currentURL) {
+                if party.isActive, let currentURL, !store.matchesPartyMedia(currentURL) {
                     HStack(spacing: 8) {
                         Image(systemName: "play.tv.fill").foregroundStyle(Color.accentColor)
                         Text(currentTitle.isEmpty ? currentURL.host ?? "Current page" : currentTitle)
@@ -318,18 +318,6 @@ struct WatchPartyView: View {
                             .foregroundStyle(.secondary)
 
                         Spacer()
-
-                        if store.isHost && party.isActive {
-                            Toggle("Everyone controls", isOn: Binding(
-                                get: { party.allowParticipantControl },
-                                set: { val in Task { await store.updateAllowParticipantControl(val) } }
-                            ))
-                            .toggleStyle(.switch)
-                            .controlSize(.mini)
-                            .labelsHidden()
-                            .accessibilityLabel("Allow all participants to control playback")
-                            .help("Allow all participants to play, pause, and seek")
-                        }
                     }
                 }
             }

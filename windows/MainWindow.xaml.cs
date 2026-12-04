@@ -1121,9 +1121,7 @@ namespace Streamy
                 PartyRoomPanel.Visibility = Visibility.Visible;
                 RoomCodeText.Text = _party.Code;
                 RoomTitleText.Text = _party.Title ?? "Watch Party";
-                RoomControlHintText.Text = _party.IsHost
-                    ? "Host · You control playback"
-                    : (_party.AllowParticipantControl ? "Guest · Anyone can control playback" : "Guest · Host controls playback");
+                RoomControlHintText.Text = "Anyone in the room can control playback";
 
                 if (!string.IsNullOrEmpty(_party.Error))
                 {
@@ -1251,7 +1249,6 @@ namespace Streamy
                         clockOffsetMs = Math.Round(_party.ClockOffsetMs, 1),
                         activeRate = Math.Round(_party.ActiveRate, 3),
                         isHost = _party.IsHost,
-                        allowParticipantControl = _party.AllowParticipantControl,
                         stateVersion = _party.StateVersion,
                         isPlaying = _party.IsPlaying,
                         expectedPositionSec = Math.Round(expected, 2),

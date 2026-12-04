@@ -562,7 +562,7 @@ struct ContentView: View {
         let partyTargetURL = clicked?.url ?? controller.currentURL
         let partyTargetTitle = (clicked?.title.isEmpty == false ? clicked?.title : nil)
             ?? (controller.video.pageTitle.isEmpty ? controller.title : controller.video.pageTitle)
-        if WatchPartyStore.shared.isInParty && WatchPartyStore.shared.isHost {
+        if WatchPartyStore.shared.isInParty {
             add("Play This in Watch Party") {
                 WatchPartyStore.shared.isPresented = true
                 if clicked != nil { store.open(partyTargetURL, in: controller.service) }

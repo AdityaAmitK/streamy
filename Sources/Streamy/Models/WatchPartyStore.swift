@@ -353,8 +353,7 @@ final class WatchPartyStore {
     }
 
     var canControlPlayback: Bool {
-        guard let party, party.isActive else { return false }
-        return isHost || party.allowParticipantControl
+        party?.isActive == true
     }
 
     var inviteURL: URL? {
@@ -552,7 +551,7 @@ final class WatchPartyStore {
         posterUrl: String? = nil,
         positionSec: Double = 0,
         isPlaying: Bool = false,
-        allowParticipantControl: Bool = false
+        allowParticipantControl: Bool = true
     ) async {
         guard let client = AccountSync.shared.client, StreamyAccount.shared.user != nil else {
             error = "Sign in to your Streamy account to start a Watch Party."
@@ -694,7 +693,7 @@ final class WatchPartyStore {
             netflixTitleNavigation = nil
         }
 
-        guard isHost, party?.isActive == true else { return }
+        guard party?.isActive == true else { return }
         let episodeID = Self.watchEpisodeID(url, service: party?.resolvedService)
         if let episodeAdvance, episodeAdvance.id != episodeID { cancelEpisodeAdvance() }
         if episodeID == nil { recentEpisodeEnd = nil }
@@ -726,7 +725,7 @@ final class WatchPartyStore {
             try? await Task.sleep(for: .seconds(startsNetflixWatch ? 1.5 : 2))
             guard !Task.isCancelled, let self else { return }
             defer { if !Task.isCancelled { self.episodeAdvanceTask = nil } }
-            guard self.isHost, let current = self.party, current.isActive,
+            guard let current = self.party, current.isActive,
                   current.id == party.id, current.mediaUrl == party.mediaUrl,
                   let next = self.episodeAdvance, next.id == episodeID else { return }
             self.episodeAdvance?.syncing = true
@@ -810,19 +809,6 @@ final class WatchPartyStore {
         }
     }
 
-    func updateAllowParticipantControl(_ allowed: Bool) async {
-        guard let code = party?.code, isHost, let client = AccountSync.shared.client else { return }
-        do {
-            try await client.callVoid("watchParty:updateSettings", args: [
-                "code": code,
-                "peerId": peerId,
-                "allowParticipantControl": allowed,
-            ])
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
     /// Clears playback telemetry when the owning window navigates away or closes its video player.
     func reportLocalPlaybackEnded(sourceID: String? = nil) {
         if let sourceID { windowPlayingState.removeValue(forKey: sourceID) }
@@ -834,7 +820,7 @@ final class WatchPartyStore {
     func reportLocalPlayback(url: URL?, title: String? = nil, playing: Bool, position: Double, duration: Double = 0, isAd: Bool = false, buffering: Bool = false, sourceID: String? = nil) {
         guard let party, party.isActive else { return }
 
-        let roomNetflixTitleID = isHost ? Self.netflixTitleID(from: URL(string: party.mediaUrl), kinds: ["title"]) : nil
+        let roomNetflixTitleID = Self.netflixTitleID(from: URL(string: party.mediaUrl), kinds: ["title"])
         let isNetflixWatchFromTitleRoom = roomNetflixTitleID != nil && Self.watchEpisodeID(url, service: .netflix) != nil
         let urlMatches = !isNetflixWatchFromTitleRoom && matchesPartyMedia(url)
         let reportIsAd = urlMatches && isLikelyAd(url: url, duration: duration, isAd: isAd)
@@ -865,7 +851,7 @@ final class WatchPartyStore {
 
         reportLocalPlaybackPage(url, sourceID: sourceID)
         guard urlMatches else {
-            if isHost, let url, duration.isFinite, duration > 0, position.isFinite,
+            if let url, duration.isFinite, duration > 0, position.isFinite,
                !isLikelyAd(url: url, duration: duration, isAd: isAd) {
                 considerEpisodeAdvance(url: url, title: title, playing: playing, position: position, sourceID: sourceID,
                                        roomNetflixTitleID: roomNetflixTitleID, party: party)
@@ -891,7 +877,7 @@ final class WatchPartyStore {
         lastReportedAt = Date()
         lastReportedPlaying = playing
         lastReportedDuration = duration
-        if isHost, let episodeID = Self.watchEpisodeID(url, service: party.resolvedService) {
+        if let episodeID = Self.watchEpisodeID(url, service: party.resolvedService) {
             let nearEnd = playing && position.isFinite && duration.isFinite && duration > 60 &&
                 position / duration >= 0.85 && duration - position <= max(180, 0.1 * duration)
             recentEpisodeEnd = nearEnd ? (episodeID, lastReportedAt, sourceID) : nil
@@ -913,18 +899,7 @@ final class WatchPartyStore {
             pendingApplyPartyVersion = nil
         }
 
-        guard canControlPlayback else {
-            // Non-controlling participants automatically reconcile back to the party's play/pause & position.
-            if Date() >= suppressLocalBroadcastUntil {
-                let expected = expectedPositionSec()
-                if playing != party.isPlaying || (party.isPlaying && abs(position - expected) > 2.0) {
-                    if dispatchApplyPlayback(playing: party.isPlaying, positionSec: expected, playbackRate: party.playbackRate) {
-                        suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
-                    }
-                }
-            }
-            return
-        }
+        guard canControlPlayback else { return }
         guard Date() >= suppressLocalBroadcastUntil else { return }
 
         let expected = expectedPositionSec()
@@ -1158,12 +1133,6 @@ final class WatchPartyStore {
             if isAdPlaying { restoreNudgedRate(party: party) }
             return
         }
-        if !canControlPlayback && localPlaying != party.isPlaying {
-            if dispatchApplyPlayback(playing: party.isPlaying, positionSec: expectedPositionSec(), playbackRate: party.playbackRate) {
-                suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
-            }
-            return
-        }
         guard party.isPlaying && localPlaying else {
             restoreNudgedRate(party: party)
             return
@@ -1271,7 +1240,7 @@ final class WatchPartyStore {
         party = reply.party
         members = reply.members
         disconnectedCode = nil
-        if !isHost || !reply.party.isActive {
+        if !reply.party.isActive {
             recentEpisodeEnd = nil
             cancelEpisodeAdvance()
         }

@@ -148,7 +148,7 @@ struct CatalogDetail: View {
             watchlistMenu
             if let first = sources.first {
                 Button { startWatchParty(on: first.service) } label: {
-                    Label(WatchPartyStore.shared.isInParty && WatchPartyStore.shared.isHost ? "Play in Party" : "Watch Party",
+                    Label(WatchPartyStore.shared.isInParty ? "Play in Party" : "Watch Party",
                           systemImage: "person.2.wave.2.fill")
                 }
                 .controlSize(.large)
@@ -165,7 +165,7 @@ struct CatalogDetail: View {
         else { store.searchTitle(title.displayTitle, in: service) }
         WatchPartyStore.shared.isPresented = true
         Task {
-            if WatchPartyStore.shared.isInParty && WatchPartyStore.shared.isHost {
+            if WatchPartyStore.shared.isInParty {
                 await WatchPartyStore.shared.syncPlayback(
                     isPlaying: false,
                     positionSec: 0,

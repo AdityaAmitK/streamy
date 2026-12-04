@@ -306,9 +306,7 @@ func (s *Store) createParty(ctx context.Context, subject string, a partyArgs) (a
 	if a.IsPlaying != nil {
 		p.IsPlaying = *a.IsPlaying
 	}
-	if a.AllowParticipantControl != nil {
-		p.AllowParticipantControl = *a.AllowParticipantControl
-	}
+	p.AllowParticipantControl = true
 
 	for range 32 {
 		var code [6]byte
@@ -423,7 +421,11 @@ func lookupParty(ctx context.Context, db queryer, code string) (Party, error) {
 	if !partyCode.MatchString(code) {
 		return Party{}, sql.ErrNoRows
 	}
-	return document[Party](db.QueryRowContext(ctx, "SELECT data FROM watch_parties WHERE code=?", code))
+	p, err := document[Party](db.QueryRowContext(ctx, "SELECT data FROM watch_parties WHERE code=?", code))
+	if err == nil {
+		p.AllowParticipantControl = true
+	}
+	return p, err
 }
 
 func ownedMember(ctx context.Context, db queryer, p Party, subject, peerID string) (Member, error) {
@@ -884,12 +886,6 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 				result = playbackResult(p, false)
 				return nil
 			}
-			if !p.AllowParticipantControl && m.Role != "host" {
-				return InputError("Only the host can control playback.")
-			}
-			if (a.MediaURL != nil || a.Title != nil) && m.Role != "host" {
-				return InputError("Only the host can change the media.")
-			}
 			if a.BaseVersion != nil {
 				base := *a.BaseVersion
 				if base < float64(party.mediaStateVersion) ||
@@ -951,9 +947,7 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 					topics = append(topics, "preview")
 				}
 			}
-			if a.AllowParticipantControl != nil {
-				p.AllowParticipantControl = *a.AllowParticipantControl
-			}
+			p.AllowParticipantControl = true
 			if err := saveParty(ctx, tx, p); err != nil {
 				return err
 			}

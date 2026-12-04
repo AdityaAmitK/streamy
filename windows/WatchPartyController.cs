@@ -49,7 +49,6 @@ namespace Streamy
         private DateTime _suppressSeekUntil = DateTime.MinValue;
         private double _lastReportedPos;
         private bool _lastReportedPlaying;
-        private double _nudgedRate;
         private bool _voicePresenceConfirmed;
         private long _voiceGen;
         private readonly HashSet<string> _processedSignals = new HashSet<string>(StringComparer.Ordinal);
@@ -59,9 +58,7 @@ namespace Streamy
         public string Title { get; private set; }
         public string MediaUrl { get; private set; }
         public string HostPeerId { get; private set; }
-        public bool AllowParticipantControl { get; private set; }
         public bool IsHost => !string.IsNullOrEmpty(HostPeerId) && HostPeerId == _backend.DeviceId;
-        public bool CanControlPlayback => IsHost || AllowParticipantControl;
         public bool IsPlaying { get; private set; }
         public double PositionSec { get; private set; }
         public double PlaybackRate { get; private set; } = 1.0;
@@ -69,7 +66,7 @@ namespace Streamy
         public bool IsInParty => !string.IsNullOrEmpty(Code);
         public bool WsConnected { get; private set; }
         public double ClockOffsetMs { get; private set; }
-        public double ActiveRate => _nudgedRate > 0 ? _nudgedRate : PlaybackRate;
+        public double ActiveRate => PlaybackRate;
         public string Error { get; private set; }
         public List<PartyMemberInfo> Members { get; } = new List<PartyMemberInfo>();
         public List<PartyMessageInfo> Messages { get; } = new List<PartyMessageInfo>();
@@ -131,7 +128,6 @@ namespace Streamy
             if (_pendingApply)
             {
                 _pendingApply = false;
-                _nudgedRate = 0;
                 _suppressLocalUntil = DateTime.UtcNow.AddSeconds(2.0);
                 _suppressSeekUntil = DateTime.UtcNow.AddSeconds(3.0);
                 ApplyPlaybackRequested?.Invoke(IsPlaying, targetPos, PlaybackRate, absDrift > 0.6);
@@ -143,7 +139,6 @@ namespace Streamy
             // Play/pause state mismatch -> reconcile right away
             if (currentlyPlaying != IsPlaying)
             {
-                _nudgedRate = 0;
                 _suppressLocalUntil = DateTime.UtcNow.AddSeconds(2.0);
                 _suppressSeekUntil = DateTime.UtcNow.AddSeconds(2.5);
                 ApplyPlaybackRequested?.Invoke(IsPlaying, targetPos, PlaybackRate, absDrift > 0.6);
@@ -193,14 +188,12 @@ namespace Streamy
                 Title = title;
                 MediaUrl = mediaUrl;
                 HostPeerId = _backend.DeviceId;
-                AllowParticipantControl = true;
                 PositionSec = positionSec;
                 IsPlaying = isPlaying;
                 PlaybackRate = 1.0;
                 _updatedAtMs = ServerNowMs();
                 _lastAppliedVersion = 0;
                 _pendingApply = false;
-                _nudgedRate = 0;
                 StartLiveSession();
                 StateChanged?.Invoke();
                 return true;
@@ -232,7 +225,6 @@ namespace Streamy
                 Code = code;
                 _lastAppliedVersion = 0;
                 _pendingApply = true;
-                _nudgedRate = 0;
                 StartLiveSession();
                 await PollHttpFallbackAsync();
                 StateChanged?.Invoke();
@@ -257,7 +249,6 @@ namespace Streamy
             Title = null;
             MediaUrl = null;
             _pendingApply = false;
-            _nudgedRate = 0;
             Members.Clear();
             Messages.Clear();
             Error = null;
@@ -389,13 +380,6 @@ namespace Streamy
         public async Task BroadcastLocalPlaybackAsync(bool isPlaying, double positionSec, double playbackRate)
         {
             if (!IsInParty || DateTime.UtcNow < _suppressLocalUntil) return;
-            if (!CanControlPlayback)
-            {
-                Error = "Only the host can control playback in this room.";
-                StateChanged?.Invoke();
-                return;
-            }
-            _nudgedRate = 0;
             _suppressSeekUntil = DateTime.UtcNow.AddSeconds(2.5);
             try
             {
@@ -718,13 +702,11 @@ namespace Streamy
                 var updatedAt = party.TryGetProperty("updatedAt", out var ua) && ua.TryGetInt64(out var ual) ? ual : ServerNowMs();
                 var updatedBy = party.TryGetProperty("updatedByPeerId", out var ub) ? ub.GetString() : null;
                 var hostPeer = party.TryGetProperty("hostPeerId", out var hp) ? hp.GetString() : null;
-                var allowGuest = party.TryGetProperty("allowParticipantControl", out var apc) && apc.ValueKind == JsonValueKind.True;
 
                 bool urlChanged = !string.IsNullOrEmpty(newUrl) && !string.Equals(newUrl, MediaUrl, StringComparison.OrdinalIgnoreCase);
                 Title = newTitle ?? Title;
                 MediaUrl = newUrl ?? MediaUrl;
                 HostPeerId = hostPeer ?? HostPeerId;
-                AllowParticipantControl = allowGuest;
                 IsPlaying = playing;
                 PositionSec = pos;
                 PlaybackRate = rate > 0 ? rate : 1.0;
@@ -741,7 +723,6 @@ namespace Streamy
                 {
                     _lastAppliedVersion = version;
                     _pendingApply = true;
-                    _nudgedRate = 0;
                     _suppressLocalUntil = DateTime.UtcNow.AddSeconds(2.0);
                     _suppressSeekUntil = DateTime.UtcNow.AddSeconds(2.5);
                     ApplyPlaybackRequested?.Invoke(IsPlaying, ExpectedPositionSec(), PlaybackRate, true);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArrowUpCircle, CheckCircle2, Clapperboard, Link2, LogIn, PartyPopper, Puzzle, Users } from "lucide-react";
-import { Notice, ServiceBadge, Switch } from "../components/ui";
+import { Notice, ServiceBadge } from "../components/ui";
 import { session, signIn } from "../lib/auth";
 import { api } from "../lib/client";
 import { LATEST_EXTENSION_VERSION, extensionVersion, isExtensionOutdated } from "../lib/extension";
@@ -33,7 +33,6 @@ export function PartyLobby() {
   const [url, setUrl] = useState(search.get("url") ?? "");
   const [title, setTitle] = useState(search.get("title") ?? "");
   const [poster, setPoster] = useState(search.get("poster") ?? "");
-  const [allowControl, setAllowControl] = useState(true);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [code, setCode] = useState("");
@@ -82,14 +81,14 @@ export function PartyLobby() {
         posterUrl: poster || undefined,
         positionSec: startAt,
         isPlaying: false,
-        allowParticipantControl: allowControl,
+        allowParticipantControl: true,
       });
       navigate(`/party/${result.code}`);
     } catch (e) {
       setError(errorMessage(e));
       setCreating(false);
     }
-  }, [mediaUrl, name, media, title, poster, startAt, allowControl]);
+  }, [mediaUrl, name, media, title, poster, startAt]);
 
   const runJoin = useCallback(() => {
     if (!cleanCode) return;
@@ -199,13 +198,6 @@ export function PartyLobby() {
               <span>Your name</span>
               <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="How friends see you" maxLength={40} required />
             </label>
-            <div className="setting" style={{ borderTop: 0, padding: "4px 0" }}>
-              <div className="label">
-                <b>Everyone can control playback</b>
-                <span>Turn off so only you can play, pause and seek.</span>
-              </div>
-              <Switch checked={allowControl} onChange={setAllowControl} label="Everyone can control playback" />
-            </div>
             {startAt > 0 && <small className="muted">Starts at {formatClock(startAt)}, where you left off.</small>}
             {error && <Notice tone="error">{error}</Notice>}
             {user ? (

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Check, Copy, Crown, Download, Film, LogIn, LogOut, Pencil, Play, Power, Puzzle, RefreshCw, Share2, Smartphone, Unplug } from "lucide-react";
-import { Empty, Modal, Notice, Switch } from "../components/ui";
+import { ArrowLeft, Check, Copy, Download, Film, LogIn, LogOut, Pencil, Play, Power, Puzzle, RefreshCw, Share2, Smartphone, Unplug } from "lucide-react";
+import { Empty, Modal, Notice } from "../components/ui";
 import { session, signIn } from "../lib/auth";
 import { DEFAULT_ICE_SERVERS } from "../lib/config";
 import { api, client } from "../lib/client";
@@ -253,7 +253,7 @@ function Room({ code, name }: { code: string; name: string }) {
   // MARK: Clock + sync engine
   const clock = useRef(new ServerClock()).current;
   const amHost = computeIsHost(state ?? null, peerId);
-  const canControl = amHost || !!state?.party.allowParticipantControl;
+  const canControl = !!state;
   const canControlRef = useLatest(canControl);
   const stateRef = useLatest(state);
   const adapterRef = useRef<PlayerAdapter | null>(null);
@@ -278,7 +278,7 @@ function Room({ code, name }: { code: string; name: string }) {
               toast(errorMessage(error), "error");
             });
         },
-        denied: () => toast("Only the host can control playback in this party.", "info"),
+        denied: () => {},
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [code, peerId],
@@ -861,7 +861,7 @@ function Room({ code, name }: { code: string; name: string }) {
   const mismatchTitle = extStatus.mismatch?.actualTitle;
   const roomMediaUrl = state?.party.mediaUrl ?? "";
   useEffect(() => {
-    if (!amHost || ended || !mismatchUrl || autoAdvanced.current.has(mismatchUrl)) return;
+    if (ended || !mismatchUrl || autoAdvanced.current.has(mismatchUrl)) return;
     const roomUrl = stateRef.current?.party.mediaUrl ?? "";
     if (!roomUrl || roomUrl === mismatchUrl) return;
     const service = serviceForURL(mismatchUrl)?.id;
@@ -906,12 +906,8 @@ function Room({ code, name }: { code: string; name: string }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [amHost, ended, mismatchUrl, mismatchTitle, roomMediaUrl, stateRef, changeMediaRef, mismatchRef]);
+  }, [ended, mismatchUrl, mismatchTitle, roomMediaUrl, stateRef, changeMediaRef, mismatchRef]);
   const [confirmEnd, setConfirmEnd] = useState(false);
-  const setAllowControl = (allow: boolean) =>
-    client
-      .mutation(api.watchParty.updateSettings, { code, peerId, allowParticipantControl: allow })
-      .catch((error) => toast(errorMessage(error), "error"));
   const makeHost = (member: Member) =>
     client
       .mutation(api.watchParty.updateSettings, { code, peerId, newHostPeerId: member.peerId })
@@ -1104,7 +1100,7 @@ function Room({ code, name }: { code: string; name: string }) {
                   <Notice tone="error">
                     Your streaming tab is on a different title, so it isn’t syncing.{" "}
                     <button onClick={() => extBridgeRef.current?.openMedia(party.mediaUrl)}>Open party title</button>
-                    {amHost && extStatus.mismatch.actualUrl && (
+                    {extStatus.mismatch.actualUrl && (
                       <>
                         {" · "}
                         <button onClick={() => void adoptTabTitle(extStatus.mismatch!.actualUrl!, extStatus.mismatch!.actualTitle)}>Use this tab’s title</button>
@@ -1146,11 +1142,7 @@ function Room({ code, name }: { code: string; name: string }) {
           ) : null}
 
           <SyncBar
-            amHost={amHost}
-            canControl={canControl}
             drift={drift}
-            allowControl={!!party.allowParticipantControl}
-            onAllowControl={setAllowControl}
             sync={sync}
           />
 
@@ -1275,18 +1267,10 @@ function ExtensionUpdateBanner({ installed }: { installed: string }) {
 }
 
 function SyncBar({
-  amHost,
-  canControl,
   drift,
-  allowControl,
-  onAllowControl,
   sync,
 }: {
-  amHost: boolean;
-  canControl: boolean;
   drift: number | null;
-  allowControl: boolean;
-  onAllowControl: (allow: boolean) => void;
   sync: PlaybackSync;
 }) {
   useTicker(1000);
@@ -1303,23 +1287,7 @@ function SyncBar({
           {Math.abs(drift) < 0.3 ? "in sync" : `${drift > 0 ? "+" : "−"}${Math.abs(drift).toFixed(1)}s`}
         </span>
       )}
-      <span className="muted" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-        {amHost ? (
-          <>
-            <Crown size={14} color="var(--amber)" /> You’re the host
-          </>
-        ) : canControl ? (
-          "Everyone can control playback"
-        ) : (
-          "The host controls playback"
-        )}
-      </span>
-      {amHost && (
-        <label className="row" style={{ marginLeft: "auto", gap: 8, fontSize: "0.84rem" }}>
-          Let everyone control
-          <Switch checked={allowControl} onChange={onAllowControl} label="Let everyone control playback" />
-        </label>
-      )}
+      <span className="muted">Everyone can control playback</span>
     </div>
   );
 }

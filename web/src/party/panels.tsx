@@ -150,7 +150,6 @@ export function Companion({
           </button>
         </form>
       )}
-      {!canControl && <p className="muted" style={{ textAlign: "center", fontSize: "0.86rem" }}>The host controls playback in this party.</p>}
 
       <div className="open-row">
         {extensionInstalled && onOpenWithExtension ? (
