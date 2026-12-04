@@ -29,7 +29,16 @@ jobs:
       - name: Build NSIS installer and portable zip
         shell: pwsh
         run: |
-          makensis installer\streamy.nsi
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue)?.Source
+          if (-not $makensis -and (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) {
+            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          }
+          & $makensis installer\streamy.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path publish\* -DestinationPath release\Streamy-0.2.0-portable.zip -Force
           Get-ChildItem release | Format-Table Name, @{Name="MB";Expression={[math]::Round($_.Length / 1MB, 2)}}
       - uses: actions/upload-artifact@v4
