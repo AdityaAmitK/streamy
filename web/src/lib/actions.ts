@@ -13,13 +13,7 @@ export interface PartySeed {
   position?: number;
 }
 
-/** Goes to the party lobby with the create form filled in. */
-export function startPartyWith(seed: PartySeed) {
-  const params = new URLSearchParams();
-  if (seed.url) params.set("url", seed.url);
-  if (seed.title) params.set("title", seed.title);
-  if (seed.service) params.set("service", seed.service);
-  if (seed.poster) params.set("poster", seed.poster);
-  if (seed.position) params.set("t", String(Math.floor(seed.position)));
-  navigate(`/party?${params}`);
+/** Opens the Watch Party app download prompt. */
+export function startPartyWith(_seed?: PartySeed) {
+  navigate("/party");
 }

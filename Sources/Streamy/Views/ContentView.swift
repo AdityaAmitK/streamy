@@ -309,9 +309,6 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { store.showsSources }, set: { store.showsSources = $0 })) { SourcesView(store: store) }
         .sheet(isPresented: Binding(get: { store.showsDiagnostics }, set: { store.showsDiagnostics = $0 })) { PlaybackDiagnostics(store: store) }
         .sheet(isPresented: Binding(get: { store.showsShortcuts }, set: { store.showsShortcuts = $0 })) { ShortcutsView() }
-        .onOpenURL { url in
-            _ = WatchPartyStore.shared.handleDeepLink(url)
-        }
         .onChange(of: store.selectedService) { _, _ in focusMode = false; sidebarOpen = false }
         .onChange(of: store.miniPlayer) { _, mini in if mini { sidebarOpen = false } }
         // When watching ends with the sidebar pinned, the docked sidebar replaces the drawer instead of doubling it.
@@ -339,14 +336,6 @@ struct ContentView: View {
                     } else if let detected = LinkHandoff.service(for: url) {
                         store.open(url, in: detected)
                     }
-                },
-                setRate: { rate in
-                    // Drift micro-nudge: speed only, never a seek (a seek rebuffers Prime Video and friends).
-                    let controller = store.selectedController
-                    guard rate > 0, controller.video.hasVideo,
-                          WatchPartyStore.shared.matchesPartyMedia(controller.video.pageURL ?? controller.currentURL) else { return false }
-                    store.playbackCommand("rate", value: rate)
-                    return true
                 },
                 apply: { playing, position, rate in
                     let controller = store.selectedController

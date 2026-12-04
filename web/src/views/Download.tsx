@@ -22,9 +22,6 @@ export function Download() {
           <DownloadIcon />
           Install for Windows
         </a>
-        <a className="btn lg" href="/Streamy-portable.exe">
-          Portable (.exe)
-        </a>
       </div>
       <p className="fine">Free · Windows 10 or later · 64-bit (x64)</p>
     </section>
@@ -76,7 +73,7 @@ export function Download() {
       <div className="page-head">
         <div>
           <h1>Download Streamy</h1>
-          <p>The apps play every service in one window, track your progress and join the same watch parties as the web.</p>
+          <p>The native apps play every streaming service in one window, track your progress, and host synced Watch Parties with voice chat.</p>
         </div>
       </div>
       <div className="download-hero">

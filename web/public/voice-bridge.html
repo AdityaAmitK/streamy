@@ -18,7 +18,7 @@
  * WebRTC voice mesh as Streamy Web. It runs the same Perfect Negotiation logic as web/src/lib/voice.ts.
  *
  * Native → page:  window.__streamyVoice.init({ peerId, iceServers, protocolVersion }), join(), leave(), setMuted(bool),
- *                 setDeafened(bool), setPeers([peerId]), handleSignal({ id, fromPeerId, kind, payload })
+ *                 setPeers([peerId]), handleSignal({ id, fromPeerId, kind, payload })
  *   handleSignal() returns a Promise that settles only once that peer's queue has applied the signal (or dropped it),
  *   so native acknowledges a signal only after it was really handled. It resolves to `{ ok: true }` when the signal
  *   was applied or intentionally discarded (left voice, stale peer, unparseable payload), and to
@@ -28,7 +28,7 @@
  * Page → native:  webkit.messageHandlers.streamyVoice.postMessage({ type: "ready" | "signal" | "state" | "speaking", ... })
  *   ready:    { protocolVersion }       (posted exactly once, when the page loads)
  *   signal:   { toPeerId, kind, payload }   (native relays it with watchParty:sendSignal)
- *   state:    { protocolVersion, joined, joining, muted, deafened, speaking, peers: { [peerId]: { state, speaking } },
+ *   state:    { protocolVersion, joined, joining, muted, speaking, peers: { [peerId]: { state, speaking } },
  *               error?, audioError? }
  *   speaking: { peerId, speaking }          (peerId is our own id for the local microphone)
  *
@@ -65,7 +65,7 @@
   var joinGeneration = 0;
   var joinPromise = null;
   var pendingSignals = [];
-  var state = { joined: false, joining: false, muted: false, deafened: false, speaking: false, error: undefined };
+  var state = { joined: false, joining: false, muted: false, speaking: false, error: undefined };
   var statusEl = document.getElementById("status");
 
   function post(message) {
@@ -103,7 +103,7 @@
     if (state.joined) wanted.forEach(function (id) { if (!peerStates[id]) peerStates[id] = { state: "waiting", speaking: false }; });
     var message = {
       type: "state", protocolVersion: PROTOCOL_VERSION, joined: state.joined, joining: state.joining,
-      muted: state.muted, deafened: state.deafened, speaking: state.speaking, peers: peerStates
+      muted: state.muted, speaking: state.speaking, peers: peerStates
     };
     if (state.error) message.error = state.error;
     if (state.audioError) message.audioError = state.audioError;
@@ -149,7 +149,7 @@
 
   function startPlayback(audio) {
     audio.volume = 1;
-    audio.muted = state.deafened;
+    audio.muted = false;
     var playing = audio.play();
     if (playing && playing.then) {
       playing.then(function () {
@@ -193,7 +193,7 @@
           var statsChanged = rxBytes !== peer.rxBytes || txBytes !== peer.txBytes;
           peer.rxBytes = rxBytes;
           peer.txBytes = txBytes;
-          if (rxBytes > 0 && peer.audio && peer.audio.paused && !state.deafened) {
+          if (rxBytes > 0 && peer.audio && peer.audio.paused) {
             startPlayback(peer.audio);
           }
           var next = loud(peer.id, level, Date.now());
@@ -219,7 +219,7 @@
     var pc = new RTCPeerConnection({ iceServers: iceServers });
     var audio = new Audio();
     audio.autoplay = true;
-    audio.muted = state.deafened;
+    audio.muted = false;
     audio.setAttribute("playsinline", "");
     document.body.appendChild(audio);
     var peer = {
@@ -530,15 +530,6 @@
       state.muted = !!muted;
       if (stream) stream.getAudioTracks().forEach(function (track) { track.enabled = !state.muted; });
       if (state.muted && state.speaking) { state.speaking = false; post({ type: "speaking", peerId: myPeerId, speaking: false }); }
-      publish();
-    },
-
-    setDeafened: function (deafened) {
-      state.deafened = !!deafened;
-      peers.forEach(function (peer) {
-        peer.audio.muted = state.deafened;
-        if (!state.deafened && peer.audio.srcObject) startPlayback(peer.audio);
-      });
       publish();
     },
 

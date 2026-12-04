@@ -96,7 +96,6 @@ type partyArgs struct {
 	ActionID                               *string
 	ClientSeq                              *int64
 	IsPlaying, AllowParticipantControl     *bool
-	NewHostPeerID                          *string
 	ReportedPositionSec                    *float64
 	ReportedPlaying                        *bool
 	Body                                   string
@@ -120,7 +119,6 @@ var partyOperations = map[string]partyOperation{
 	"leave":          {"code peerId", ""},
 	"end":            {"code peerId", ""},
 	"syncPlayback":   {"code peerId isPlaying positionSec", "baseVersion playbackRate title mediaUrl service posterUrl clientUpdatedAt actionId clientSeq"},
-	"updateSettings": {"code peerId", "allowParticipantControl newHostPeerId"},
 	"heartbeat":      {"code peerId", "reportedPositionSec reportedPlaying"},
 	"messages":       {"code peerId", ""},
 	"sendMessage":    {"code peerId body", "kind actionId"},
@@ -847,7 +845,7 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 		if name != "leave" && name != "heartbeat" && p.Status != "active" {
 			return errPartyInactive
 		}
-		if (name == "end" || name == "updateSettings") && m.Role != "host" {
+		if name == "end" && m.Role != "host" {
 			return InputError("Only the host can do this.")
 		}
 		switch name {
@@ -927,31 +925,6 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 			if a.Title != nil || a.MediaURL != nil || a.Service != nil || a.PosterURL != nil {
 				topics = append(topics, "preview")
 			}
-		case "updateSettings":
-			if a.NewHostPeerID != nil {
-				target, err := memberByPeer(ctx, tx, p.ID, *a.NewHostPeerID)
-				if errors.Is(err, sql.ErrNoRows) || (err == nil && target.LastSeenAt < now-memberTimeout.Milliseconds()) {
-					return InputError("The new host must be an active member of the watch party.")
-				}
-				if err != nil {
-					return err
-				}
-				if target.ID != m.ID {
-					m.Role = "participant"
-					if err := saveMember(ctx, tx, m); err != nil {
-						return err
-					}
-					if err := promote(ctx, tx, &p, target); err != nil {
-						return err
-					}
-					topics = append(topics, "preview")
-				}
-			}
-			p.AllowParticipantControl = true
-			if err := saveParty(ctx, tx, p); err != nil {
-				return err
-			}
-			topics = append(topics, "state")
 		case "heartbeat":
 			changed := false
 			if a.ReportedPositionSec != nil {

@@ -54,7 +54,6 @@ namespace Streamy
         public bool IsJoining { get; private set; }
         public bool IsJoined { get; private set; }
         public bool IsMuted { get; private set; }
-        public bool IsDeafened { get; private set; }
         public string Error { get; private set; }
         public string PeersRawJson { get; private set; } = "{}";
         public HashSet<string> SpeakingPeers { get; } = new HashSet<string>(StringComparer.Ordinal);
@@ -95,7 +94,6 @@ namespace Streamy
             IsJoining = false;
             IsJoined = false;
             IsMuted = false;
-            IsDeafened = false;
             _dispatchedJoin = false;
             SpeakingPeers.Clear();
             foreach (var kv in _pendingAcks)
@@ -111,13 +109,6 @@ namespace Streamy
         {
             IsMuted = muted;
             EvalCall("setMuted", muted);
-            StateChanged?.Invoke();
-        }
-
-        public void SetDeafened(bool deafened)
-        {
-            IsDeafened = deafened;
-            EvalCall("setDeafened", deafened);
             StateChanged?.Invoke();
         }
 
@@ -261,7 +252,6 @@ namespace Streamy
                 iceServers = _iceServers,
             });
             EvalCall("setMuted", IsMuted);
-            EvalCall("setDeafened", IsDeafened);
             EvalCall("join", null);
         }
 
@@ -327,7 +317,6 @@ namespace Streamy
                         if (IsJoined) IsJoining = false;
                     }
                     if (root.TryGetProperty("muted", out var m)) IsMuted = m.ValueKind == JsonValueKind.True;
-                    if (root.TryGetProperty("deafened", out var d)) IsDeafened = d.ValueKind == JsonValueKind.True;
 
                     if (root.TryGetProperty("error", out var err) && err.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(err.GetString()))
                     {

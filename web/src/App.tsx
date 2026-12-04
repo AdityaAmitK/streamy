@@ -12,8 +12,7 @@ import { Download } from "./views/Download";
 import { Home } from "./views/Home";
 import { History, Watchlist } from "./views/Library";
 import { NativeAuth } from "./views/NativeAuth";
-import { PartyLobby } from "./views/PartyLobby";
-import { PartyRoom } from "./views/PartyRoom";
+import { PartyDownload } from "./views/PartyDownload";
 import { Search } from "./views/Search";
 import { Settings } from "./views/Settings";
 import { Title } from "./views/Title";
@@ -24,8 +23,8 @@ const routes: [string, () => ReactNode][] = [
   ["/watchlist", () => <Watchlist />],
   ["/history", () => <History />],
   ["/title/:mediaType/:id", () => <Title />],
-  ["/party", () => <PartyLobby />],
-  ["/party/:code", () => <PartyRoom />],
+  ["/party", () => <PartyDownload />],
+  ["/party/:code", () => <PartyDownload />],
   ["/download", () => <Download />],
   ["/settings", () => <Settings />],
   ["/auth/callback", () => <AuthCallback />],

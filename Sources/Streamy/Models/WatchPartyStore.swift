@@ -163,7 +163,7 @@ final class WatchPartyStore {
 
     /// Fallback open-media hook (used by iOS RootView); macOS windows register per-window open + apply handlers.
     @ObservationIgnored var onOpenMedia: (@MainActor (_ url: URL, _ service: StreamingService?) -> Void)?
-    @ObservationIgnored private var playbackHandlers: [String: (open: (@MainActor (_ url: URL, _ service: StreamingService?) -> Void)?, setRate: (@MainActor (_ playbackRate: Double) -> Bool)?, apply: @MainActor (_ playing: Bool, _ positionSec: Double, _ playbackRate: Double) -> Bool)] = [:]
+    @ObservationIgnored private var playbackHandlers: [String: (open: (@MainActor (_ url: URL, _ service: StreamingService?) -> Void)?, apply: @MainActor (_ playing: Bool, _ positionSec: Double, _ playbackRate: Double) -> Bool)] = [:]
     @ObservationIgnored private var handlerOrder: [String] = []
     @ObservationIgnored private var ownerHandlerID: String?
     @ObservationIgnored private var windowPlayingState: [String: Bool] = [:]
@@ -171,10 +171,9 @@ final class WatchPartyStore {
     func registerPlaybackHandler(
         id: String,
         open: (@MainActor (_ url: URL, _ service: StreamingService?) -> Void)? = nil,
-        setRate: (@MainActor (_ playbackRate: Double) -> Bool)? = nil,
         apply: @escaping @MainActor (_ playing: Bool, _ positionSec: Double, _ playbackRate: Double) -> Bool
     ) {
-        playbackHandlers[id] = (open: open, setRate: setRate, apply: apply)
+        playbackHandlers[id] = (open: open, apply: apply)
         if !handlerOrder.contains(id) { handlerOrder.append(id) }
         if ownerHandlerID == nil { ownerHandlerID = id }
     }
@@ -210,26 +209,16 @@ final class WatchPartyStore {
     @discardableResult
     private func dispatchApplyPlayback(playing: Bool, positionSec: Double, playbackRate: Double) -> Bool {
         if let ownerID = ownerHandlerID, let entry = playbackHandlers[ownerID], entry.apply(playing, positionSec, playbackRate) {
-            nudgedRate = nil
             return true
         }
         // Match dispatchOpenMedia order (newest registered handler first).
         for id in handlerOrder.reversed() where id != ownerHandlerID {
             if let entry = playbackHandlers[id], entry.apply(playing, positionSec, playbackRate) {
                 ownerHandlerID = id
-                nudgedRate = nil
                 return true
             }
         }
         return false
-    }
-
-    /// Rate-only change on the owning player (never seeks). Falls back to `apply` with the player's own current
-    /// position, which stays under the handler's seek threshold.
-    private func dispatchSetRate(_ rate: Double, playing: Bool, currentPositionSec: Double) -> Bool {
-        guard let ownerID = ownerHandlerID, let entry = playbackHandlers[ownerID] else { return false }
-        if let setRate = entry.setRate { return setRate(rate) }
-        return entry.apply(playing, currentPositionSec, rate)
     }
 
     private func clearReportedPlayback() {
@@ -237,7 +226,6 @@ final class WatchPartyStore {
         lastReportedPosition = nil
         lastReportedAt = .distantPast
         lastReportedPlaying = nil
-        nudgedRate = nil
         lastReportedDuration = 0
         isAdPlaying = false
         isBuffering = false
@@ -254,8 +242,6 @@ final class WatchPartyStore {
     @ObservationIgnored private var clockSampleGeneration: Int?
     /// When `lastReportedPosition` arrived, so the drift loop can extrapolate between ~1 s player reports.
     @ObservationIgnored private var lastReportedAt: Date = .distantPast
-    /// Playback rate currently applied as a drift micro-nudge (`nil` = the party's exact rate).
-    @ObservationIgnored private var nudgedRate: Double?
     @ObservationIgnored private var lastAppliedVersion: Double = -1
     @ObservationIgnored private var pendingApplyPartyVersion: Double?
     @ObservationIgnored private var pendingApplySince: Date = .distantPast
@@ -407,19 +393,11 @@ final class WatchPartyStore {
             return nfA == nfB
         }
         guard let hostA = url.host?.lowercased(), let hostB = partyURL.host?.lowercased() else { return false }
-        for service: StreamingService in [.primevideo, .jiohotstar] where service.owns(host: hostA) && service.owns(host: hostB) {
-            let idA = Self.providerTitleID(from: url, service: service)
-            let idB = Self.providerTitleID(from: partyURL, service: service)
-            if idA != nil || idB != nil { return idA == idB }
-            if service == .jiohotstar || [hostA, hostB].allSatisfy({ $0 == "primevideo.com" || $0.hasSuffix(".primevideo.com") }) {
-                return url.pathComponents == partyURL.pathComponents
-            }
+        if StreamingService.allCases.contains(where: { $0.owns(host: hostA) && $0.owns(host: hostB) }) {
+            return true
         }
-        guard hostA.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
-            == hostB.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression) else { return false }
-        let pathA = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let pathB = partyURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return pathA == pathB
+        return hostA.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
+            == hostB.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
     }
 
     private static func providerTitleID(from url: URL, service: StreamingService) -> String? {
@@ -977,10 +955,6 @@ final class WatchPartyStore {
         _ = await enqueueVoicePresence(code: code, joined: true, muted: next, muteOnly: true).value
     }
 
-    func toggleDeafen() {
-        voice.setDeafened(!voice.isDeafened)
-    }
-
     private func resetVoiceSignaling() {
         voiceJoinToken = UUID()
         voicePresenceConfirmed = false
@@ -1099,7 +1073,7 @@ final class WatchPartyStore {
                 if !self.isAdPlaying, self.matchesPartyMedia(self.lastReportedURL),
                    let pos = self.lastReportedPosition, let playing = self.lastReportedPlaying, let party = self.party {
                     let elapsed = max(0, Date().timeIntervalSince(self.lastReportedAt))
-                    let rate = playing && !self.isBuffering ? self.nudgedRate ?? party.playbackRate : 0
+                    let rate = playing && !self.isBuffering ? party.playbackRate : 0
                     let estimate = pos + elapsed * rate
                     args["reportedPositionSec"] = self.lastReportedDuration > 0 ? min(estimate, self.lastReportedDuration) : estimate
                     args["reportedPlaying"] = playing
@@ -1109,12 +1083,10 @@ final class WatchPartyStore {
             }
         }
 
-        // Drift reconciliation every 300 ms while matching media is loaded: small drift is absorbed with a
-        // playbackRate micro-nudge (no seek, no rebuffer); large drift hard-seeks. Also reverts a local pause for
-        // non-controllers.
+        // Drift reconciliation every 500 ms while matching media is loaded: hard-seek only when drift > 1.5s.
         driftTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(300))
+                try? await Task.sleep(for: .milliseconds(500))
                 guard !Task.isCancelled, let self else { continue }
                 self.reconcileDrift()
             }
@@ -1128,42 +1100,18 @@ final class WatchPartyStore {
               !isLikelyAd(url: lastReportedURL, duration: lastReportedDuration),
               let reportedPos = lastReportedPosition,
               let localPlaying = lastReportedPlaying,
-              Date() >= suppressLocalBroadcastUntil else {
-            // Ads and media changes must never run at a nudged speed.
-            if isAdPlaying { restoreNudgedRate(party: party) }
-            return
-        }
-        guard party.isPlaying && localPlaying else {
-            restoreNudgedRate(party: party)
-            return
-        }
-        // Player reports arrive about once a second; extrapolate to now at the rate actually playing.
+              Date() >= suppressLocalBroadcastUntil else { return }
+        guard party.isPlaying && localPlaying else { return }
+        // Player reports arrive about once a second; extrapolate to now at the room's rate.
         let sinceReport = Date().timeIntervalSince(lastReportedAt)
         guard sinceReport < 3 else { return }
-        let localRate = nudgedRate ?? party.playbackRate
-        let localPos = reportedPos + max(0, sinceReport) * localRate
+        let localPos = reportedPos + max(0, sinceReport) * party.playbackRate
         let drift = expectedPositionSec() - localPos
 
         if abs(drift) > 1.5 {
             if dispatchApplyPlayback(playing: true, positionSec: expectedPositionSec(), playbackRate: party.playbackRate) {
                 suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
             }
-        } else if abs(drift) > 0.08 {
-            var delta = max(-0.08, min(0.08, drift * 0.25))
-            if abs(delta) < 0.03 { delta = delta < 0 ? -0.03 : 0.03 }
-            let rate = party.playbackRate * (1 + delta)
-            if let current = nudgedRate, abs(current - rate) < 0.005 { return }
-            if dispatchSetRate(rate, playing: true, currentPositionSec: localPos) { nudgedRate = rate }
-        } else if abs(drift) <= 0.04 {
-            restoreNudgedRate(party: party, currentPositionSec: localPos)
-        }
-    }
-
-    private func restoreNudgedRate(party: WatchPartyRoom, currentPositionSec: Double? = nil) {
-        guard nudgedRate != nil else { return }
-        let position = currentPositionSec ?? lastReportedPosition ?? 0
-        if dispatchSetRate(party.playbackRate, playing: lastReportedPlaying ?? party.isPlaying, currentPositionSec: position) || ownerHandlerID == nil {
-            nudgedRate = nil
         }
     }
 

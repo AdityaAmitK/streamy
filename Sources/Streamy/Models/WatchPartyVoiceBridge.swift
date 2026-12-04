@@ -28,7 +28,6 @@ final class WatchPartyVoiceBridge: NSObject {
     private(set) var isJoined = false
     var wantsVoice: Bool { wantsJoin }
     private(set) var isMuted = false
-    private(set) var isDeafened = false
     private(set) var error: String?
     private(set) var speakingPeers: Set<String> = []
     private(set) var peerStates: [String: String] = [:]
@@ -136,7 +135,6 @@ final class WatchPartyVoiceBridge: NSObject {
         didDispatchJoin = false
         isJoined = false
         isMuted = false
-        isDeafened = false
         speakingPeers.removeAll()
         peerStates.removeAll()
         evalCall("leave", arg: nil)
@@ -162,11 +160,6 @@ final class WatchPartyVoiceBridge: NSObject {
     func setMuted(_ muted: Bool) {
         isMuted = muted
         evalCall("setMuted", arg: muted)
-    }
-
-    func setDeafened(_ deafened: Bool) {
-        isDeafened = deafened
-        evalCall("setDeafened", arg: deafened)
     }
 
     func setPeers(_ peers: [String]) {
@@ -200,7 +193,6 @@ final class WatchPartyVoiceBridge: NSObject {
             "iceServers": iceServers,
         ])
         evalCall("setMuted", arg: isMuted)
-        evalCall("setDeafened", arg: isDeafened)
         evalCall("join", arg: nil)
     }
 
@@ -269,7 +261,6 @@ final class WatchPartyVoiceBridge: NSObject {
                 if joined { isJoining = false }
             }
             if let muted = dict["muted"] as? Bool { isMuted = muted }
-            if let deafened = dict["deafened"] as? Bool { isDeafened = deafened }
             if let err = dict["error"] as? String, !err.isEmpty {
                 error = err
                 isJoining = false
@@ -317,7 +308,6 @@ final class WatchPartyVoiceBridge: NSObject {
             "joined": isJoined,
             "joining": isJoining,
             "muted": isMuted,
-            "deafened": isDeafened,
             "error": error ?? "",
             "peers": peers,
         ]

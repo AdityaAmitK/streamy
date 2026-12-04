@@ -67,7 +67,18 @@ namespace Streamy
             _backend.SessionChanged += () => Dispatcher.Invoke(() =>
             {
                 UpdateAccountFooter();
-                if (_backend.IsSignedIn) _ = _library.SyncNowAsync();
+                if (_backend.IsSignedIn)
+                {
+                    _ = _library.SyncNowAsync();
+                    if (!string.IsNullOrEmpty(_pendingPartyCode))
+                    {
+                        var pending = _pendingPartyCode;
+                        _pendingPartyCode = null;
+                        OpenPartyDrawer();
+                        JoinCodeBox.Text = pending;
+                        _ = _party.JoinPartyAsync(pending);
+                    }
+                }
                 if (_activeSection == "settings") RenderSettings();
             });
 
@@ -93,8 +104,8 @@ namespace Streamy
             Loaded += async (s, e) =>
             {
                 if (_backend.IsSignedIn) _ = _library.SyncNowAsync();
-                await LoadDiscoverAsync();
                 HandleIncomingArgs(startupArgs);
+                await LoadDiscoverAsync();
             };
         }
 
@@ -115,28 +126,61 @@ namespace Streamy
             SidebarColumn.Width = new GridLength(_sidebarVisible ? 228 : 0);
         }
 
+        private string _pendingPartyCode;
+
         public void HandleIncomingArgs(string[] args)
         {
             if (args == null) return;
+            bool handled = false;
             foreach (var raw in args)
             {
                 var uri = Routes.TryParseUri(raw);
-                if (uri == null || !string.Equals(uri.Scheme, "streamy", StringComparison.OrdinalIgnoreCase)) continue;
+                if (uri == null) continue;
+                var scheme = uri.Scheme.ToLowerInvariant();
                 var host = uri.Host.ToLowerInvariant();
-                if (host == "auth" && uri.AbsolutePath == "/callback")
+                if (scheme == "streamy" && host == "auth" && uri.AbsolutePath.TrimEnd('/') == "/callback")
                 {
+                    handled = true;
                     _ = _backend.HandleAuthCallbackAsync(uri);
                 }
-                else if (host == "party" && uri.AbsolutePath.Length > 1)
+                else
                 {
-                    var code = uri.AbsolutePath.Substring(1);
-                    OpenPartyDrawer();
-                    JoinCodeBox.Text = code.ToUpperInvariant();
-                    _ = _party.JoinPartyAsync(code);
+                    string code = null;
+                    if (scheme == "streamy" && host == "party")
+                    {
+                        code = uri.AbsolutePath.Trim('/').Split('/')[0];
+                    }
+                    else if ((scheme == "https" || scheme == "http") && host == "streamy.adityakinjawadekar.com")
+                    {
+                        var segs = uri.AbsolutePath.Trim('/').Split('/');
+                        if (segs.Length >= 2 && string.Equals(segs[0], "party", StringComparison.OrdinalIgnoreCase))
+                            code = segs[1];
+                    }
+                    if (!string.IsNullOrWhiteSpace(code))
+                    {
+                        handled = true;
+                        code = code.Trim().ToUpperInvariant();
+                        OpenPartyDrawer();
+                        JoinCodeBox.Text = code;
+                        if (_backend.IsSignedIn)
+                        {
+                            _pendingPartyCode = null;
+                            _ = _party.JoinPartyAsync(code);
+                        }
+                        else
+                        {
+                            _pendingPartyCode = code;
+                        }
+                    }
                 }
             }
-            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-            Activate();
+            if (handled)
+            {
+                if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                Topmost = true;
+                Activate();
+                Topmost = false;
+            }
         }
 
         private void BuildSourcesSidebar()
@@ -1140,10 +1184,8 @@ namespace Streamy
                     VoiceStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x4A, 0xDE, 0x80));
                     VoiceJoinButton.Visibility = Visibility.Collapsed;
                     VoiceMuteButton.Visibility = Visibility.Visible;
-                    VoiceDeafenButton.Visibility = Visibility.Visible;
                     VoiceLeaveButton.Visibility = Visibility.Visible;
                     VoiceMuteButton.Content = _voice.IsMuted ? "Unmute" : "Mute";
-                    VoiceDeafenButton.Content = _voice.IsDeafened ? "Undeafen" : "Deafen";
                 }
                 else if (_voice.IsJoining)
                 {
@@ -1151,7 +1193,6 @@ namespace Streamy
                     VoiceStatusText.Foreground = (Brush)FindResource("TextSecondary");
                     VoiceJoinButton.Visibility = Visibility.Collapsed;
                     VoiceMuteButton.Visibility = Visibility.Collapsed;
-                    VoiceDeafenButton.Visibility = Visibility.Collapsed;
                     VoiceLeaveButton.Visibility = Visibility.Visible;
                 }
                 else
@@ -1160,7 +1201,6 @@ namespace Streamy
                     VoiceStatusText.Foreground = (Brush)FindResource("TextPrimary");
                     VoiceJoinButton.Visibility = Visibility.Visible;
                     VoiceMuteButton.Visibility = Visibility.Collapsed;
-                    VoiceDeafenButton.Visibility = Visibility.Collapsed;
                     VoiceLeaveButton.Visibility = Visibility.Collapsed;
                 }
 
@@ -1261,7 +1301,6 @@ namespace Streamy
                         joined = _voice.IsJoined,
                         joining = _voice.IsJoining,
                         muted = _voice.IsMuted,
-                        deafened = _voice.IsDeafened,
                         error = _voice.Error ?? string.Empty,
                         peersJson = _voice.PeersRawJson,
                     },
@@ -1438,18 +1477,22 @@ namespace Streamy
 
         private async void JoinParty_Click(object sender, RoutedEventArgs e) => await _party.JoinPartyAsync(JoinCodeBox.Text);
 
-        private void CopyPartyCode_Click(object sender, RoutedEventArgs e)
+        private async void CopyPartyCode_Click(object sender, RoutedEventArgs e)
         {
-            if (!string.IsNullOrEmpty(_party.Code))
+            if (string.IsNullOrEmpty(_party.Code)) return;
+            try
             {
-                try { Clipboard.SetText(_party.Code); } catch { }
+                Clipboard.SetText(Routes.StreamyOrigin + "/party/" + _party.Code);
+                CopyPartyLinkButton.Content = "Copied";
+                await Task.Delay(1800);
+                CopyPartyLinkButton.Content = "Copy Link";
             }
+            catch { }
         }
 
         private async void LeaveParty_Click(object sender, RoutedEventArgs e) => await _party.LeavePartyAsync();
         private async void VoiceJoin_Click(object sender, RoutedEventArgs e) => await _party.JoinVoiceAsync();
         private async void VoiceMute_Click(object sender, RoutedEventArgs e) => await _party.ToggleMuteAsync();
-        private void VoiceDeafen_Click(object sender, RoutedEventArgs e) => _party.ToggleDeafen();
         private async void VoiceLeave_Click(object sender, RoutedEventArgs e) => await _party.LeaveVoiceAsync();
 
         private async void SendChat_Click(object sender, RoutedEventArgs e)

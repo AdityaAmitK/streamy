@@ -221,7 +221,7 @@
                     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
                         <Border Background="#1E1E26" CornerRadius="9" Padding="10,8" Margin="0,0,0,8">
                             <DockPanel LastChildFill="True">
-                                <Button DockPanel.Dock="Right" Content="Copy" Style="{StaticResource SecondaryButton}" Padding="8,3" FontSize="11.5" Click="CopyPartyCode_Click" />
+                                <Button x:Name="CopyPartyLinkButton" DockPanel.Dock="Right" Content="Copy Link" Style="{StaticResource SecondaryButton}" Padding="8,3" FontSize="11.5" Click="CopyPartyCode_Click" />
                                 <StackPanel>
                                     <TextBlock x:Name="RoomCodeText" FontSize="15" FontWeight="Bold" Foreground="#4ADE80" />
                                     <TextBlock x:Name="RoomTitleText" FontSize="11.5" Foreground="#A0A0AE" TextTrimming="CharacterEllipsis" />
@@ -238,7 +238,6 @@
                                     <StackPanel x:Name="VoiceControlsRow" DockPanel.Dock="Right" Orientation="Horizontal">
                                         <Button x:Name="VoiceJoinButton" Content="Join Voice" Style="{StaticResource PrimaryButton}" Padding="9,4" FontSize="11.5" Click="VoiceJoin_Click" />
                                         <Button x:Name="VoiceMuteButton" Content="Mute" Style="{StaticResource SecondaryButton}" Padding="8,4" FontSize="11.5" Margin="0,0,5,0" Visibility="Collapsed" Click="VoiceMute_Click" />
-                                        <Button x:Name="VoiceDeafenButton" Content="Deafen" Style="{StaticResource SecondaryButton}" Padding="8,4" FontSize="11.5" Margin="0,0,5,0" Visibility="Collapsed" Click="VoiceDeafen_Click" />
                                         <Button x:Name="VoiceLeaveButton" Content="Leave" Style="{StaticResource SecondaryButton}" Padding="8,4" FontSize="11.5" Visibility="Collapsed" Click="VoiceLeave_Click" />
                                     </StackPanel>
                                     <TextBlock x:Name="VoiceStatusText" Text="Voice Call" FontSize="12" FontWeight="SemiBold" Foreground="#C8C8D4" VerticalAlignment="Center" />

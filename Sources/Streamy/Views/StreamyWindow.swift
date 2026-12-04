@@ -139,6 +139,7 @@ struct StreamyWindow: View {
             .onChange(of: StreamyAccount.shared.user == nil) { _, signedOut in if signedOut { store.showHome() } }
             .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
             .onOpenURL { url in
+                if WatchPartyStore.shared.handleDeepLink(url) { return }
                 guard let service = LinkHandoff.service(for: url, in: store.services) else { return }
                 store.open(url, in: service)
             }

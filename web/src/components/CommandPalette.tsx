@@ -3,7 +3,6 @@ import { Bookmark, Download, ExternalLink, History, Home, Link2, PartyPopper, Se
 import { openExternal, startPartyWith } from "../lib/actions";
 import { useAsync, useDebounced } from "../lib/hooks";
 import { detectMedia, normalizeURL } from "../lib/media";
-import { normalizeCode } from "../lib/party";
 import { rememberSearch } from "../lib/prefs";
 import { navigate } from "../lib/router";
 import { Store, useStore } from "../lib/store";
@@ -68,7 +67,7 @@ function Palette({ onClose }: { onClose: () => void }) {
       });
       list.push({ id: "open-url", group: "Link", label: "Open link", hint: url, icon: <ExternalLink />, run: () => (openExternal(url), onClose()) });
     }
-    const code = normalizeCode(query);
+    const code = query.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (!url && /^[A-HJ-NP-Z2-9]{6}$/.test(code)) {
       list.push({ id: "join", group: "Watch party", label: `Join party ${code}`, icon: <Users />, run: go(`/party/${code}`) });
     }

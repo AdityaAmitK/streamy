@@ -471,16 +471,6 @@ struct WatchPartyView: View {
                 .controlSize(.small)
                 .accessibilityLabel(store.voice.isMuted ? "Unmute microphone" : "Mute microphone")
 
-                Button {
-                    store.toggleDeafen()
-                } label: {
-                    Image(systemName: store.voice.isDeafened ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                }
-                .buttonStyle(.bordered)
-                .tint(store.voice.isDeafened ? .orange : .secondary)
-                .controlSize(.small)
-                .accessibilityLabel(store.voice.isDeafened ? "Undeafen audio" : "Deafen audio")
-
                 Button("Leave Voice", role: .destructive) {
                     Task { await store.leaveVoice() }
                 }

@@ -6,8 +6,6 @@ export default defineConfig({
   build: {
     target: "es2022",
     sourcemap: false,
-    // hls.js (~580 kB) loads only when a party plays an .m3u8 stream.
-    chunkSizeWarningLimit: 700,
     rollupOptions: {
       output: {
         manualChunks(id: string) {

@@ -16,7 +16,6 @@ export interface FnRef<K extends FnKind, R> {
 
 const q = <R = any>(name: string): FnRef<"query", R> => ({ kind: "query", name });
 const m = <R = any>(name: string): FnRef<"mutation", R> => ({ kind: "mutation", name });
-const a = <R = any>(name: string): FnRef<"action", R> => ({ kind: "action", name });
 
 export interface Device {
   deviceId: string;
@@ -47,24 +46,6 @@ export const api = {
   sync: { changes: q<SyncChange[]>("sync:changes"), push: m<null>("sync:push") },
   devices: { register: m("devices:register"), list: q<Device[]>("devices:list"), remove: m("devices:remove") },
   play: { send: m<null>("play:send"), pending: q<PlayRequest[]>("play:pending"), done: m("play:done") },
-  watchParty: {
-    create: m("watchParty:create"),
-    join: m("watchParty:join"),
-    leave: m("watchParty:leave"),
-    end: m("watchParty:end"),
-    preview: q("watchParty:preview"),
-    state: q("watchParty:state"),
-    syncPlayback: m("watchParty:syncPlayback"),
-    updateSettings: m("watchParty:updateSettings"),
-    heartbeat: m("watchParty:heartbeat"),
-    messages: q("watchParty:messages"),
-    sendMessage: m("watchParty:sendMessage"),
-    setVoiceState: m("watchParty:setVoiceState"),
-    sendSignal: m("watchParty:sendSignal"),
-    signals: q("watchParty:signals"),
-    ackSignals: m("watchParty:ackSignals"),
-    getIceServers: a("watchParty:getIceServers"),
-  },
 };
 
 export class ApiError extends Error {

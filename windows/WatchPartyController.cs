@@ -102,16 +102,22 @@ namespace Streamy
         {
             var keyA = Routes.MediaKey(currentUrl);
             var keyB = Routes.MediaKey(partyUrl);
-            if (keyA != null && keyA == keyB) return true;
+            if (keyA != null && keyB != null &&
+                ((keyA.StartsWith("youtube:", StringComparison.Ordinal) && keyB.StartsWith("youtube:", StringComparison.Ordinal)) ||
+                 (keyA.StartsWith("netflix:", StringComparison.Ordinal) && keyB.StartsWith("netflix:", StringComparison.Ordinal))))
+            {
+                return keyA == keyB;
+            }
             var srcA = Routes.FindSource(currentUrl);
             var srcB = Routes.FindSource(partyUrl);
-            if (srcA != null && srcB != null && srcA.Id == "primevideo" && srcB.Id == "primevideo")
+            if (srcA != null && srcB != null) return srcA.Id == srcB.Id;
+            try
             {
-                bool hasIdA = keyA != null && keyA.StartsWith("primevideo:", StringComparison.Ordinal);
-                bool hasIdB = keyB != null && keyB.StartsWith("primevideo:", StringComparison.Ordinal);
-                if (!hasIdA || !hasIdB) return true;
+                var hA = new Uri(currentUrl).Host.ToLowerInvariant().Replace("www.", "");
+                var hB = new Uri(partyUrl).Host.ToLowerInvariant().Replace("www.", "");
+                return hA == hB;
             }
-            return false;
+            catch { return false; }
         }
 
         public void OnPlayerReady(string currentUrl, double currentPos, bool currentlyPlaying)
@@ -209,7 +215,9 @@ namespace Streamy
         public async Task<bool> JoinPartyAsync(string rawCode)
         {
             if (!_backend.IsSignedIn) { Error = "Sign in first to join a Watch Party."; StateChanged?.Invoke(); return false; }
-            var code = (rawCode ?? string.Empty).Trim().ToUpperInvariant();
+            var trimmed = (rawCode ?? string.Empty).Trim();
+            var linkMatch = System.Text.RegularExpressions.Regex.Match(trimmed, @"(?:streamy://party/|/party/)([A-Za-z0-9]{6})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            var code = (linkMatch.Success ? linkMatch.Groups[1].Value : trimmed).Trim().ToUpperInvariant();
             if (!Routes.PartyCodeRegex.IsMatch(code)) { Error = "Enter a valid room code."; StateChanged?.Invoke(); return false; }
             Error = null;
             try
@@ -288,8 +296,6 @@ namespace Streamy
                 await PublishVoiceStateAsync(true, next, true);
             }
         }
-
-        public void ToggleDeafen() => _voice.SetDeafened(!_voice.IsDeafened);
 
         private async Task OnVoiceJoinedChangedAsync(bool joined)
         {

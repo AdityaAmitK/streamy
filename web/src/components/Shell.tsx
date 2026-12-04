@@ -1,7 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { Bookmark, Download, History, House, LibraryBig, LogIn, Moon, Search, Settings, Sun, Users } from "lucide-react";
 import { session, signIn } from "../lib/auth";
-import { extensionNative } from "../lib/extension";
 import { theme } from "../lib/prefs";
 import { Link, useLocation } from "../lib/router";
 import { SERVICES } from "../lib/services";
@@ -32,8 +31,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const user = useStore(session)?.user;
   const lib = useStore(library);
   const mode = useStore(theme);
-  const isNativeBridge = useStore(extensionNative);
-  const isDesktopApp = isDesktopShell || isNativeBridge;
+  const isDesktopApp = isDesktopShell;
   const partyCode = /^\/party\/([^/]+)/.exec(path)?.[1]?.toUpperCase();
   const unwatched = lib.watchlist.filter((item) => !item.watchedAt).length;
 
