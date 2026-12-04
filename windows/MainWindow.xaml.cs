@@ -18,12 +18,14 @@ namespace Streamy
     {
         private readonly BackendClient _backend = new BackendClient();
         private readonly LibraryStore _library;
+        private readonly VoiceBridgeController _voice;
         private readonly WatchPartyController _party;
         private readonly AdGuardEngine _adGuard = new AdGuardEngine();
 
         private CoreWebView2Environment _playerEnv;
         private bool _playerInitialized;
         private bool _adGuardEnabled = true;
+        private bool _sidebarVisible = true;
         private string _region = "IN";
         private string _activeSection = "home";
         private string _activeSourceId;
@@ -36,7 +38,9 @@ namespace Streamy
         private WindowState _savedWindowState;
         private WindowStyle _savedWindowStyle;
         private ResizeMode _savedResizeMode;
-        private List<CatalogItem> _trendingCache = new List<CatalogItem>();
+        private List<CatalogItem> _popularMovies = new List<CatalogItem>();
+        private List<CatalogItem> _popularShows = new List<CatalogItem>();
+        private bool _catalogLoaded;
         private List<CatalogItem> _searchResults = new List<CatalogItem>();
         private string _lastSearchQuery = string.Empty;
 
@@ -44,9 +48,11 @@ namespace Streamy
         {
             InitializeComponent();
             App.EnableDarkTitleBar(this);
+            ClampWindowToWorkArea();
 
             _library = new LibraryStore(_backend);
-            _party = new WatchPartyController(_backend);
+            _voice = new VoiceBridgeController(VoiceWebView);
+            _party = new WatchPartyController(_backend, _voice);
 
             _backend.SessionChanged += () => Dispatcher.Invoke(() =>
             {
@@ -77,9 +83,26 @@ namespace Streamy
             Loaded += async (s, e) =>
             {
                 if (_backend.IsSignedIn) _ = _library.SyncNowAsync();
-                await LoadTrendingAsync();
+                await LoadDiscoverAsync();
                 HandleIncomingArgs(startupArgs);
             };
+        }
+
+        private void ClampWindowToWorkArea()
+        {
+            var area = SystemParameters.WorkArea;
+            MaxWidth = area.Width + 16;
+            MaxHeight = area.Height + 16;
+            Width = Math.Min(1100, Math.Max(MinWidth, area.Width - 32));
+            Height = Math.Min(680, Math.Max(MinHeight, area.Height - 32));
+        }
+
+        private void ToggleSidebar()
+        {
+            if (_isFullscreen) return;
+            _sidebarVisible = !_sidebarVisible;
+            SidebarPanel.Visibility = _sidebarVisible ? Visibility.Visible : Visibility.Collapsed;
+            SidebarColumn.Width = new GridLength(_sidebarVisible ? 228 : 0);
         }
 
         public void HandleIncomingArgs(string[] args)
@@ -120,7 +143,7 @@ namespace Streamy
                     Tag = "source:" + src.Id,
                 };
 
-                var dock = new DockPanel { LastChildFill = true, Width = 184 };
+                var dock = new DockPanel { LastChildFill = true, Width = 180 };
                 var hint = new TextBlock
                 {
                     Text = "Ctrl+" + idx,
@@ -137,14 +160,13 @@ namespace Streamy
                 {
                     try
                     {
-                        var img = new Image
+                        row.Children.Add(new Image
                         {
                             Source = new BitmapImage(new Uri(iconPath)),
                             Width = 18,
                             Height = 18,
                             Margin = new Thickness(0, 0, 9, 0),
-                        };
-                        row.Children.Add(img);
+                        });
                     }
                     catch { }
                 }
@@ -208,13 +230,18 @@ namespace Streamy
             DetailOverlay.Visibility = Visibility.Collapsed;
             if (section == "player")
             {
-                LibraryScrollView.Visibility = Visibility.Collapsed;
+                LibraryHost.Visibility = Visibility.Collapsed;
                 PlayerContainer.Visibility = Visibility.Visible;
             }
             else
             {
                 PlayerContainer.Visibility = Visibility.Collapsed;
-                LibraryScrollView.Visibility = Visibility.Visible;
+                LibraryHost.Visibility = Visibility.Visible;
+                LibraryHeaderTitle.Text = section == "home" ? "Home"
+                    : section == "search" ? "Search"
+                    : section == "watchlist" ? "Watchlist"
+                    : section == "history" ? "History"
+                    : "Settings";
                 if (section == "home") RenderHome();
                 else if (section == "search") RenderSearch();
                 else if (section == "watchlist") RenderWatchlist();
@@ -224,22 +251,26 @@ namespace Streamy
             HighlightNav();
         }
 
-        private async Task LoadTrendingAsync()
+        private async Task LoadDiscoverAsync()
         {
-            _trendingCache = await _backend.FetchTmdbListAsync("trending/all/week?language=en-US");
+            var moviesTask = _backend.FetchTmdbListAsync("discover/movie?language=en-US&sort_by=popularity.desc&watch_region=" + _region + "&page=1");
+            var showsTask = _backend.FetchTmdbListAsync("discover/tv?language=en-US&sort_by=popularity.desc&watch_region=" + _region + "&page=1");
+            await Task.WhenAll(moviesTask, showsTask);
+            _popularMovies = moviesTask.Result;
+            _popularShows = showsTask.Result;
+            _catalogLoaded = true;
             if (_activeSection == "home") RenderHome();
         }
 
         private void RenderHome()
         {
             LibraryContent.Children.Clear();
-            LibraryContent.Children.Add(MakeHeading("Home"));
 
             var continuing = _library.History.Where(h => h.IsInProgress).Take(8).ToList();
             if (continuing.Count > 0)
             {
                 LibraryContent.Children.Add(MakeSubheading("Continue Watching"));
-                var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 22) };
+                var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 20) };
                 foreach (var h in continuing) wrap.Children.Add(MakeHistoryCard(h));
                 LibraryContent.Children.Add(wrap);
             }
@@ -248,20 +279,43 @@ namespace Streamy
             if (toWatch.Count > 0)
             {
                 LibraryContent.Children.Add(MakeSubheading("From Your Watchlist"));
-                var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 22) };
+                var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 20) };
                 foreach (var w in toWatch) wrap.Children.Add(MakeWatchlistCard(w));
                 LibraryContent.Children.Add(wrap);
             }
 
-            LibraryContent.Children.Add(MakeSubheading("Trending This Week"));
-            if (_trendingCache.Count == 0)
+            if (!_catalogLoaded)
             {
-                LibraryContent.Children.Add(new TextBlock { Text = "Loading trending titles…", Foreground = (Brush)FindResource("TextSecondary"), FontSize = 13 });
+                LibraryContent.Children.Add(MakeSubheading("Popular Movies"));
+                LibraryContent.Children.Add(new TextBlock { Text = "Loading catalog…", Foreground = (Brush)FindResource("TextSecondary"), FontSize = 13 });
+                return;
             }
-            else
+
+            if (_popularMovies.Count == 0 && _popularShows.Count == 0)
             {
+                LibraryContent.Children.Add(MakeSubheading("Discover"));
+                var errRow = new StackPanel { Orientation = Orientation.Horizontal };
+                errRow.Children.Add(new TextBlock { Text = "Couldn't load catalog right now. ", Foreground = (Brush)FindResource("TextSecondary"), VerticalAlignment = VerticalAlignment.Center, FontSize = 13 });
+                var retry = new Button { Content = "Retry", Style = (Style)FindResource("SecondaryButton"), Margin = new Thickness(6, 0, 0, 0) };
+                retry.Click += async (s, e) => { _catalogLoaded = false; RenderHome(); await LoadDiscoverAsync(); };
+                errRow.Children.Add(retry);
+                LibraryContent.Children.Add(errRow);
+                return;
+            }
+
+            if (_popularMovies.Count > 0)
+            {
+                LibraryContent.Children.Add(MakeSubheading("Popular Movies"));
+                var wrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 20) };
+                foreach (var item in _popularMovies.Take(12)) wrap.Children.Add(MakeCatalogCard(item));
+                LibraryContent.Children.Add(wrap);
+            }
+
+            if (_popularShows.Count > 0)
+            {
+                LibraryContent.Children.Add(MakeSubheading("Popular TV Shows"));
                 var wrap = new WrapPanel();
-                foreach (var item in _trendingCache) wrap.Children.Add(MakeCatalogCard(item));
+                foreach (var item in _popularShows.Take(12)) wrap.Children.Add(MakeCatalogCard(item));
                 LibraryContent.Children.Add(wrap);
             }
         }
@@ -269,7 +323,6 @@ namespace Streamy
         private void RenderSearch()
         {
             LibraryContent.Children.Clear();
-            LibraryContent.Children.Add(MakeHeading("Search"));
 
             var bar = new DockPanel { LastChildFill = true, MaxWidth = 540, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 20) };
             var goBtn = new Button { Content = "Search", Style = (Style)FindResource("PrimaryButton"), Margin = new Thickness(8, 0, 0, 0) };
@@ -277,7 +330,7 @@ namespace Streamy
             var box = new TextBox
             {
                 Text = _lastSearchQuery,
-                Width = 420,
+                Width = 400,
                 Background = new SolidColorBrush(Color.FromRgb(0x1C, 0x1C, 0x22)),
                 Foreground = (Brush)FindResource("TextPrimary"),
                 CaretBrush = (Brush)FindResource("AccentBrush"),
@@ -319,7 +372,6 @@ namespace Streamy
         private void RenderWatchlist()
         {
             LibraryContent.Children.Clear();
-            LibraryContent.Children.Add(MakeHeading("Watchlist"));
 
             var filters = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 18) };
             filters.Children.Add(MakeFilterButton("All", "all"));
@@ -336,9 +388,10 @@ namespace Streamy
             {
                 LibraryContent.Children.Add(new TextBlock
                 {
-                    Text = "Your watchlist is empty. Right-click any title or click '+ Watchlist' in the player to save it here.",
+                    Text = "Your watchlist is empty. Right-click any poster (in Library or inside Netflix/Prime/Hotstar) or click '+ Watchlist' in the player.",
                     Foreground = (Brush)FindResource("TextSecondary"),
                     FontSize = 13,
+                    TextWrapping = TextWrapping.Wrap,
                 });
             }
             else
@@ -364,7 +417,6 @@ namespace Streamy
         private void RenderHistory()
         {
             LibraryContent.Children.Clear();
-            LibraryContent.Children.Add(MakeHeading("History"));
 
             if (_library.History.Count == 0)
             {
@@ -385,7 +437,6 @@ namespace Streamy
         private void RenderSettings()
         {
             LibraryContent.Children.Clear();
-            LibraryContent.Children.Add(MakeHeading("Settings"));
 
             var card = new Border
             {
@@ -451,14 +502,23 @@ namespace Streamy
                     Style = (Style)FindResource(_region == code ? "PrimaryButton" : "SecondaryButton"),
                     Margin = new Thickness(0, 0, 8, 0),
                 };
-                rb.Click += (s, e) => { _region = code; RenderSettings(); };
+                rb.Click += async (s, e) => { _region = code; RenderSettings(); await LoadDiscoverAsync(); };
                 regionRow.Children.Add(rb);
             }
             stack.Children.Add(regionRow);
 
+            stack.Children.Add(new TextBlock { Text = "Keyboard Shortcuts", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
             stack.Children.Add(new TextBlock
             {
-                Text = "Streamy for Windows 0.3.0 · Native WPF + Microsoft Edge WebView2 (PlayReady + Widevine DRM)",
+                Text = "Ctrl+S / Ctrl+\\ — Toggle sidebar   ·   Ctrl+K — Search   ·   Ctrl+1..7 — Open source\nAlt+Ctrl+P — Play/Pause   ·   Alt+Ctrl+← / → — Seek ±10s",
+                Foreground = (Brush)FindResource("TextSecondary"),
+                FontSize = 12,
+                Margin = new Thickness(0, 0, 0, 16),
+            });
+
+            stack.Children.Add(new TextBlock
+            {
+                Text = "Streamy for Windows 0.4.0 · Native WPF + Microsoft Edge WebView2 (PlayReady + Widevine DRM)",
                 Foreground = (Brush)FindResource("TextSecondary"),
                 FontSize = 11.5,
             });
@@ -553,8 +613,8 @@ namespace Streamy
         {
             var card = new Border
             {
-                Width = 156,
-                Margin = new Thickness(0, 0, 14, 16),
+                Width = 148,
+                Margin = new Thickness(0, 0, 12, 14),
                 Background = (Brush)FindResource("BgCard"),
                 BorderBrush = (Brush)FindResource("BorderSubtle"),
                 BorderThickness = new Thickness(1),
@@ -565,7 +625,7 @@ namespace Streamy
             card.MouseLeave += (s, e) => card.Background = (Brush)FindResource("BgCard");
 
             var stack = new StackPanel();
-            var imgHost = new Grid { Height = 216, Background = new SolidColorBrush(Color.FromRgb(0x18, 0x18, 0x20)), ClipToBounds = true };
+            var imgHost = new Grid { Height = 204, Background = new SolidColorBrush(Color.FromRgb(0x18, 0x18, 0x20)), ClipToBounds = true };
             if (!string.IsNullOrEmpty(imageUrl))
             {
                 try
@@ -596,7 +656,7 @@ namespace Streamy
             if (progress > 0.02)
             {
                 var track = new Border { Height = 4, VerticalAlignment = VerticalAlignment.Bottom, Background = new SolidColorBrush(Color.FromArgb(0xAA, 0x00, 0x00, 0x00)) };
-                var fill = new Border { Height = 4, Width = 154 * progress, HorizontalAlignment = HorizontalAlignment.Left, Background = (Brush)FindResource("AccentBrush") };
+                var fill = new Border { Height = 4, Width = 146 * progress, HorizontalAlignment = HorizontalAlignment.Left, Background = (Brush)FindResource("AccentBrush") };
                 track.Child = fill;
                 imgHost.Children.Add(track);
             }
@@ -763,6 +823,50 @@ namespace Streamy
                     }
                 };
 
+                // Custom right-click menu inside Netflix / Prime Video / Hotstar / YouTube (poster & page Save to Watchlist + Watch Party)
+                core.ContextMenuRequested += (s, e) =>
+                {
+                    var targetUrl = !string.IsNullOrEmpty(e.ContextMenuTarget.LinkUri) ? e.ContextMenuTarget.LinkUri : core.Source;
+                    var src = Routes.FindSource(targetUrl);
+                    if (src == null) return;
+
+                    var saveTitle = !string.IsNullOrEmpty(e.ContextMenuTarget.LinkText)
+                        ? e.ContextMenuTarget.LinkText.Trim()
+                        : Routes.CleanTitle(core.DocumentTitle, src);
+                    var artwork = e.ContextMenuTarget.SourceUri;
+
+                    var saveItem = core.Environment.CreateContextMenuItem(
+                        _library.IsInWatchlist(targetUrl) ? "In Streamy Watchlist ✓" : "Save to Streamy Watchlist",
+                        null,
+                        CoreWebView2ContextMenuItemKind.Command);
+                    saveItem.CustomItemSelected += (sender2, args2) =>
+                    {
+                        Dispatcher.Invoke(() =>
+                        {
+                            _library.AddToWatchlist(saveTitle, src.Id, targetUrl, artwork);
+                            UpdatePlayerWatchlistButton();
+                        });
+                    };
+
+                    var partyItem = core.Environment.CreateContextMenuItem(
+                        "Start Watch Party Here",
+                        null,
+                        CoreWebView2ContextMenuItemKind.Command);
+                    partyItem.CustomItemSelected += (sender2, args2) =>
+                    {
+                        Dispatcher.Invoke(async () =>
+                        {
+                            OpenPartyDrawer();
+                            await _party.CreatePartyAsync(saveTitle, targetUrl, src.Id, _lastVideoPos, _lastVideoPlaying);
+                        });
+                    };
+
+                    var sep = core.Environment.CreateContextMenuItem(string.Empty, null, CoreWebView2ContextMenuItemKind.Separator);
+                    e.MenuItems.Insert(0, saveItem);
+                    e.MenuItems.Insert(1, partyItem);
+                    e.MenuItems.Insert(2, sep);
+                };
+
                 core.PermissionRequested += (s, e) =>
                 {
                     if (e.PermissionKind == CoreWebView2PermissionKind.Autoplay
@@ -848,6 +952,7 @@ namespace Streamy
                 {
                     var pageTitle = root.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : core.DocumentTitle;
                     var type = st.TryGetProperty("type", out var tp) ? tp.GetString() : null;
+                    var ready = st.TryGetProperty("ready", out var rdy) && rdy.ValueKind == JsonValueKind.True;
                     var pos = st.TryGetProperty("currentTime", out var ct) && ct.TryGetDouble(out var ctv) ? ctv : 0;
                     var dur = st.TryGetProperty("duration", out var d) && d.TryGetDouble(out var dv) ? dv : 0;
                     var paused = !st.TryGetProperty("paused", out var p) || p.ValueKind != JsonValueKind.False;
@@ -863,9 +968,16 @@ namespace Streamy
                         _library.RecordHistory(src.Id, pageUrl, Routes.CleanTitle(pageTitle, src), pos, dur, !paused);
                     }
 
-                    if (!ad && type == "MEDIA_EVENT" && _party.IsInParty)
+                    if (!ad && _party.IsInParty)
                     {
-                        _ = _party.BroadcastLocalPlaybackAsync(!paused, pos, rate);
+                        if (type == "MEDIA_EVENT")
+                        {
+                            _ = _party.BroadcastLocalPlaybackAsync(!paused, pos, rate);
+                        }
+                        else if (ready)
+                        {
+                            _party.OnPlayerReady(pageUrl, pos, !paused);
+                        }
                     }
                 }
             }
@@ -909,10 +1021,10 @@ namespace Streamy
                 WindowStyle = _savedWindowStyle;
                 ResizeMode = _savedResizeMode;
                 WindowState = _savedWindowState;
-                SidebarPanel.Visibility = Visibility.Visible;
-                SidebarColumn.Width = new GridLength(232);
+                SidebarPanel.Visibility = _sidebarVisible ? Visibility.Visible : Visibility.Collapsed;
+                SidebarColumn.Width = new GridLength(_sidebarVisible ? 228 : 0);
                 PlayerToolbar.Visibility = Visibility.Visible;
-                PlayerToolbarRow.Height = new GridLength(46);
+                PlayerToolbarRow.Height = new GridLength(44);
             }
         }
 
@@ -922,7 +1034,7 @@ namespace Streamy
             PlayerWatchlistButton.Content = saved ? "✓ In Watchlist" : "+ Watchlist";
         }
 
-        // Watch Party UI
+        // Watch Party + Voice UI
 
         private void OpenPartyDrawer()
         {
@@ -942,16 +1054,61 @@ namespace Streamy
                 RoomCodeText.Text = _party.Code;
                 RoomTitleText.Text = _party.Title ?? "Watch Party";
 
+                // Voice bar
+                if (_voice.IsJoined)
+                {
+                    VoiceStatusText.Text = "Voice Connected";
+                    VoiceStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0x4A, 0xDE, 0x80));
+                    VoiceJoinButton.Visibility = Visibility.Collapsed;
+                    VoiceMuteButton.Visibility = Visibility.Visible;
+                    VoiceDeafenButton.Visibility = Visibility.Visible;
+                    VoiceLeaveButton.Visibility = Visibility.Visible;
+                    VoiceMuteButton.Content = _voice.IsMuted ? "Unmute" : "Mute";
+                    VoiceDeafenButton.Content = _voice.IsDeafened ? "Undeafen" : "Deafen";
+                }
+                else if (_voice.IsJoining)
+                {
+                    VoiceStatusText.Text = "Connecting voice…";
+                    VoiceStatusText.Foreground = (Brush)FindResource("TextSecondary");
+                    VoiceJoinButton.Visibility = Visibility.Collapsed;
+                    VoiceMuteButton.Visibility = Visibility.Collapsed;
+                    VoiceDeafenButton.Visibility = Visibility.Collapsed;
+                    VoiceLeaveButton.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    VoiceStatusText.Text = "Voice Call";
+                    VoiceStatusText.Foreground = (Brush)FindResource("TextPrimary");
+                    VoiceJoinButton.Visibility = Visibility.Visible;
+                    VoiceMuteButton.Visibility = Visibility.Collapsed;
+                    VoiceDeafenButton.Visibility = Visibility.Collapsed;
+                    VoiceLeaveButton.Visibility = Visibility.Collapsed;
+                }
+
+                if (!string.IsNullOrEmpty(_voice.Error))
+                {
+                    VoiceErrorText.Text = _voice.Error;
+                    VoiceErrorText.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    VoiceErrorText.Visibility = Visibility.Collapsed;
+                }
+
                 RoomMembersPanel.Children.Clear();
                 foreach (var m in _party.Members)
                 {
+                    bool speaking = _voice.SpeakingPeers.Contains(m.PeerId);
+                    var label = m.DisplayName + (m.VoiceJoined ? (m.VoiceMuted ? " 🔇" : " 🎙") : string.Empty);
                     var chip = new Border
                     {
-                        Background = new SolidColorBrush(Color.FromRgb(0x24, 0x24, 0x30)),
+                        Background = new SolidColorBrush(speaking ? Color.FromRgb(0x1D, 0x3A, 0x2A) : Color.FromRgb(0x24, 0x24, 0x30)),
+                        BorderBrush = new SolidColorBrush(speaking ? Color.FromRgb(0x4A, 0xDE, 0x80) : Colors.Transparent),
+                        BorderThickness = new Thickness(1),
                         CornerRadius = new CornerRadius(10),
                         Padding = new Thickness(8, 3, 8, 3),
                         Margin = new Thickness(0, 0, 6, 6),
-                        Child = new TextBlock { Text = m.DisplayName, FontSize = 11.5, Foreground = (Brush)FindResource("TextPrimary") },
+                        Child = new TextBlock { Text = label, FontSize = 11.5, Foreground = (Brush)FindResource("TextPrimary") },
                     };
                     RoomMembersPanel.Children.Add(chip);
                 }
@@ -986,7 +1143,13 @@ namespace Streamy
             {
                 if (e.Key == Key.K)
                 {
+                    if (!_sidebarVisible) ToggleSidebar();
                     SidebarSearchBox.Focus();
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.S || e.Key == Key.Oem5) // Ctrl+S or Ctrl+\
+                {
+                    ToggleSidebar();
                     e.Handled = true;
                 }
                 else if (e.Key >= Key.D1 && e.Key <= Key.D7)
@@ -999,6 +1162,24 @@ namespace Streamy
                     }
                 }
             }
+            else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Alt) && PlayerWebView?.CoreWebView2 != null)
+            {
+                if (e.Key == Key.P)
+                {
+                    PlayerWebView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { channel = "control", action = _lastVideoPlaying ? "pause" : "play" }));
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.Left)
+                {
+                    PlayerWebView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { channel = "control", action = "seek", value = Math.Max(0, _lastVideoPos - 10) }));
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.Right)
+                {
+                    PlayerWebView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { channel = "control", action = "seek", value = _lastVideoPos + 10 }));
+                    e.Handled = true;
+                }
+            }
             else if (e.Key == Key.Escape)
             {
                 if (DetailOverlay.Visibility == Visibility.Visible) DetailOverlay.Visibility = Visibility.Collapsed;
@@ -1006,12 +1187,11 @@ namespace Streamy
             }
         }
 
+        private void ToggleSidebar_Click(object sender, RoutedEventArgs e) => ToggleSidebar();
+
         private async void SidebarSearchBox_KeyDown(object sender, KeyEventArgs e)
         {
-            if (e.Key == Key.Enter)
-            {
-                await RunSearchAsync(SidebarSearchBox.Text);
-            }
+            if (e.Key == Key.Enter) await RunSearchAsync(SidebarSearchBox.Text);
         }
 
         private void NavHome_Click(object sender, RoutedEventArgs e) => ShowSection("home");
@@ -1062,19 +1242,13 @@ namespace Streamy
             if (PlayerWebView?.CoreWebView2?.CanGoForward == true) PlayerWebView.CoreWebView2.GoForward();
         }
 
-        private void PlayerReload_Click(object sender, RoutedEventArgs e)
-        {
-            PlayerWebView?.CoreWebView2?.Reload();
-        }
+        private void PlayerReload_Click(object sender, RoutedEventArgs e) => PlayerWebView?.CoreWebView2?.Reload();
 
         private void PlayerWatchlist_Click(object sender, RoutedEventArgs e)
         {
             if (string.IsNullOrEmpty(_currentPlayerUrl)) return;
             var existing = _library.Watchlist.FirstOrDefault(w => string.Equals(w.Url, _currentPlayerUrl, StringComparison.OrdinalIgnoreCase));
-            if (existing != null)
-            {
-                _library.RemoveFromWatchlist(existing.Id);
-            }
+            if (existing != null) _library.RemoveFromWatchlist(existing.Id);
             else
             {
                 var src = Routes.FindSource(_currentPlayerUrl);
@@ -1094,10 +1268,7 @@ namespace Streamy
             await _party.CreatePartyAsync(Routes.CleanTitle(_currentPlayerTitle, src), _currentPlayerUrl, src?.Id ?? "netflix", _lastVideoPos, _lastVideoPlaying);
         }
 
-        private async void JoinParty_Click(object sender, RoutedEventArgs e)
-        {
-            await _party.JoinPartyAsync(JoinCodeBox.Text);
-        }
+        private async void JoinParty_Click(object sender, RoutedEventArgs e) => await _party.JoinPartyAsync(JoinCodeBox.Text);
 
         private void CopyPartyCode_Click(object sender, RoutedEventArgs e)
         {
@@ -1107,10 +1278,11 @@ namespace Streamy
             }
         }
 
-        private async void LeaveParty_Click(object sender, RoutedEventArgs e)
-        {
-            await _party.LeavePartyAsync();
-        }
+        private async void LeaveParty_Click(object sender, RoutedEventArgs e) => await _party.LeavePartyAsync();
+        private async void VoiceJoin_Click(object sender, RoutedEventArgs e) => await _party.JoinVoiceAsync();
+        private async void VoiceMute_Click(object sender, RoutedEventArgs e) => await _party.ToggleMuteAsync();
+        private void VoiceDeafen_Click(object sender, RoutedEventArgs e) => _party.ToggleDeafen();
+        private async void VoiceLeave_Click(object sender, RoutedEventArgs e) => await _party.LeaveVoiceAsync();
 
         private async void SendChat_Click(object sender, RoutedEventArgs e)
         {
@@ -1128,15 +1300,6 @@ namespace Streamy
                 await _party.SendChatAsync(text);
             }
         }
-
-        private static TextBlock MakeHeading(string text) => new TextBlock
-        {
-            Text = text,
-            FontSize = 24,
-            FontWeight = FontWeights.Bold,
-            Foreground = new SolidColorBrush(Color.FromRgb(0xF2, 0xF2, 0xF5)),
-            Margin = new Thickness(0, 0, 0, 16),
-        };
 
         private static TextBlock MakeSubheading(string text) => new TextBlock
         {

@@ -311,6 +311,30 @@ namespace Streamy
             return doc.RootElement.Clone();
         }
 
+        public async Task<List<Dictionary<string, object>>> FetchIceServersAsync()
+        {
+            var servers = new List<Dictionary<string, object>>();
+            try
+            {
+                var res = await RpcAsync("watchParty:getIceServers", new { });
+                if (res.ValueKind == JsonValueKind.Object && res.TryGetProperty("iceServers", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in arr.EnumerateArray())
+                    {
+                        var dict = JsonSerializer.Deserialize<Dictionary<string, object>>(item.GetRawText());
+                        if (dict != null) servers.Add(dict);
+                    }
+                }
+            }
+            catch { }
+            if (servers.Count == 0)
+            {
+                servers.Add(new Dictionary<string, object> { ["urls"] = "stun:stun.l.google.com:19302" });
+                servers.Add(new Dictionary<string, object> { ["urls"] = "stun:stun1.l.google.com:19302" });
+            }
+            return servers;
+        }
+
         public async Task<List<CatalogItem>> FetchTmdbListAsync(string path)
         {
             var list = new List<CatalogItem>();
@@ -327,7 +351,7 @@ namespace Streamy
                     var mediaType = GetStr(item, "media_type");
                     if (mediaType == "person") continue;
                     if (string.IsNullOrEmpty(mediaType))
-                        mediaType = path.StartsWith("tv", StringComparison.OrdinalIgnoreCase) ? "tv" : "movie";
+                        mediaType = path.IndexOf("/tv", StringComparison.OrdinalIgnoreCase) >= 0 || path.StartsWith("tv", StringComparison.OrdinalIgnoreCase) ? "tv" : "movie";
 
                     var title = GetStr(item, "title") ?? GetStr(item, "name");
                     if (string.IsNullOrEmpty(title)) continue;

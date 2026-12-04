@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,10 +28,17 @@ namespace Streamy
     internal sealed class WatchPartyController
     {
         private readonly BackendClient _backend;
+        private readonly VoiceBridgeController _voice;
         private CancellationTokenSource _pollCts;
         private long _lastAppliedVersion;
+        private bool _pendingApply;
+        private DateTime _stateReceivedAtUtc = DateTime.UtcNow;
         private DateTime _suppressLocalUntil = DateTime.MinValue;
+        private bool _voicePresenceConfirmed;
+        private long _voiceGen;
+        private readonly HashSet<string> _processedSignals = new HashSet<string>(StringComparer.Ordinal);
 
+        public VoiceBridgeController Voice => _voice;
         public string Code { get; private set; }
         public string Title { get; private set; }
         public string MediaUrl { get; private set; }
@@ -47,9 +55,35 @@ namespace Streamy
         public event Action<string> OpenMediaRequested;
         public event Action<bool, double, double> ApplyPlaybackRequested;
 
-        public WatchPartyController(BackendClient backend)
+        public WatchPartyController(BackendClient backend, VoiceBridgeController voice)
         {
             _backend = backend;
+            _voice = voice;
+
+            _voice.StateChanged += () => StateChanged?.Invoke();
+            _voice.JoinedChanged += (joined) => _ = OnVoiceJoinedChangedAsync(joined);
+            _voice.SignalProduced += (toPeerId, kind, payload) => _ = SendVoiceSignalAsync(toPeerId, kind, payload);
+        }
+
+        public double ExpectedPositionSec()
+        {
+            if (!IsPlaying) return PositionSec;
+            var elapsed = Math.Max(0, (DateTime.UtcNow - _stateReceivedAtUtc).TotalSeconds);
+            return PositionSec + elapsed * (PlaybackRate > 0 ? PlaybackRate : 1.0);
+        }
+
+        public void OnPlayerReady(string currentUrl, double currentPos, bool currentlyPlaying)
+        {
+            if (!IsInParty || string.IsNullOrEmpty(MediaUrl)) return;
+            if (Routes.MediaKey(currentUrl) != Routes.MediaKey(MediaUrl)) return;
+
+            var targetPos = ExpectedPositionSec();
+            if (_pendingApply || currentlyPlaying != IsPlaying || Math.Abs(currentPos - targetPos) > 2.2)
+            {
+                _pendingApply = false;
+                _suppressLocalUntil = DateTime.UtcNow.AddSeconds(2.5);
+                ApplyPlaybackRequested?.Invoke(IsPlaying, targetPos, PlaybackRate);
+            }
         }
 
         public async Task<bool> CreatePartyAsync(string title, string mediaUrl, string serviceId, double positionSec, bool isPlaying)
@@ -74,7 +108,12 @@ namespace Streamy
                 Code = res.GetProperty("code").GetString();
                 Title = title;
                 MediaUrl = mediaUrl;
+                PositionSec = positionSec;
+                IsPlaying = isPlaying;
+                PlaybackRate = 1.0;
+                _stateReceivedAtUtc = DateTime.UtcNow;
                 _lastAppliedVersion = 0;
+                _pendingApply = false;
                 StartPolling();
                 StateChanged?.Invoke();
                 return true;
@@ -105,6 +144,7 @@ namespace Streamy
                 });
                 Code = code;
                 _lastAppliedVersion = 0;
+                _pendingApply = true;
                 StartPolling();
                 await PollOnceAsync();
                 StateChanged?.Invoke();
@@ -122,9 +162,13 @@ namespace Streamy
         {
             var code = Code;
             StopPolling();
+            _voicePresenceConfirmed = false;
+            _processedSignals.Clear();
+            _voice.Leave(notify: false);
             Code = null;
             Title = null;
             MediaUrl = null;
+            _pendingApply = false;
             Members.Clear();
             Messages.Clear();
             Error = null;
@@ -133,6 +177,124 @@ namespace Streamy
             {
                 try { await _backend.RpcAsync("watchParty:leave", new { code, peerId = _backend.DeviceId }); } catch { }
             }
+        }
+
+        public async Task JoinVoiceAsync()
+        {
+            if (!IsInParty) return;
+            _voicePresenceConfirmed = false;
+            var ice = await _backend.FetchIceServersAsync();
+            await _voice.JoinAsync(_backend.DeviceId, ice);
+        }
+
+        public async Task LeaveVoiceAsync()
+        {
+            var wasJoined = _voice.IsJoined;
+            _voicePresenceConfirmed = false;
+            _processedSignals.Clear();
+            _voice.Leave(notify: false);
+            if (wasJoined && IsInParty)
+            {
+                await PublishVoiceStateAsync(false, false, false);
+            }
+        }
+
+        public async Task ToggleMuteAsync()
+        {
+            var next = !_voice.IsMuted;
+            _voice.SetMuted(next);
+            if (_voice.IsJoined && IsInParty)
+            {
+                await PublishVoiceStateAsync(true, next, true);
+            }
+        }
+
+        public void ToggleDeafen()
+        {
+            _voice.SetDeafened(!_voice.IsDeafened);
+        }
+
+        private async Task OnVoiceJoinedChangedAsync(bool joined)
+        {
+            if (!IsInParty) return;
+            if (!joined)
+            {
+                _voicePresenceConfirmed = false;
+                await PublishVoiceStateAsync(false, false, false);
+                return;
+            }
+            bool ok = await PublishVoiceStateAsync(true, _voice.IsMuted, false);
+            if (!ok)
+            {
+                _voice.Leave(notify: false);
+                Error = "Couldn't join voice right now.";
+                StateChanged?.Invoke();
+                return;
+            }
+            _voicePresenceConfirmed = true;
+            SyncVoicePeers();
+        }
+
+        private async Task<bool> PublishVoiceStateAsync(bool joined, bool muted, bool muteOnly)
+        {
+            if (!IsInParty || !_backend.IsSignedIn) return false;
+            try
+            {
+                _voiceGen++;
+                if (muteOnly)
+                {
+                    await _backend.RpcAsync("watchParty:setVoiceState", new
+                    {
+                        code = Code,
+                        peerId = _backend.DeviceId,
+                        voiceJoined = joined,
+                        voiceMuted = muted,
+                        muteOnly = true,
+                        voiceGen = _voiceGen,
+                    });
+                }
+                else
+                {
+                    await _backend.RpcAsync("watchParty:setVoiceState", new
+                    {
+                        code = Code,
+                        peerId = _backend.DeviceId,
+                        voiceJoined = joined,
+                        voiceMuted = muted,
+                        voiceGen = _voiceGen,
+                    });
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private async Task SendVoiceSignalAsync(string toPeerId, string kind, string payload)
+        {
+            if (!IsInParty || !_voicePresenceConfirmed || !_backend.IsSignedIn) return;
+            try
+            {
+                await _backend.RpcAsync("watchParty:sendSignal", new
+                {
+                    code = Code,
+                    fromPeerId = _backend.DeviceId,
+                    toPeerId,
+                    kind,
+                    payload,
+                    actionId = Guid.NewGuid().ToString(),
+                });
+            }
+            catch { }
+        }
+
+        private void SyncVoicePeers()
+        {
+            if (!_voice.IsJoined || !_voicePresenceConfirmed) return;
+            var peers = Members.Where(m => m.VoiceJoined && m.PeerId != _backend.DeviceId).Select(m => m.PeerId).ToList();
+            _voice.SetPeers(peers);
         }
 
         public async Task SendChatAsync(string body)
@@ -162,16 +324,27 @@ namespace Streamy
             if (!IsInParty || DateTime.UtcNow < _suppressLocalUntil) return;
             try
             {
-                await _backend.RpcAsync("watchParty:syncPlayback", new
+                IsPlaying = isPlaying;
+                PositionSec = positionSec;
+                PlaybackRate = playbackRate > 0 ? playbackRate : 1.0;
+                _stateReceivedAtUtc = DateTime.UtcNow;
+
+                var res = await _backend.RpcAsync("watchParty:syncPlayback", new
                 {
                     code = Code,
                     peerId = _backend.DeviceId,
                     isPlaying,
                     positionSec,
-                    playbackRate = playbackRate > 0 ? playbackRate : 1.0,
+                    playbackRate = PlaybackRate,
                     baseVersion = StateVersion,
+                    clientUpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                     actionId = Guid.NewGuid().ToString(),
                 });
+                if (res.ValueKind == JsonValueKind.Object && res.TryGetProperty("stateVersion", out var sv) && sv.TryGetInt64(out var svl))
+                {
+                    StateVersion = svl;
+                    _lastAppliedVersion = Math.Max(_lastAppliedVersion, svl);
+                }
             }
             catch { }
         }
@@ -188,11 +361,11 @@ namespace Streamy
                 {
                     await PollOnceAsync();
                     tick++;
-                    if (tick % 6 == 0 && IsInParty)
+                    if (tick % 8 == 0 && IsInParty)
                     {
                         try { await _backend.RpcAsync("watchParty:heartbeat", new { code = Code, peerId = _backend.DeviceId }); } catch { }
                     }
-                    try { await Task.Delay(1500, token); } catch { break; }
+                    try { await Task.Delay(1200, token); } catch { break; }
                 }
             }, token);
         }
@@ -232,16 +405,22 @@ namespace Streamy
                     MediaUrl = newUrl ?? MediaUrl;
                     IsPlaying = playing;
                     PositionSec = pos;
-                    PlaybackRate = rate;
+                    PlaybackRate = rate > 0 ? rate : 1.0;
                     StateVersion = version;
+                    _stateReceivedAtUtc = DateTime.UtcNow;
 
-                    if (urlChanged) OpenMediaRequested?.Invoke(MediaUrl);
+                    if (urlChanged)
+                    {
+                        _pendingApply = true;
+                        OpenMediaRequested?.Invoke(MediaUrl);
+                    }
 
                     if (version > _lastAppliedVersion && updatedBy != _backend.DeviceId)
                     {
                         _lastAppliedVersion = version;
-                        _suppressLocalUntil = DateTime.UtcNow.AddSeconds(2);
-                        ApplyPlaybackRequested?.Invoke(playing, pos, rate);
+                        _pendingApply = true;
+                        _suppressLocalUntil = DateTime.UtcNow.AddSeconds(2.5);
+                        ApplyPlaybackRequested?.Invoke(IsPlaying, ExpectedPositionSec(), PlaybackRate);
                     }
                 }
 
@@ -260,6 +439,12 @@ namespace Streamy
                             VoiceMuted = m.TryGetProperty("voiceMuted", out var vm) && vm.ValueKind == JsonValueKind.True,
                         });
                     }
+                    SyncVoicePeers();
+                }
+
+                if (_voice.IsJoined && _voicePresenceConfirmed)
+                {
+                    await PollVoiceSignalsAsync(code);
                 }
 
                 var msgRes = await _backend.RpcAsync("watchParty:messages", new { code, peerId = _backend.DeviceId });
@@ -279,6 +464,34 @@ namespace Streamy
                 }
 
                 StateChanged?.Invoke();
+            }
+            catch { }
+        }
+
+        private async Task PollVoiceSignalsAsync(string code)
+        {
+            try
+            {
+                var sigRes = await _backend.RpcAsync("watchParty:signals", new { code, peerId = _backend.DeviceId });
+                if (sigRes.ValueKind != JsonValueKind.Array) return;
+                var ackIds = new List<string>();
+                foreach (var s in sigRes.EnumerateArray())
+                {
+                    var id = s.TryGetProperty("id", out var idp) ? idp.GetString() : null;
+                    var from = s.TryGetProperty("fromPeerId", out var fp) ? fp.GetString() : null;
+                    var kind = s.TryGetProperty("kind", out var kp) ? kp.GetString() : null;
+                    var payload = s.TryGetProperty("payload", out var pp) ? pp.GetString() : string.Empty;
+                    if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(from) || string.IsNullOrEmpty(kind)) continue;
+                    if (_processedSignals.Add(id))
+                    {
+                        await _voice.HandleIncomingSignalAsync(id, from, kind, payload);
+                    }
+                    ackIds.Add(id);
+                }
+                if (ackIds.Count > 0)
+                {
+                    await _backend.RpcAsync("watchParty:ackSignals", new { code, peerId = _backend.DeviceId, signalIds = ackIds });
+                }
             }
             catch { }
         }

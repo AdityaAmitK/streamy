@@ -44,10 +44,28 @@ namespace Streamy
   const remote = new Map();
   const events = new Map([['play', 'play'], ['pause', 'pause'], ['seeked', 'seek'], ['ratechange', 'rate']]);
 
+  function collectVideos(root, out) {
+    if (!root) return;
+    const list = root.querySelectorAll ? root.querySelectorAll('video') : [];
+    for (const v of list) out.push(v);
+    const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (const el of all) {
+      if (el.shadowRoot) collectVideos(el.shadowRoot, out);
+    }
+  }
+
   function findVideo() {
-    const videos = Array.from(document.querySelectorAll('video')).filter((element) => element.readyState > 0);
-    const area = (element) => element.clientWidth * element.clientHeight;
-    const next = videos.sort((left, right) => area(right) - area(left) || Number(left.paused) - Number(right.paused))[0];
+    const all = [];
+    collectVideos(document, all);
+    const videos = all.filter((element) => element.isConnected && element.readyState > 0);
+    const score = (element) => {
+      const rect = element.getBoundingClientRect();
+      const area = Math.max(0, rect.width) * Math.max(0, rect.height);
+      const longContent = Number.isFinite(element.duration) && element.duration > 30 ? 1e7 : 0;
+      const playing = !element.paused ? 1e6 : 0;
+      return longContent + playing + area;
+    };
+    const next = videos.sort((left, right) => score(right) - score(left))[0];
     if (next !== video) {
       remote.clear();
       waiting = false;
