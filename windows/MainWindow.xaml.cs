@@ -474,7 +474,6 @@ namespace Streamy
                     FontSize = 10.5,
                     Foreground = Res("TextTertiary"),
                     VerticalAlignment = VerticalAlignment.Center,
-                    Opacity = 0.8,
                 };
                 DockPanel.SetDock(hint, Dock.Right);
                 dock.Children.Add(hint);
@@ -1174,7 +1173,8 @@ namespace Streamy
             var sub = (src?.Name ?? item.Service) + (item.IsWatched ? "  ·  Watched" : string.Empty);
             var card = MakePosterCardBase(DisplayTitle(item.Title), sub, item.Artwork, 0, src?.Id ?? item.Service);
             card.Click += (s, e) => OpenStreamingUrl(item.Url);
-            if (item.IsWatched) card.Opacity = 0.7;
+            // Dim only the artwork so the title and "Watched" text keep 4.5:1 contrast.
+            if (item.IsWatched && card.Content is StackPanel watchedStack && watchedStack.Children.Count > 0) watchedStack.Children[0].Opacity = 0.6;
 
             var menu = new ContextMenu();
             var play = new MenuItem { Header = "Play in Streamy" };
@@ -2203,6 +2203,7 @@ namespace Streamy
             {
                 if (e.Key == Key.K)
                 {
+                    if (DetailOverlay.Visibility == Visibility.Visible) CloseDetailOverlay(restoreFocus: false);
                     if (!_sidebarVisible) ToggleSidebar();
                     SidebarSearchBox.Focus();
                     e.Handled = true;
@@ -2242,7 +2243,7 @@ namespace Streamy
             }
             else if (e.Key == Key.Escape)
             {
-                if (DetailOverlay.Visibility == Visibility.Visible) CloseDetailOverlay();
+                if (DetailOverlay.Visibility == Visibility.Visible) { CloseDetailOverlay(); e.Handled = true; }
                 else if (_isFullscreen) ToggleFullscreen(false);
             }
         }
