@@ -235,7 +235,7 @@ func (a partyArgs) author(subject string) (Author, error) {
 		return Author{}, err
 	}
 	switch a.Platform {
-	case "macos", "ios", "ipados", "android", "web":
+	case "macos", "ios", "ipados", "android", "web", "windows":
 	default:
 		return Author{}, InputError("Invalid platform.")
 	}
