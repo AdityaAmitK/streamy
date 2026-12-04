@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace Streamy
@@ -8,11 +6,17 @@ namespace Streamy
     internal sealed class SourceDefinition
     {
         public string Id { get; }
+        public string Name { get; }
+        public string HomeUrl { get; }
+        public string IconFile { get; }
         public string[] Domains { get; }
 
-        public SourceDefinition(string id, params string[] domains)
+        public SourceDefinition(string id, string name, string homeUrl, string iconFile, params string[] domains)
         {
             Id = id;
+            Name = name;
+            HomeUrl = homeUrl;
+            IconFile = iconFile;
             Domains = domains;
         }
     }
@@ -20,6 +24,7 @@ namespace Streamy
     internal static class Routes
     {
         public const string StreamyOrigin = "https://streamy.adityakinjawadekar.com";
+        public const string ApiBaseUrl = "https://streamy-api.adityakinjawadekar.com";
         public static readonly Regex PartyCodeRegex = new Regex("^[a-z0-9]{1,32}$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex DigitsOnly = new Regex("^\\d+$", RegexOptions.Compiled);
         private static readonly Regex HotstarIdRegex = new Regex("^\\d{7,}$", RegexOptions.Compiled);
@@ -27,13 +32,13 @@ namespace Streamy
 
         public static readonly SourceDefinition[] BuiltInSources = new[]
         {
-            new SourceDefinition("netflix", "netflix.com"),
-            new SourceDefinition("youtube", "youtube.com", "youtu.be", "accounts.google.com"),
-            new SourceDefinition("sonyliv", "sonyliv.com"),
-            new SourceDefinition("primevideo", "primevideo.com", "amazon.com", "amazon.in", "amazon.co.uk"),
-            new SourceDefinition("zee5", "zee5.com"),
-            new SourceDefinition("jiohotstar", "hotstar.com", "jiohotstar.com"),
-            new SourceDefinition("fancode", "fancode.com"),
+            new SourceDefinition("netflix", "Netflix", "https://www.netflix.com/browse", "netflix.png", "netflix.com"),
+            new SourceDefinition("primevideo", "Prime Video", "https://www.primevideo.com", "primevideo.png", "primevideo.com", "amazon.com", "amazon.in", "amazon.co.uk"),
+            new SourceDefinition("jiohotstar", "JioHotstar", "https://www.hotstar.com/in", "jiohotstar.png", "hotstar.com", "jiohotstar.com"),
+            new SourceDefinition("sonyliv", "SonyLIV", "https://www.sonyliv.com", "sonyliv.png", "sonyliv.com"),
+            new SourceDefinition("zee5", "ZEE5", "https://www.zee5.com", "zee5.png", "zee5.com"),
+            new SourceDefinition("fancode", "FanCode", "https://www.fancode.com", "fancode.png", "fancode.com"),
+            new SourceDefinition("youtube", "YouTube", "https://www.youtube.com", "youtube.png", "youtube.com", "youtu.be", "accounts.google.com"),
         };
 
         public static Uri TryParseUri(string raw)
@@ -79,85 +84,82 @@ namespace Streamy
             return false;
         }
 
+        public static SourceDefinition FindSource(string rawUrl)
+        {
+            var uri = TryParseUri(rawUrl);
+            if (uri == null) return null;
+            for (int i = 0; i < BuiltInSources.Length; i++)
+            {
+                if (OwnsHost(BuiltInSources[i].Domains, uri.Host)) return BuiltInSources[i];
+            }
+            return null;
+        }
+
+        public static SourceDefinition FindSourceById(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            for (int i = 0; i < BuiltInSources.Length; i++)
+            {
+                if (string.Equals(BuiltInSources[i].Id, id, StringComparison.OrdinalIgnoreCase)) return BuiltInSources[i];
+            }
+            return null;
+        }
+
         public static Uri StreamingUrl(string raw)
         {
             var uri = TryParseUri(raw);
             if (uri == null || !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return null;
             if (!string.IsNullOrEmpty(uri.UserInfo) || !uri.IsDefaultPort) return null;
             if (IsAuthUrl(raw)) return null;
-            for (int i = 0; i < BuiltInSources.Length; i++)
-            {
-                if (OwnsHost(BuiltInSources[i].Domains, uri.Host)) return uri;
-            }
-            return null;
+            return FindSource(raw) != null ? uri : null;
         }
 
-        public static Uri DeepLink(string raw)
+        public static string CleanTitle(string raw, SourceDefinition source)
         {
-            var uri = TryParseUri(raw);
-            if (uri == null || !string.Equals(uri.Scheme, "streamy", StringComparison.OrdinalIgnoreCase)) return null;
-            if (!string.IsNullOrEmpty(uri.UserInfo) || !uri.IsDefaultPort) return null;
-            var host = uri.Host.ToLowerInvariant();
-            var path = uri.AbsolutePath;
-            if (host == "party" && path.Length > 1)
+            var title = (raw ?? string.Empty).Trim();
+            string[] suffixes = { " - YouTube", " | Netflix", " - Netflix", " | Prime Video", " - Prime Video", " | SonyLIV", " - SonyLIV", " | ZEE5", " - ZEE5", " | JioHotstar", " - JioHotstar", " | FanCode", " - FanCode" };
+            for (int i = 0; i < suffixes.Length; i++)
             {
-                var code = path.Substring(1);
-                if (PartyCodeRegex.IsMatch(code))
+                if (title.EndsWith(suffixes[i], StringComparison.OrdinalIgnoreCase))
                 {
-                    return new Uri(StreamyOrigin + "/party/" + code);
+                    title = title.Substring(0, title.Length - suffixes[i].Length).Trim();
+                    break;
                 }
             }
-            if (host == "auth" && path == "/callback")
+            if (source != null && title.EndsWith(" - " + source.Name, StringComparison.OrdinalIgnoreCase))
             {
-                return new Uri(StreamyOrigin + "/auth/callback");
+                title = title.Substring(0, title.Length - source.Name.Length - 3).Trim();
             }
-            return null;
+            return string.IsNullOrEmpty(title) ? (source?.Name ?? "Untitled") : title;
         }
 
         public static string MediaKey(string raw)
         {
             var uri = StreamingUrl(raw);
             if (uri == null) return null;
-
-            string sourceId = null;
-            for (int i = 0; i < BuiltInSources.Length; i++)
-            {
-                if (OwnsHost(BuiltInSources[i].Domains, uri.Host))
-                {
-                    sourceId = BuiltInSources[i].Id;
-                    break;
-                }
-            }
-            if (sourceId == null) return null;
+            var source = FindSource(raw);
+            if (source == null) return null;
 
             var parts = uri.AbsolutePath.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
             string id = null;
 
-            if (sourceId == "youtube")
+            if (source.Id == "youtube")
             {
                 var host = uri.Host.ToLowerInvariant();
                 if (host == "youtu.be" || host.EndsWith(".youtu.be", StringComparison.Ordinal))
-                {
                     id = parts.Length > 0 ? parts[0] : null;
-                }
                 else if (parts.Length > 0 && parts[0] == "watch")
-                {
                     id = GetQueryParam(uri.Query, "v");
-                }
                 else if (parts.Length > 1 && (parts[0] == "shorts" || parts[0] == "live" || parts[0] == "embed"))
-                {
                     id = parts[1];
-                }
             }
-            else if (sourceId == "netflix")
+            else if (source.Id == "netflix")
             {
                 int route = Array.FindIndex(parts, p => p == "watch" || p == "title");
                 if (route >= 0 && route + 1 < parts.Length && DigitsOnly.IsMatch(parts[route + 1]))
-                {
                     id = parts[route] + "/" + parts[route + 1];
-                }
             }
-            else if (sourceId == "primevideo")
+            else if (source.Id == "primevideo")
             {
                 int route = Array.FindIndex(parts, p => p == "detail" || p == "dp");
                 if (route >= 0)
@@ -165,30 +167,22 @@ namespace Streamy
                     int tracking = -1;
                     for (int i = route + 1; i < parts.Length; i++)
                     {
-                        if (parts[i].StartsWith("ref=", StringComparison.Ordinal))
-                        {
-                            tracking = i;
-                            break;
-                        }
+                        if (parts[i].StartsWith("ref=", StringComparison.Ordinal)) { tracking = i; break; }
                     }
                     int end = tracking >= 0 ? tracking : parts.Length;
                     string candidate = end > route + 1 ? parts[end - 1] : (route > 0 ? parts[route - 1] : null);
                     id = candidate != null ? candidate.ToLowerInvariant() : null;
                 }
             }
-            else if (sourceId == "jiohotstar")
+            else if (source.Id == "jiohotstar")
             {
                 for (int i = parts.Length - 1; i >= 0; i--)
                 {
-                    if (HotstarIdRegex.IsMatch(parts[i]))
-                    {
-                        id = parts[i];
-                        break;
-                    }
+                    if (HotstarIdRegex.IsMatch(parts[i])) { id = parts[i]; break; }
                 }
             }
 
-            if (!string.IsNullOrEmpty(id)) return sourceId + ":" + id;
+            if (!string.IsNullOrEmpty(id)) return source.Id + ":" + id;
             return OriginOf(uri) + uri.AbsolutePath.TrimEnd('/');
         }
 
@@ -203,7 +197,7 @@ namespace Streamy
             return null;
         }
 
-        private static string GetQueryParam(string query, string key)
+        public static string GetQueryParam(string query, string key)
         {
             if (string.IsNullOrEmpty(query)) return null;
             var trimmed = query.TrimStart('?');

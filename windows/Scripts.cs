@@ -2,45 +2,6 @@ namespace Streamy
 {
     internal static class Scripts
     {
-        public const string MainBridgeScript = @"
-(() => {
-  if (window !== window.top || location.origin !== 'https://streamy.adityakinjawadekar.com') return;
-  const version = '1.4.0';
-  const reply = (message) => {
-    window.postMessage({ ...message, source: 'streamy-extension' }, location.origin);
-  };
-  const announce = () => {
-    document.documentElement.dataset.streamyExtension = version;
-    document.documentElement.dataset.streamyDesktop = '1';
-    reply({ type: 'READY', version, native: true });
-  };
-  if (document.documentElement) announce();
-  else document.addEventListener('DOMContentLoaded', announce, { once: true });
-
-  window.addEventListener('message', (event) => {
-    if (event.source !== window || event.origin !== location.origin || event.data?.source !== 'streamy-web') return;
-    switch (event.data.type) {
-      case 'PING':
-        reply({ type: 'PONG', version, native: true });
-        break;
-      case 'PARTY_REGISTER':
-      case 'PARTY_UPDATE_MEDIA':
-      case 'LEAVE_PARTY':
-      case 'OPEN_MEDIA':
-      case 'SYNC_COMMAND':
-        window.chrome.webview.postMessage(event.data);
-        break;
-    }
-  });
-
-  window.chrome.webview.addEventListener('message', (event) => {
-    if (event.data && typeof event.data === 'object') {
-      reply(event.data);
-    }
-  });
-})();
-";
-
         public const string PlayerBridgeScript = @"
 (() => {
   if (window !== window.top || window.__streamyPlayerBridge) return;
@@ -75,6 +36,7 @@ namespace Streamy
   }
 
   let hasNetflixSeek = false;
+  let payloadApplied = false;
   let video;
   let waiting = false;
   let wasAd = false;
@@ -96,7 +58,7 @@ namespace Streamy
 
   function sendState(payload) {
     try {
-      window.chrome.webview.postMessage({ channel: 'state', payload });
+      window.chrome.webview.postMessage({ channel: 'state', url: location.href, title: document.title, payload });
     } catch {}
   }
 
@@ -153,6 +115,7 @@ namespace Streamy
   function injectCss(css) {
     if (!css) return;
     const add = () => {
+      if (document.querySelector('style[data-streamy-adguard]')) return;
       const style = document.createElement('style');
       style.dataset.streamyAdguard = '1';
       style.textContent = css;
@@ -168,7 +131,8 @@ namespace Streamy
   }
 
   window.__streamyApplyPayload = (payload) => {
-    if (!payload) return;
+    if (!payload || payloadApplied) return;
+    payloadApplied = true;
     if (payload.css) injectCss(payload.css);
     if (payload.imaStub) runScript(payload.imaStub);
     if (payload.scriptlets) runScript(payload.scriptlets);
@@ -245,7 +209,13 @@ namespace Streamy
     }
   });
 
-  window.chrome.webview.postMessage({ channel: 'ready' });
+  const announceReady = () => {
+    if (!payloadApplied) {
+      try { window.chrome.webview.postMessage({ channel: 'ready', url: location.href }); } catch {}
+    }
+  };
+  announceReady();
+  document.addEventListener('DOMContentLoaded', announceReady, { once: true });
 })();
 ";
     }

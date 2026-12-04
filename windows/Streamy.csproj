@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net48</TargetFramework>
-    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
     <PlatformTarget>x64</PlatformTarget>
     <LangVersion>12.0</LangVersion>
     <Nullable>disable</Nullable>
@@ -10,11 +10,16 @@
     <AssemblyName>Streamy</AssemblyName>
     <RootNamespace>Streamy</RootNamespace>
     <ApplicationIcon>build\icon.ico</ApplicationIcon>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <Product>Streamy</Product>
     <Authors>Aditya Kinjawadekar</Authors>
-    <Description>Streamy desktop for Windows</Description>
+    <Description>Native Streamy desktop app for Windows</Description>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Security" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
@@ -28,5 +33,6 @@
     <Content Include="..\Resources\SonyLIV\google-ima3.js" Link="vendor\SonyLIV\google-ima3.js" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Resources\SonyLIV\LICENSE.adguard" Link="vendor\SonyLIV\LICENSE.adguard" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\extension\netflix-seek.js" Link="vendor\netflix-seek.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\web\public\services\*.png" Link="assets\services\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
