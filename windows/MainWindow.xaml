@@ -19,8 +19,8 @@
             <ColumnDefinition x:Name="PartyColumn" Width="0" />
         </Grid.ColumnDefinitions>
 
-        <!-- Hidden 1x1 WebView2 for WebRTC Voice Bridge (in-bounds so WebView2 never suspends audio) -->
-        <wv2:WebView2 x:Name="VoiceWebView" Width="1" Height="1" HorizontalAlignment="Left" VerticalAlignment="Top" Opacity="0.01" IsHitTestVisible="False" />
+        <!-- Hidden 1x1 WebView2 for WebRTC Voice Bridge (in-bounds behind sidebar so WebView2 never suspends audio) -->
+        <wv2:WebView2 x:Name="VoiceWebView" Width="1" Height="1" HorizontalAlignment="Left" VerticalAlignment="Top" DefaultBackgroundColor="#16161A" IsHitTestVisible="False" />
 
         <!-- Left Sidebar -->
         <Border x:Name="SidebarPanel" Grid.Column="0" Background="#16161A" BorderBrush="#24242C" BorderThickness="0,0,1,0">
