@@ -87,6 +87,12 @@
       peerStates[id] = {
         state: peer.pc.connectionState || peer.pc.iceConnectionState || "new",
         iceState: peer.pc.iceConnectionState || "new",
+        signalingState: peer.pc.signalingState || "stable",
+        iceGatheringState: peer.pc.iceGatheringState || "new",
+        hasLocalDesc: !!peer.pc.localDescription,
+        hasRemoteDesc: !!peer.pc.remoteDescription,
+        sentSignals: peer.sentSignals || 0,
+        recvSignals: peer.recvSignals || 0,
         speaking: !!peer.speaking,
         rxBytes: peer.rxBytes || 0,
         txBytes: peer.txBytes || 0,
@@ -219,20 +225,36 @@
     var peer = {
       id: id, polite: myPeerId < id, pc: pc, makingOffer: false, ignoreOffer: false, settingRemoteAnswer: false,
       candidates: (carriedCandidates || []).slice(-MAX_QUEUED_CANDIDATES), queue: Promise.resolve(), audio: audio,
-      meter: null, speaking: false, fingerprint: null, disconnectTimer: null
+      meter: null, speaking: false, fingerprint: null, disconnectTimer: null, retryTimers: [],
+      sentSignals: 0, recvSignals: 0
     };
     peers.set(id, peer);
-    if (stream) stream.getTracks().forEach(function (track) { pc.addTrack(track, stream); });
 
-    pc.onnegotiationneeded = function () {
+    function emitOffer(restart) {
+      if (peers.get(id) !== peer || pc.signalingState === "closed") return;
+      if (peer.makingOffer) return;
       peer.makingOffer = true;
-      pc.setLocalDescription()
-        .then(function () { if (pc.localDescription) sendSignal(id, pc.localDescription.type, JSON.stringify(pc.localDescription)); })
+      var p = restart && pc.createOffer
+        ? pc.createOffer({ iceRestart: true }).then(function (offer) { return pc.setLocalDescription(offer); })
+        : pc.setLocalDescription();
+      p.then(function () {
+          if (pc.localDescription) {
+            peer.sentSignals++;
+            sendSignal(id, pc.localDescription.type, JSON.stringify(pc.localDescription));
+            publish();
+          }
+        })
         .catch(function (error) { console.warn("[voice-bridge] offer failed", error); })
         .then(function () { peer.makingOffer = false; });
-    };
+    }
+
+    // Attach handlers BEFORE addTrack so no negotiationneeded or ICE events are ever missed.
+    pc.onnegotiationneeded = function () { emitOffer(false); };
     pc.onicecandidate = function (event) {
-      if (event.candidate) sendSignal(id, "ice", JSON.stringify(event.candidate.toJSON()));
+      if (event.candidate) {
+        peer.sentSignals++;
+        sendSignal(id, "ice", JSON.stringify(event.candidate.toJSON()));
+      }
     };
     pc.ontrack = function (event) {
       var remote = event.streams[0] || new MediaStream([event.track]);
@@ -242,7 +264,9 @@
         event.track.onunmute = function () { startPlayback(audio); };
       }
       startPlayback(audio);
+      publish();
     };
+    pc.oniceconnectionstatechange = function () { publish(); };
     pc.onconnectionstatechange = function () {
       var connectionState = pc.connectionState;
       if (connectionState !== "disconnected" && peer.disconnectTimer) {
@@ -259,6 +283,19 @@
       }
       publish();
     };
+
+    if (stream) stream.getTracks().forEach(function (track) { pc.addTrack(track, stream); });
+
+    // Retry unanswered offers (e.g. if the remote peer was still finishing setVoiceState or rejoining).
+    [2000, 5000, 10000].forEach(function (delay) {
+      var t = setTimeout(function () {
+        if (peers.get(id) !== peer || pc.signalingState === "closed") return;
+        var st = pc.connectionState || pc.iceConnectionState;
+        if (st === "connected" || st === "completed") return;
+        if (!pc.remoteDescription) emitOffer(true);
+      }, delay);
+      peer.retryTimers.push(t);
+    });
     publish();
     return peer;
   }
@@ -271,6 +308,7 @@
   function apply(peer, kind, payload) {
     var pc = peer.pc;
     if (pc.signalingState === "closed") return Promise.resolve();
+    peer.recvSignals = (peer.recvSignals || 0) + 1;
     if (kind === "offer" || kind === "answer" || kind === "description") {
       var description = payload;
       if (!description || !description.type) return Promise.resolve();
@@ -324,7 +362,8 @@
     if (!peer) return;
     if (peer.meter) peer.meter.stop();
     if (peer.disconnectTimer) clearTimeout(peer.disconnectTimer);
-    peer.pc.onnegotiationneeded = peer.pc.onicecandidate = peer.pc.ontrack = peer.pc.onconnectionstatechange = null;
+    if (peer.retryTimers) peer.retryTimers.forEach(function (t) { clearTimeout(t); });
+    peer.pc.onnegotiationneeded = peer.pc.onicecandidate = peer.pc.ontrack = peer.pc.onconnectionstatechange = peer.pc.oniceconnectionstatechange = null;
     peer.pc.close();
     peer.audio.srcObject = null;
     peer.audio.remove();
