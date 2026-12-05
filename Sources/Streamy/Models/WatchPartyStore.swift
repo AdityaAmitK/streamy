@@ -10,6 +10,8 @@ import UIKit
 struct WatchPartyRoom: Decodable, Equatable, Sendable {
     let id: String
     let code: String
+    let name: String?
+    let creatorSubject: String?
     let hostSubject: String
     let hostPeerId: String
     let hostName: String
@@ -17,6 +19,7 @@ struct WatchPartyRoom: Decodable, Equatable, Sendable {
     let mediaUrl: String
     let service: String?
     let posterUrl: String?
+    let currentQueueItemId: String?
     let isPlaying: Bool
     let positionSec: Double
     let playbackRate: Double
@@ -29,6 +32,53 @@ struct WatchPartyRoom: Decodable, Equatable, Sendable {
     let createdAt: Double
 
     var isActive: Bool { status == "active" }
+    var hasMedia: Bool { !mediaUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var displayName: String {
+        let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return title.isEmpty ? "Watch Party" : title
+    }
+    var resolvedService: StreamingService? {
+        guard let url = URL(string: mediaUrl), url.scheme?.lowercased() == "https", let host = url.host else { return nil }
+        if let service, let matched = StreamingService(rawValue: service), matched.owns(host: host) { return matched }
+        return StreamingService.allCases.first { $0.owns(host: host) }
+    }
+}
+
+struct WatchPartyQueueItem: Decodable, Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let mediaUrl: String
+    let service: String?
+    let posterUrl: String?
+    let addedBySubject: String
+    let addedByName: String
+    let addedAt: Double
+
+    var resolvedService: StreamingService? {
+        guard let url = URL(string: mediaUrl), url.scheme?.lowercased() == "https", let host = url.host else { return nil }
+        if let service, let matched = StreamingService(rawValue: service), matched.owns(host: host) { return matched }
+        return StreamingService.allCases.first { $0.owns(host: host) }
+    }
+}
+
+struct WatchPartySavedRoom: Decodable, Identifiable, Equatable, Sendable {
+    let id: String
+    let code: String
+    let name: String
+    let title: String
+    let mediaUrl: String
+    let service: String?
+    let posterUrl: String?
+    let hostName: String
+    let memberCount: Int
+    let queueCount: Int
+    let isPlaying: Bool
+    let status: String
+    let isCreator: Bool
+    let lastVisitedAt: Double
+    let updatedAt: Double
+
     var resolvedService: StreamingService? {
         guard let url = URL(string: mediaUrl), url.scheme?.lowercased() == "https", let host = url.host else { return nil }
         if let service, let matched = StreamingService(rawValue: service), matched.owns(host: host) { return matched }
@@ -65,6 +115,7 @@ struct WatchPartyMember: Decodable, Identifiable, Equatable, Sendable {
 struct WatchPartyStateReply: Decodable, Sendable {
     let party: WatchPartyRoom
     let members: [WatchPartyMember]
+    let queue: [WatchPartyQueueItem]?
     let serverNow: Double
 }
 
@@ -149,11 +200,14 @@ final class WatchPartyStore {
 
     private(set) var party: WatchPartyRoom?
     private(set) var members: [WatchPartyMember] = []
+    private(set) var queue: [WatchPartyQueueItem] = []
     private(set) var messages: [WatchPartyMessage] = []
+    private(set) var savedRooms: [WatchPartySavedRoom] = []
     private(set) var isBusy = false
     private(set) var isReconnecting = false
     private(set) var disconnectedCode: String?
     private(set) var error: String?
+    private(set) var queueBanner: String?
     /// Shows the Watch Party sheet/panel when opened by the user or a deep link.
     var isPresented = false
     /// Pending invite code captured from a `streamy://party/CODE` deep link.
@@ -235,6 +289,10 @@ final class WatchPartyStore {
     @ObservationIgnored private var stateSub: AnyCancellable?
     @ObservationIgnored private var messagesSub: AnyCancellable?
     @ObservationIgnored private var signalsSub: AnyCancellable?
+    @ObservationIgnored private var savedRoomsSub: AnyCancellable?
+    @ObservationIgnored private var lastAdvancedQueueItemID: String?
+    @ObservationIgnored private var hadMatchingPartyPlayback = false
+    @ObservationIgnored private var queueBannerTask: Task<Void, Never>?
     @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
     @ObservationIgnored private var driftTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
@@ -338,8 +396,29 @@ final class WatchPartyStore {
         myMember?.isHost == true
     }
 
+    var isRoomCreator: Bool {
+        guard let party else { return false }
+        if let subject = myMember?.subject, let creator = party.creatorSubject, !creator.isEmpty {
+            return subject == creator
+        }
+        return isHost
+    }
+
     var canControlPlayback: Bool {
         party?.isActive == true
+    }
+
+    var hasNextInQueue: Bool {
+        guard let currentId = party?.currentQueueItemId,
+              let idx = queue.firstIndex(where: { $0.id == currentId }) else { return false }
+        return idx + 1 < queue.count
+    }
+
+    var nextQueueItem: WatchPartyQueueItem? {
+        guard let currentId = party?.currentQueueItemId,
+              let idx = queue.firstIndex(where: { $0.id == currentId }),
+              idx + 1 < queue.count else { return nil }
+        return queue[idx + 1]
     }
 
     var inviteURL: URL? {
@@ -382,22 +461,106 @@ final class WatchPartyStore {
         return max(0, party.positionSec + elapsedSec * max(0.25, party.playbackRate))
     }
 
-    // MARK: - Media matching
+    // MARK: - Platform-Specific Media Identity & Episode Matching
 
     func matchesPartyMedia(_ url: URL?) -> Bool {
-        guard let party, let url, let partyURL = URL(string: party.mediaUrl) else { return false }
-        if let ytA = Self.youtubeVideoID(from: url), let ytB = Self.youtubeVideoID(from: partyURL) {
-            return ytA == ytB
+        guard let party, let url, let partyURL = URL(string: party.mediaUrl), !party.mediaUrl.isEmpty else { return false }
+        let serviceA = Self.serviceForURL(url)
+        let serviceB = party.resolvedService ?? Self.serviceForURL(partyURL)
+        if let idA = Self.mediaIdentity(for: url, service: serviceA),
+           let idB = Self.mediaIdentity(for: partyURL, service: serviceB) {
+            return idA == idB
         }
-        if let nfA = Self.netflixTitleID(from: url), let nfB = Self.netflixTitleID(from: partyURL) {
-            return nfA == nfB
+        // If one side has a specific platform video/episode identity and the other is on the same service
+        // without a matching identity (e.g. browse/home or different route), do NOT treat them as the same video.
+        if serviceA != nil || serviceB != nil {
+            guard serviceA == serviceB else { return false }
+            let pathA = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            let pathB = partyURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            return pathA == pathB
         }
         guard let hostA = url.host?.lowercased(), let hostB = partyURL.host?.lowercased() else { return false }
-        if StreamingService.allCases.contains(where: { $0.owns(host: hostA) && $0.owns(host: hostB) }) {
-            return true
+        let normHostA = hostA.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
+        let normHostB = hostB.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
+        let pathA = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        let pathB = partyURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        return normHostA == normHostB && pathA == pathB
+    }
+
+    private static func serviceForURL(_ url: URL) -> StreamingService? {
+        guard let host = url.host else { return nil }
+        return StreamingService.allCases.first { $0.owns(host: host) }
+    }
+
+    /// Canonical per-episode / per-video identity for each built-in streaming platform.
+    private static func mediaIdentity(for url: URL, service: StreamingService?) -> String? {
+        guard let service, url.scheme?.lowercased() == "https",
+              let host = url.host, service.owns(host: host) else { return nil }
+        switch service {
+        case .youtube:
+            return youtubeVideoID(from: url).map { "youtube:\($0)" }
+        case .netflix:
+            if let ep = netflixTitleID(from: url, kinds: ["watch"]) { return "netflix:watch/\(ep)" }
+            if let title = netflixTitleID(from: url, kinds: ["title"]) { return "netflix:title/\(title)" }
+            return nil
+        case .primevideo:
+            return primeVideoEpisodeID(from: url).map { "primevideo:\($0)" }
+        case .jiohotstar:
+            return providerTitleID(from: url, service: .jiohotstar).map { "jiohotstar:\($0)" }
+        case .sonyliv:
+            return sonyLIVEpisodeID(from: url).map { "sonyliv:\($0)" }
+        case .zee5:
+            return zee5EpisodeID(from: url).map { "zee5:\($0)" }
+        case .fancode:
+            return fancodeContentID(from: url).map { "fancode:\($0)" }
+        default:
+            let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            return path.isEmpty ? nil : "\(service.rawValue):\(path)"
         }
-        return hostA.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
-            == hostB.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
+    }
+
+    private static func primeVideoEpisodeID(from url: URL) -> String? {
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let gti = components.queryItems?.first(where: { $0.name.lowercased() == "gti" })?.value,
+           !gti.isEmpty {
+            return gti.lowercased()
+        }
+        let parts = Array(url.pathComponents.dropFirst())
+        if let marker = parts.firstIndex(where: { ["detail", "dp", "watch"].contains($0.lowercased()) }) {
+            let afterMarker = parts.suffix(from: parts.index(after: marker)).prefix { !$0.hasPrefix("ref=") }
+            if let id = afterMarker.last, !id.isEmpty { return id.lowercased() }
+            if marker > parts.startIndex { return parts[parts.index(before: marker)].lowercased() }
+        }
+        return nil
+    }
+
+    private static func sonyLIVEpisodeID(from url: URL) -> String? {
+        let parts = url.pathComponents.dropFirst()
+        guard let last = parts.last, !last.isEmpty else { return nil }
+        // SonyLIV episode & movie URLs end with a numeric ID suffix, e.g. /shows/name-1700000123/ep-1-1000234567
+        if last.count >= 6 && last.allSatisfy(\.isNumber) { return last }
+        if let dash = last.lastIndex(of: "-") {
+            let suffix = String(last[last.index(after: dash)...])
+            if suffix.count >= 6 && suffix.allSatisfy(\.isNumber) { return suffix }
+        }
+        return nil
+    }
+
+    private static func zee5EpisodeID(from url: URL) -> String? {
+        let parts = Array(url.pathComponents.dropFirst())
+        guard let last = parts.last, !last.isEmpty else { return nil }
+        let lowerPath = url.path.lowercased()
+        let isContentRoute = lowerPath.contains("/details/") || lowerPath.contains("/watch/") ||
+            lowerPath.contains("/episodes/") || lowerPath.contains("/movies/") ||
+            last.hasPrefix("0-1-") || last.hasPrefix("0-0-") || last.hasPrefix("0-6-")
+        guard isContentRoute else { return nil }
+        return last.lowercased()
+    }
+
+    private static func fancodeContentID(from url: URL) -> String? {
+        let parts = Array(url.pathComponents.dropFirst()).map { $0.lowercased() }
+        guard parts.count >= 2, ["match", "video", "live", "highlights", "watch"].contains(parts[0]) else { return nil }
+        return parts.joined(separator: "/")
     }
 
     private static func providerTitleID(from url: URL, service: StreamingService) -> String? {
@@ -405,11 +568,8 @@ final class WatchPartyStore {
         if service == .jiohotstar {
             return parts.reversed().first { $0.count >= 7 && $0.allSatisfy(\.isNumber) }
         }
-        if let marker = parts.firstIndex(where: { ["detail", "dp"].contains($0.lowercased()) }) {
-            let afterMarker = parts.suffix(from: parts.index(after: marker)).prefix { !$0.hasPrefix("ref=") }
-            if let id = afterMarker.last { return id.lowercased() }
-            guard marker > parts.startIndex else { return nil }
-            return parts[parts.index(before: marker)].lowercased()
+        if service == .primevideo {
+            return primeVideoEpisodeID(from: url)
         }
         return nil
     }
@@ -428,16 +588,32 @@ final class WatchPartyStore {
         return nil
     }
 
+    /// Returns a canonical playable episode/video ID when `url` is a real playback page on `service`
+    /// (never home/browse/search pages).
     private static func watchEpisodeID(_ url: URL?, service: StreamingService?) -> String? {
         guard let url, let service, url.scheme?.lowercased() == "https",
               let host = url.host, service.owns(host: host) else { return nil }
         switch service {
         case .netflix:
             return netflixTitleID(from: url, kinds: ["watch"])
-        case .jiohotstar where url.pathComponents.last?.lowercased() == "watch":
-            return providerTitleID(from: url, service: service)
+        case .jiohotstar:
+            // JioHotstar watch URLs end in /watch or contain a numeric episode ID under /shows/ or /movies/
+            let parts = url.pathComponents.dropFirst().map { $0.lowercased() }
+            guard parts.last == "watch" || parts.contains("shows") || parts.contains("movies") else { return nil }
+            return providerTitleID(from: url, service: .jiohotstar)
+        case .primevideo:
+            return primeVideoEpisodeID(from: url)
+        case .sonyliv:
+            return sonyLIVEpisodeID(from: url)
+        case .zee5:
+            return zee5EpisodeID(from: url)
+        case .fancode:
+            return fancodeContentID(from: url)
+        case .youtube:
+            return youtubeVideoID(from: url)
         default:
-            return nil
+            let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            return path.isEmpty ? nil : path
         }
     }
 
@@ -479,11 +655,14 @@ final class WatchPartyStore {
     func teardownForSessionLoss() {
         resetVoiceSignaling()
         stopSubscriptions()
+        stopSavedRoomsSubscription()
         voice.teardown()
         activeCode = nil
         party = nil
         members = []
+        queue = []
         messages = []
+        savedRooms = []
         disconnectedCode = nil
         isReconnecting = false
         attemptedAutoRejoin = false
@@ -493,6 +672,8 @@ final class WatchPartyStore {
         lastOpenedMediaURL = nil
         previousPartyMediaURL = nil
         knownContentDuration = nil
+        lastAdvancedQueueItemID = nil
+        hadMatchingPartyPlayback = false
         clearReportedPlayback()
         clockSamples.removeAll()
     }
@@ -520,11 +701,49 @@ final class WatchPartyStore {
         return true
     }
 
+    // MARK: - Saved Rooms & Persistent Lifecycle
+
+    func startSavedRoomsSubscription() {
+        guard savedRoomsSub == nil, let client = AccountSync.shared.client, StreamyAccount.shared.user != nil else { return }
+        savedRoomsSub = client.subscribe(to: "watchParty:myRooms", args: [:], onUpdate: { [weak self] (rooms: [WatchPartySavedRoom]) in
+            self?.savedRooms = rooms
+        }, onError: { [weak self] _ in
+            self?.savedRoomsSub = nil
+        })
+    }
+
+    func stopSavedRoomsSubscription() {
+        savedRoomsSub?.cancel()
+        savedRoomsSub = nil
+    }
+
+    func refreshSavedRooms() async {
+        guard let client = AccountSync.shared.client, StreamyAccount.shared.user != nil else {
+            savedRooms = []
+            return
+        }
+        startSavedRoomsSubscription()
+        if let rooms: [WatchPartySavedRoom] = try? await client.call("watchParty:myRooms", args: [:]) {
+            savedRooms = rooms
+        }
+    }
+
+    private func showQueueBanner(_ text: String) {
+        queueBanner = text
+        queueBannerTask?.cancel()
+        queueBannerTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            self?.queueBanner = nil
+        }
+    }
+
     // MARK: - Party lifecycle
 
     func createParty(
-        title: String,
-        mediaUrl: String,
+        name: String = "",
+        title: String = "",
+        mediaUrl: String = "",
         service: StreamingService? = nil,
         posterUrl: String? = nil,
         positionSec: Double = 0,
@@ -541,27 +760,36 @@ final class WatchPartyStore {
         disconnectedCode = nil
         defer { isBusy = false }
 
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedURL = mediaUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+
         var args: [String: Any] = [
             "peerId": peerId,
             "displayName": displayName,
             "platform": platformName,
-            "title": title.isEmpty ? "Watch Party" : title,
-            "mediaUrl": mediaUrl,
             "positionSec": max(0, positionSec),
-            "isPlaying": isPlaying,
+            "isPlaying": trimmedURL.isEmpty ? false : isPlaying,
             "allowParticipantControl": allowParticipantControl,
         ]
-        if let service { args["service"] = service.rawValue }
-        if let posterUrl, !posterUrl.isEmpty { args["posterUrl"] = posterUrl }
+        if !trimmedName.isEmpty { args["name"] = trimmedName }
+        if !trimmedTitle.isEmpty { args["title"] = trimmedTitle }
+        if !trimmedURL.isEmpty {
+            args["mediaUrl"] = trimmedURL
+            if let service { args["service"] = service.rawValue }
+            if let posterUrl, !posterUrl.isEmpty { args["posterUrl"] = posterUrl }
+        }
 
         do {
             let reply: WatchPartyJoinReply = try await client.call("watchParty:create", args: args)
             activeCode = reply.code
             attemptedAutoRejoin = false
-            lastOpenedMediaURL = mediaUrl
+            lastOpenedMediaURL = trimmedURL.isEmpty ? nil : trimmedURL
             lastAppliedVersion = -1
             pendingApplyPartyVersion = nil
+            lastAdvancedQueueItemID = nil
             startSubscriptions(code: reply.code)
+            startSavedRoomsSubscription()
         } catch {
             self.error = error.localizedDescription
         }
@@ -605,7 +833,9 @@ final class WatchPartyStore {
             lastOpenedMediaURL = nil
             lastAppliedVersion = -1
             pendingApplyPartyVersion = nil
+            lastAdvancedQueueItemID = nil
             startSubscriptions(code: reply.code)
+            startSavedRoomsSubscription()
         } catch {
             self.error = error.localizedDescription
         }
@@ -620,6 +850,7 @@ final class WatchPartyStore {
         activeCode = nil
         party = nil
         members = []
+        queue = []
         messages = []
         disconnectedCode = nil
         isReconnecting = false
@@ -628,6 +859,7 @@ final class WatchPartyStore {
         lastOpenedMediaURL = nil
         previousPartyMediaURL = nil
         knownContentDuration = nil
+        lastAdvancedQueueItemID = nil
         attemptedAutoRejoin = false
         suppressLocalBroadcastUntil = .distantPast
         clearReportedPlayback()
@@ -641,9 +873,146 @@ final class WatchPartyStore {
     }
 
     func endParty() async {
-        guard let code = party?.code, isHost, let client = AccountSync.shared.client else { return }
+        guard let code = party?.code, let client = AccountSync.shared.client else { return }
         do {
-            try await client.callVoid("watchParty:end", args: ["code": code, "peerId": peerId])
+            try await client.callVoid("watchParty:deleteRoom", args: ["code": code, "peerId": peerId])
+            await leaveParty()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func renameRoom(_ newName: String) async {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let code = party?.code, let client = AccountSync.shared.client else { return }
+        do {
+            try await client.callVoid("watchParty:renameRoom", args: ["code": code, "peerId": peerId, "name": trimmed])
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func forgetRoom(code: String) async {
+        guard let client = AccountSync.shared.client else { return }
+        if party?.code == code { await leaveParty() }
+        do {
+            try await client.callVoid("watchParty:forgetRoom", args: ["code": code])
+            savedRooms.removeAll { $0.code == code }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func deleteRoom(code: String) async {
+        guard let client = AccountSync.shared.client else { return }
+        let wasActive = party?.code == code
+        do {
+            var args: [String: Any] = ["code": code]
+            if wasActive { args["peerId"] = peerId }
+            try await client.callVoid("watchParty:deleteRoom", args: args)
+            savedRooms.removeAll { $0.code == code }
+            if wasActive { await leaveParty() }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    // MARK: - Shared Multi-Platform Queue
+
+    @discardableResult
+    func addToQueue(
+        code targetCode: String? = nil,
+        title: String,
+        mediaUrl: String,
+        service: StreamingService? = nil,
+        posterUrl: String? = nil,
+        playNow: Bool = false
+    ) async -> Bool {
+        guard let client = AccountSync.shared.client, StreamyAccount.shared.user != nil else {
+            error = "Sign in to your Streamy account first."
+            return false
+        }
+        let code = (targetCode ?? party?.code ?? savedRooms.first?.code ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard code.count == 6 else {
+            error = "Create or join a Watch Party room first."
+            return false
+        }
+        let trimmedURL = mediaUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedURL.isEmpty else { return false }
+        let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (URL(string: trimmedURL)?.host ?? "Video")
+            : title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSvc = service ?? URL(string: trimmedURL).flatMap { url in
+            url.host.flatMap { host in StreamingService.allCases.first { $0.owns(host: host) } }
+        }
+
+        var args: [String: Any] = [
+            "code": code,
+            "title": resolvedTitle,
+            "mediaUrl": trimmedURL,
+            "playNow": playNow,
+        ]
+        if party?.code == code {
+            args["peerId"] = peerId
+        }
+        if let resolvedSvc { args["service"] = resolvedSvc.rawValue }
+        if let posterUrl, !posterUrl.isEmpty { args["posterUrl"] = posterUrl }
+
+        do {
+            let _: WatchPartyQueueItem = try await client.call("watchParty:addToQueue", args: args)
+            let roomName = (party?.code == code ? party?.displayName : savedRooms.first(where: { $0.code == code })?.name) ?? code
+            showQueueBanner(playNow ? "Playing in \(roomName)" : "Added to \(roomName)")
+            error = nil
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    func playQueueItem(_ itemId: String) async {
+        guard let code = party?.code, let client = AccountSync.shared.client else { return }
+        do {
+            try await client.callVoid("watchParty:playQueueItem", args: ["code": code, "peerId": peerId, "itemId": itemId])
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func removeFromQueue(_ itemId: String) async {
+        guard let code = party?.code, let client = AccountSync.shared.client else { return }
+        do {
+            try await client.callVoid("watchParty:removeFromQueue", args: ["code": code, "peerId": peerId, "itemId": itemId])
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func reorderQueue(_ itemIds: [String]) async {
+        guard let code = party?.code, let client = AccountSync.shared.client else { return }
+        do {
+            try await client.callVoid("watchParty:reorderQueue", args: ["code": code, "peerId": peerId, "itemIds": itemIds])
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func moveQueueItem(id: String, offset: Int) async {
+        guard let idx = queue.firstIndex(where: { $0.id == id }) else { return }
+        let dest = idx + offset
+        guard dest >= 0, dest < queue.count else { return }
+        var ids = queue.map(\.id)
+        let moved = ids.remove(at: idx)
+        ids.insert(moved, at: dest)
+        await reorderQueue(ids)
+    }
+
+    func advanceQueue(fromItemId: String? = nil) async {
+        guard let code = party?.code, let client = AccountSync.shared.client else { return }
+        var args: [String: Any] = ["code": code, "peerId": peerId]
+        if let fromItemId { args["fromItemId"] = fromItemId }
+        do {
+            try await client.callVoid("watchParty:advanceQueue", args: args)
         } catch {
             self.error = error.localizedDescription
         }
@@ -693,14 +1062,21 @@ final class WatchPartyStore {
         let recentEnd = recentEpisodeEnd
         recentEpisodeEnd = nil
         if !startsNetflixWatch {
-            guard let recentEnd, recentEnd.sourceID == sourceID, Date().timeIntervalSince(recentEnd.at) <= 30,
-                  recentEnd.id == Self.watchEpisodeID(URL(string: party.mediaUrl), service: service),
-                  episodeID != Self.watchEpisodeID(previousPartyMediaURL, service: service) else { return }
+            let currentPartyEpisodeID = Self.watchEpisodeID(URL(string: party.mediaUrl), service: service)
+            let prevEpisodeID = Self.watchEpisodeID(previousPartyMediaURL, service: service)
+            // Must be a genuinely different episode/video on the same platform, not the one we just left.
+            guard episodeID != currentPartyEpisodeID, episodeID != prevEpisodeID else { return }
+            let endedNaturally = recentEnd != nil && recentEnd?.sourceID == sourceID &&
+                Date().timeIntervalSince(recentEnd!.at) <= 45 &&
+                recentEnd?.id == currentPartyEpisodeID
+            // Allow advancing either after natural episode end OR when the user clicks "Next Episode"
+            // mid-episode after having actively watched the party's current episode in this window.
+            guard endedNaturally || (hadMatchingPartyPlayback && (playing || position < 15)) else { return }
         }
 
         episodeAdvance = (episodeID, mediaURL, episodeTitle, playing, position, false)
         episodeAdvanceTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(startsNetflixWatch ? 1.5 : 2))
+            try? await Task.sleep(for: .seconds(startsNetflixWatch ? 1.2 : 1.5))
             guard !Task.isCancelled, let self else { return }
             defer { if !Task.isCancelled { self.episodeAdvanceTask = nil } }
             guard let current = self.party, current.isActive,
@@ -708,7 +1084,7 @@ final class WatchPartyStore {
                   let next = self.episodeAdvance, next.id == episodeID else { return }
             self.episodeAdvance?.syncing = true
             let synced = await self.syncPlayback(isPlaying: next.playing, positionSec: next.position, playbackRate: current.playbackRate,
-                                                 title: next.title ?? current.title, mediaUrl: next.mediaURL)
+                                                 title: next.title ?? current.title, mediaUrl: next.mediaURL, service: service)
             if !synced && !Task.isCancelled {
                 self.episodeAdvance = nil
                 self.recentEpisodeEnd = recentEnd
@@ -849,6 +1225,7 @@ final class WatchPartyStore {
         }
         isAdPlaying = false
         isBuffering = buffering
+        hadMatchingPartyPlayback = true
 
         lastReportedURL = url
         lastReportedPosition = position
@@ -879,6 +1256,14 @@ final class WatchPartyStore {
 
         guard canControlPlayback else { return }
         guard Date() >= suppressLocalBroadcastUntil else { return }
+
+        // Auto-advance to the next queued video when the current video finishes.
+        if !playing, duration.isFinite, duration > 5, position.isFinite, duration - position <= 1.5,
+           let currentId = party.currentQueueItemId, hasNextInQueue, lastAdvancedQueueItemID != currentId {
+            lastAdvancedQueueItemID = currentId
+            Task { await advanceQueue(fromItemId: currentId) }
+            return
+        }
 
         let expected = expectedPositionSec()
         let playChanged = (playing != party.isPlaying)
@@ -1187,6 +1572,11 @@ final class WatchPartyStore {
         }
         party = reply.party
         members = reply.members
+        queue = reply.queue ?? []
+        if mediaChanged {
+            lastAdvancedQueueItemID = nil
+            hadMatchingPartyPlayback = false
+        }
         disconnectedCode = nil
         if !reply.party.isActive {
             recentEpisodeEnd = nil

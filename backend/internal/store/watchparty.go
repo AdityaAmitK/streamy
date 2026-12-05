@@ -23,8 +23,8 @@ const (
 	signalTimeout     = 5 * time.Minute
 	maxPendingSignals = 200
 	maxRecentActions  = 128
+	maxQueueItems     = 200
 	reactionInterval  = 300 * time.Millisecond
-	emptyPartyTimeout = 10 * time.Minute
 	partyRetention    = 24 * time.Hour
 )
 
@@ -33,6 +33,8 @@ var partyCode = regexp.MustCompile("^[A-HJ-NP-Z2-9]{6}$")
 type Party struct {
 	ID                      string  `json:"id"`
 	Code                    string  `json:"code"`
+	Name                    string  `json:"name"`
+	CreatorSubject          string  `json:"creatorSubject,omitempty"`
 	HostSubject             string  `json:"hostSubject"`
 	HostName                string  `json:"hostName"`
 	HostPeerID              string  `json:"hostPeerId"`
@@ -40,6 +42,7 @@ type Party struct {
 	MediaURL                string  `json:"mediaUrl"`
 	Service                 *string `json:"service,omitempty"`
 	PosterURL               *string `json:"posterUrl,omitempty"`
+	CurrentQueueItemID      *string `json:"currentQueueItemId,omitempty"`
 	IsPlaying               bool    `json:"isPlaying"`
 	PositionSec             float64 `json:"positionSec"`
 	PlaybackRate            float64 `json:"playbackRate"`
@@ -51,6 +54,35 @@ type Party struct {
 	Status                  string  `json:"status"`
 	CreatedAt               int64   `json:"createdAt"`
 	EndedAt                 *int64  `json:"endedAt,omitempty"`
+}
+
+type QueueItem struct {
+	ID             string  `json:"id"`
+	Title          string  `json:"title"`
+	MediaURL       string  `json:"mediaUrl"`
+	Service        *string `json:"service,omitempty"`
+	PosterURL      *string `json:"posterUrl,omitempty"`
+	AddedBySubject string  `json:"addedBySubject"`
+	AddedByName    string  `json:"addedByName"`
+	AddedAt        int64   `json:"addedAt"`
+}
+
+type SavedRoomSummary struct {
+	ID            string  `json:"id"`
+	Code          string  `json:"code"`
+	Name          string  `json:"name"`
+	Title         string  `json:"title"`
+	MediaURL      string  `json:"mediaUrl"`
+	Service       *string `json:"service,omitempty"`
+	PosterURL     *string `json:"posterUrl,omitempty"`
+	HostName      string  `json:"hostName"`
+	MemberCount   int     `json:"memberCount"`
+	QueueCount    int     `json:"queueCount"`
+	IsPlaying     bool    `json:"isPlaying"`
+	Status        string  `json:"status"`
+	IsCreator     bool    `json:"isCreator"`
+	LastVisitedAt int64   `json:"lastVisitedAt"`
+	UpdatedAt     int64   `json:"updatedAt"`
 }
 
 type Author struct {
@@ -90,7 +122,11 @@ type Signal struct {
 
 type partyArgs struct {
 	Code, PeerID, DisplayName, Platform    string
+	Name                                   *string
 	Title, MediaURL, Service, PosterURL    *string
+	ItemID, FromItemID                     *string
+	ItemIDs                                []string
+	PlayNow                                *bool
 	PositionSec, BaseVersion, PlaybackRate *float64
 	ClientUpdatedAt                        *int64 `json:"clientUpdatedAt"`
 	ActionID                               *string
@@ -112,20 +148,29 @@ type partyOperation struct {
 }
 
 var partyOperations = map[string]partyOperation{
-	"create":         {"peerId displayName platform title mediaUrl", "service posterUrl positionSec isPlaying allowParticipantControl"},
-	"join":           {"code peerId displayName platform", ""},
-	"preview":        {"code", ""},
-	"state":          {"code peerId", ""},
-	"leave":          {"code peerId", ""},
-	"end":            {"code peerId", ""},
-	"syncPlayback":   {"code peerId isPlaying positionSec", "baseVersion playbackRate title mediaUrl service posterUrl clientUpdatedAt actionId clientSeq"},
-	"heartbeat":      {"code peerId", "reportedPositionSec reportedPlaying"},
-	"messages":       {"code peerId", ""},
-	"sendMessage":    {"code peerId body", "kind actionId"},
-	"setVoiceState":  {"code peerId voiceJoined voiceMuted", "muteOnly voiceGen"},
-	"sendSignal":     {"code fromPeerId toPeerId kind payload", "actionId"},
-	"signals":        {"code peerId", ""},
-	"ackSignals":     {"code peerId signalIds", ""},
+	"create":          {"peerId displayName platform", "name title mediaUrl service posterUrl positionSec isPlaying allowParticipantControl"},
+	"join":            {"code peerId displayName platform", ""},
+	"preview":         {"code", ""},
+	"state":           {"code peerId", ""},
+	"myRooms":         {"", ""},
+	"renameRoom":      {"code peerId name", ""},
+	"forgetRoom":      {"code", ""},
+	"deleteRoom":      {"code", "peerId"},
+	"leave":           {"code peerId", ""},
+	"end":             {"code peerId", ""},
+	"syncPlayback":    {"code peerId isPlaying positionSec", "baseVersion playbackRate title mediaUrl service posterUrl clientUpdatedAt actionId clientSeq"},
+	"heartbeat":       {"code peerId", "reportedPositionSec reportedPlaying"},
+	"messages":        {"code peerId", ""},
+	"sendMessage":     {"code peerId body", "kind actionId"},
+	"setVoiceState":   {"code peerId voiceJoined voiceMuted", "muteOnly voiceGen"},
+	"sendSignal":      {"code fromPeerId toPeerId kind payload", "actionId"},
+	"signals":         {"code peerId", ""},
+	"ackSignals":      {"code peerId signalIds", ""},
+	"addToQueue":      {"code title mediaUrl", "peerId service posterUrl playNow"},
+	"playQueueItem":   {"code peerId itemId", ""},
+	"removeFromQueue": {"code peerId itemId", ""},
+	"reorderQueue":    {"code peerId itemIds", ""},
+	"advanceQueue":    {"code peerId", "fromItemId"},
 }
 
 func decodeParty(op partyOperation, raw json.RawMessage, args *partyArgs) error {
@@ -276,6 +321,154 @@ func (p *Party) setHost(m Member) {
 }
 func (p *Party) end(now int64) { p.Status, p.EndedAt = "ended", &now }
 
+func (p *Party) pauseAt(now int64) {
+	if !p.IsPlaying {
+		return
+	}
+	if elapsed := float64(now-p.UpdatedAt) / 1000.0; elapsed > 0 {
+		rate := p.PlaybackRate
+		if rate <= 0 {
+			rate = 1
+		}
+		p.PositionSec += elapsed * rate
+	}
+	p.IsPlaying = false
+	p.UpdatedAt = now
+	p.StateVersion++
+}
+
+func (p *Party) applyQueueItem(item QueueItem, playing bool, now int64, subject, peerID string) {
+	id := item.ID
+	p.Title = item.Title
+	p.MediaURL = item.MediaURL
+	p.Service = item.Service
+	p.PosterURL = item.PosterURL
+	p.CurrentQueueItemID = &id
+	p.PositionSec = 0
+	p.IsPlaying = playing
+	p.UpdatedAt = now
+	p.UpdatedBy = subject
+	p.UpdatedByPeerID = peerID
+	p.StateVersion++
+}
+
+func upsertSavedRoom(ctx context.Context, tx *sql.Tx, subject, partyID string, now int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO watch_party_saved_rooms(subject, party_id, joined_at, last_visited_at)
+		VALUES(?,?,?,?)
+		ON CONFLICT(subject, party_id) DO UPDATE SET last_visited_at=excluded.last_visited_at`,
+		subject, partyID, now, now)
+	return err
+}
+
+func savedRoomSubjects(ctx context.Context, db queryer, partyID string) ([]string, error) {
+	return collect(ctx, db, func(row scanner) (string, error) {
+		var subject string
+		err := row.Scan(&subject)
+		return subject, err
+	}, "SELECT subject FROM watch_party_saved_rooms WHERE party_id=?", partyID)
+}
+
+func isSavedMember(ctx context.Context, db queryer, partyID, subject string) (bool, error) {
+	var exists int
+	err := db.QueryRowContext(ctx, "SELECT 1 FROM watch_party_saved_rooms WHERE party_id=? AND subject=?", partyID, subject).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func lookupUserDisplayName(ctx context.Context, db queryer, subject string) string {
+	var name sql.NullString
+	if err := db.QueryRowContext(ctx, "SELECT name FROM users WHERE subject=?", subject).Scan(&name); err == nil {
+		if trimmed := strings.TrimSpace(name.String); trimmed != "" {
+			return trimmed
+		}
+	}
+	return "Member"
+}
+
+func loadQueue(ctx context.Context, db queryer, partyID string) ([]QueueItem, error) {
+	return collect(ctx, db, document[QueueItem],
+		"SELECT data FROM watch_party_queue WHERE party_id=? ORDER BY position ASC, rowid ASC", partyID)
+}
+
+func appendQueueItem(ctx context.Context, tx *sql.Tx, partyID string, item QueueItem) error {
+	var count, nextPos int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*), coalesce(max(position)+1, 0) FROM watch_party_queue WHERE party_id=?", partyID).Scan(&count, &nextPos); err != nil {
+		return err
+	}
+	if count >= maxQueueItems {
+		return InputError("The watch party queue is full.")
+	}
+	return execJSON(ctx, tx, "INSERT INTO watch_party_queue(data,id,party_id,position) VALUES(?,?,?,?)", item, item.ID, partyID, nextPos)
+}
+
+func (s *Store) publishMyRooms(subjects []string) {
+	seen := make(map[string]bool, len(subjects))
+	for _, subj := range subjects {
+		if subj != "" && !seen[subj] {
+			seen[subj] = true
+			s.publish(accountTopic("watchParty:myRooms", subj))
+		}
+	}
+}
+
+func (s *Store) myRooms(ctx context.Context, subject string) ([]SavedRoomSummary, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT p.data, sr.last_visited_at,
+		       (SELECT count(*) FROM watch_party_members m WHERE m.party_id=p.id),
+		       (SELECT count(*) FROM watch_party_queue q WHERE q.party_id=p.id)
+		FROM watch_party_saved_rooms sr
+		JOIN watch_parties p ON p.id=sr.party_id
+		WHERE sr.subject=? AND p.status='active'
+		ORDER BY sr.last_visited_at DESC
+		LIMIT 50`, subject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]SavedRoomSummary, 0)
+	for rows.Next() {
+		var raw []byte
+		var lastVisited int64
+		var memberCount, queueCount int
+		if err := rows.Scan(&raw, &lastVisited, &memberCount, &queueCount); err != nil {
+			return nil, err
+		}
+		var p Party
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			if strings.TrimSpace(p.Title) != "" {
+				name = p.Title
+			} else {
+				name = "Watch Party"
+			}
+		}
+		isCreator := p.CreatorSubject == subject || (p.CreatorSubject == "" && p.HostSubject == subject)
+		result = append(result, SavedRoomSummary{
+			ID:            p.ID,
+			Code:          p.Code,
+			Name:          name,
+			Title:         p.Title,
+			MediaURL:      p.MediaURL,
+			Service:       p.Service,
+			PosterURL:     p.PosterURL,
+			HostName:      p.HostName,
+			MemberCount:   memberCount,
+			QueueCount:    queueCount,
+			IsPlaying:     p.IsPlaying,
+			Status:        p.Status,
+			IsCreator:     isCreator,
+			LastVisitedAt: lastVisited,
+			UpdatedAt:     p.UpdatedAt,
+		})
+	}
+	return result, rows.Err()
+}
+
 func promote(ctx context.Context, tx *sql.Tx, p *Party, m Member) error {
 	p.setHost(m)
 	m.Role = "host"
@@ -288,23 +481,69 @@ func (s *Store) createParty(ctx context.Context, subject string, a partyArgs) (a
 		return nil, err
 	}
 	now := nowMS()
-	p := Party{ID: newID(), PlaybackRate: 1, StateVersion: 1, UpdatedAt: now, UpdatedBy: subject,
-		UpdatedByPeerID: a.PeerID, Status: "active", CreatedAt: now}
+	p := Party{
+		ID: newID(), CreatorSubject: subject, PlaybackRate: 1, StateVersion: 1,
+		UpdatedAt: now, UpdatedBy: subject, UpdatedByPeerID: a.PeerID,
+		Status: "active", CreatedAt: now,
+	}
 	m := Member{ID: newID(), PeerID: a.PeerID, Author: author, Role: "host", LastSeenAt: now}
 	p.setHost(m)
-	if err := mediaPatch(&p, a); err != nil {
-		return nil, err
+
+	hasMedia := a.MediaURL != nil && strings.TrimSpace(*a.MediaURL) != ""
+	if hasMedia {
+		if err := mediaPatch(&p, a); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(p.Title) == "" {
+			p.Title = "Watch Party"
+		}
+	} else if a.Title != nil && strings.TrimSpace(*a.Title) != "" {
+		t, err := bounded(*a.Title, "title", 300)
+		if err != nil {
+			return nil, err
+		}
+		p.Title = t
 	}
+
+	if a.Name != nil && strings.TrimSpace(*a.Name) != "" {
+		name, err := bounded(*a.Name, "room name", 100)
+		if err != nil {
+			return nil, err
+		}
+		p.Name = name
+	} else if p.Title != "" {
+		p.Name = p.Title
+	} else {
+		p.Name = "Watch Party"
+	}
+
 	if a.PositionSec != nil {
 		p.PositionSec = *a.PositionSec
 	}
 	if p.PositionSec < 0 {
 		return nil, InputError("Invalid playback position.")
 	}
-	if a.IsPlaying != nil {
+	if a.IsPlaying != nil && hasMedia {
 		p.IsPlaying = *a.IsPlaying
 	}
 	p.AllowParticipantControl = true
+
+	var initialItem *QueueItem
+	if hasMedia {
+		item := QueueItem{
+			ID:             newID(),
+			Title:          p.Title,
+			MediaURL:       p.MediaURL,
+			Service:        p.Service,
+			PosterURL:      p.PosterURL,
+			AddedBySubject: subject,
+			AddedByName:    author.DisplayName,
+			AddedAt:        now,
+		}
+		id := item.ID
+		p.CurrentQueueItemID = &id
+		initialItem = &item
+	}
 
 	for range 32 {
 		var code [6]byte
@@ -333,7 +572,15 @@ func (s *Store) createParty(ctx context.Context, subject string, a partyArgs) (a
 			if err := insertMember(ctx, tx, p.ID, m); err != nil {
 				return err
 			}
-			return addMessage(ctx, tx, p.ID, author, "system", m.DisplayName+" started the watch party.", now)
+			if err := upsertSavedRoom(ctx, tx, subject, p.ID, now); err != nil {
+				return err
+			}
+			if initialItem != nil {
+				if err := appendQueueItem(ctx, tx, p.ID, *initialItem); err != nil {
+					return err
+				}
+			}
+			return addMessage(ctx, tx, p.ID, author, "system", m.DisplayName+" created "+p.Name+".", now)
 		})
 		if err == nil && created {
 			s.signalMu.Lock()
@@ -349,7 +596,7 @@ func (s *Store) createParty(ctx context.Context, subject string, a partyArgs) (a
 		if !created {
 			continue
 		}
-		s.publish(partyTopic("preview", p.Code), partyTopic("state", p.Code), partyTopic("messages", p.Code), signalTopic(p.Code, m.PeerID))
+		s.publish(partyTopic("preview", p.Code), partyTopic("state", p.Code), partyTopic("messages", p.Code), signalTopic(p.Code, m.PeerID), accountTopic("watchParty:myRooms", subject))
 		return joinedParty(p, m.PeerID), nil
 	}
 	return nil, InputError("Could not generate a party code. Try again.")
@@ -404,6 +651,8 @@ func (s *Store) partyCall(ctx context.Context, subject, fn string, raw json.RawM
 	switch name {
 	case "create":
 		return s.createParty(ctx, subject, a)
+	case "myRooms":
+		return s.myRooms(ctx, subject)
 	case "preview", "state", "messages":
 		unlock := s.lockParty(a.Code)
 		defer unlock()
@@ -422,6 +671,13 @@ func lookupParty(ctx context.Context, db queryer, code string) (Party, error) {
 	p, err := document[Party](db.QueryRowContext(ctx, "SELECT data FROM watch_parties WHERE code=?", code))
 	if err == nil {
 		p.AllowParticipantControl = true
+		if strings.TrimSpace(p.Name) == "" {
+			if strings.TrimSpace(p.Title) != "" {
+				p.Name = p.Title
+			} else {
+				p.Name = "Watch Party"
+			}
+		}
 	}
 	return p, err
 }
@@ -452,11 +708,14 @@ func (s *Store) partyRead(ctx context.Context, subject, name string, a partyArgs
 		return nil, err
 	}
 	if name == "preview" {
-		var n int
+		var n, qn int
 		if err := s.DB.QueryRowContext(ctx, "SELECT count(*) FROM watch_party_members WHERE party_id=?", p.ID).Scan(&n); err != nil {
 			return nil, err
 		}
-		result := map[string]any{"code": p.Code, "title": p.Title, "hostName": p.HostName, "memberCount": n, "status": p.Status}
+		if err := s.DB.QueryRowContext(ctx, "SELECT count(*) FROM watch_party_queue WHERE party_id=?", p.ID).Scan(&qn); err != nil {
+			return nil, err
+		}
+		result := map[string]any{"code": p.Code, "name": p.Name, "title": p.Title, "hostName": p.HostName, "memberCount": n, "queueCount": qn, "status": p.Status}
 		if p.Service != nil {
 			result["service"] = *p.Service
 		}
@@ -476,7 +735,14 @@ func (s *Store) partyRead(ctx context.Context, subject, name string, a partyArgs
 	switch name {
 	case "state":
 		members, err := collect(ctx, s.DB, document[Member], "SELECT data FROM watch_party_members WHERE party_id=? ORDER BY rowid", p.ID)
-		return map[string]any{"party": p, "members": members, "serverNow": now}, err
+		if err != nil {
+			return nil, err
+		}
+		queue, err := loadQueue(ctx, s.DB, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"party": p, "members": members, "queue": queue, "serverNow": now}, nil
 	case "messages":
 		return collect(ctx, s.DB, document[Message], `WITH history AS (
 		 SELECT rowid,created_at,data FROM watch_party_messages
@@ -735,7 +1001,7 @@ func (p *signalParty) clearPeerSignals(code, peerID string, keepBye bool) []stri
 func (s *Store) partyMutation(ctx context.Context, subject, name string, a partyArgs) (any, error) {
 	var p Party
 	var result any
-	var topics, signalTopics []string
+	var topics, signalTopics, notifySubjects []string
 	var voiceMember *Member
 	var party *signalParty
 	var peer *signalMember
@@ -749,6 +1015,7 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 				s.publish(partyTopic(topic, p.Code))
 			}
 			s.publish(signalTopics...)
+			s.publishMyRooms(notifySubjects)
 		}
 	}()
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
@@ -766,7 +1033,129 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 			return err
 		}
 		party = s.partySignalAccess(p.Code)
-		if name == "join" {
+
+		switch name {
+		case "forgetRoom":
+			if _, err := tx.ExecContext(ctx, "DELETE FROM watch_party_saved_rooms WHERE subject=? AND party_id=?", subject, p.ID); err != nil {
+				return err
+			}
+			notifySubjects = []string{subject}
+			return nil
+
+		case "deleteRoom":
+			if p.Status != "active" {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM watch_party_saved_rooms WHERE subject=? AND party_id=?", subject, p.ID); err != nil {
+					return err
+				}
+				notifySubjects = []string{subject}
+				return nil
+			}
+			isAllowed := p.CreatorSubject == subject || p.HostSubject == subject
+			if !isAllowed && p.CreatorSubject == "" {
+				isAllowed, err = isSavedMember(ctx, tx, p.ID, subject)
+				if err != nil {
+					return err
+				}
+			}
+			if !isAllowed {
+				return InputError("Only the room creator or host can delete this room.")
+			}
+			notifySubjects, err = savedRoomSubjects(ctx, tx, p.ID)
+			if err != nil {
+				return err
+			}
+			notifySubjects = append(notifySubjects, subject)
+			p.end(now)
+			if err := saveParty(ctx, tx, p); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM watch_party_saved_rooms WHERE party_id=?", p.ID); err != nil {
+				return err
+			}
+			displayName := lookupUserDisplayName(ctx, tx, subject)
+			if err := addMessage(ctx, tx, p.ID, Author{Subject: subject, DisplayName: displayName, Platform: "web"}, "system", displayName+" deleted the room.", now); err != nil {
+				return err
+			}
+			topics = []string{"preview", "state", "messages"}
+			return nil
+
+		case "addToQueue":
+			if p.Status != "active" {
+				return errPartyInactive
+			}
+			var author Author
+			var activePeerID string
+			if strings.TrimSpace(a.PeerID) != "" {
+				m, err := ownedMember(ctx, tx, p, subject, a.PeerID)
+				if err != nil {
+					return err
+				}
+				author = m.Author
+				activePeerID = m.PeerID
+			} else {
+				saved, err := isSavedMember(ctx, tx, p.ID, subject)
+				if err != nil {
+					return err
+				}
+				if !saved {
+					return errPartyMembership
+				}
+				author = Author{Subject: subject, DisplayName: lookupUserDisplayName(ctx, tx, subject), Platform: "web"}
+			}
+			title, err := bounded(*a.Title, "title", 300)
+			if err != nil {
+				return err
+			}
+			mediaURL, err := validateURL(*a.MediaURL, "media URL")
+			if err != nil {
+				return err
+			}
+			var service *string
+			if a.Service != nil && strings.TrimSpace(*a.Service) != "" {
+				v, err := bounded(*a.Service, "service", 64)
+				if err != nil {
+					return err
+				}
+				service = &v
+			}
+			var posterURL *string
+			if a.PosterURL != nil && strings.TrimSpace(*a.PosterURL) != "" {
+				v, err := validateURL(*a.PosterURL, "poster URL")
+				if err != nil {
+					return err
+				}
+				posterURL = &v
+			}
+			item := QueueItem{
+				ID:             newID(),
+				Title:          title,
+				MediaURL:       mediaURL,
+				Service:        service,
+				PosterURL:      posterURL,
+				AddedBySubject: subject,
+				AddedByName:    author.DisplayName,
+				AddedAt:        now,
+			}
+			if err := appendQueueItem(ctx, tx, p.ID, item); err != nil {
+				return err
+			}
+			playNow := a.PlayNow != nil && *a.PlayNow
+			if p.MediaURL == "" || playNow {
+				p.applyQueueItem(item, playNow, now, subject, activePeerID)
+				if err := saveParty(ctx, tx, p); err != nil {
+					return err
+				}
+				mediaChanged = true
+			}
+			if err := addMessage(ctx, tx, p.ID, author, "system", author.DisplayName+" added "+title+" to the queue.", now); err != nil {
+				return err
+			}
+			notifySubjects, _ = savedRoomSubjects(ctx, tx, p.ID)
+			result = item
+			topics = []string{"state", "preview", "messages"}
+			return nil
+
+		case "join":
 			if p.Status != "active" {
 				return errPartyInactive
 			}
@@ -807,12 +1196,17 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 					return err
 				}
 				voiceMember = &m
-				if err := addMessage(ctx, tx, p.ID, author, "system", author.DisplayName+" joined the watch party.", now); err != nil {
+				if err := addMessage(ctx, tx, p.ID, author, "system", author.DisplayName+" joined the room.", now); err != nil {
 					return err
 				}
 			default:
 				return err
 			}
+			if err := upsertSavedRoom(ctx, tx, subject, p.ID, now); err != nil {
+				return err
+			}
+			notifySubjects, _ = savedRoomSubjects(ctx, tx, p.ID)
+			notifySubjects = append(notifySubjects, subject)
 			result = joinedParty(p, a.PeerID)
 			topics = []string{"preview", "state", "messages"}
 			return nil
@@ -853,32 +1247,166 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 			if _, err := tx.ExecContext(ctx, "DELETE FROM watch_party_members WHERE id=?", m.ID); err != nil {
 				return err
 			}
-			if p.Status == "active" && m.Role == "host" {
+			if p.Status == "active" {
 				next, err := firstMember(ctx, tx, p.ID)
 				switch {
 				case errors.Is(err, sql.ErrNoRows):
-					p.end(now)
+					// Persistent room: pause playback when everyone leaves, but keep the room active!
+					if p.IsPlaying {
+						p.pauseAt(now)
+						if err := saveParty(ctx, tx, p); err != nil {
+							return err
+						}
+					}
 				case err != nil:
 					return err
 				default:
-					if err := promote(ctx, tx, &p, next); err != nil {
-						return err
+					if m.Role == "host" {
+						if err := promote(ctx, tx, &p, next); err != nil {
+							return err
+						}
+						if err := saveParty(ctx, tx, p); err != nil {
+							return err
+						}
 					}
 				}
-				if err := saveParty(ctx, tx, p); err != nil {
-					return err
-				}
 			}
+			notifySubjects, _ = savedRoomSubjects(ctx, tx, p.ID)
 			topics = []string{"preview", "state", "messages"}
 		case "end":
+			notifySubjects, _ = savedRoomSubjects(ctx, tx, p.ID)
 			p.end(now)
 			if err := saveParty(ctx, tx, p); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM watch_party_saved_rooms WHERE party_id=?", p.ID); err != nil {
 				return err
 			}
 			if err := addMessage(ctx, tx, p.ID, m.Author, "system", m.DisplayName+" ended the watch party.", now); err != nil {
 				return err
 			}
 			topics = []string{"preview", "state", "messages"}
+		case "renameRoom":
+			newName, err := bounded(*a.Name, "room name", 100)
+			if err != nil {
+				return err
+			}
+			p.Name = newName
+			if err := saveParty(ctx, tx, p); err != nil {
+				return err
+			}
+			if err := addMessage(ctx, tx, p.ID, m.Author, "system", m.DisplayName+" renamed the room to "+newName+".", now); err != nil {
+				return err
+			}
+			notifySubjects, _ = savedRoomSubjects(ctx, tx, p.ID)
+			topics = []string{"preview", "state", "messages"}
+		case "playQueueItem":
+			item, err := document[QueueItem](tx.QueryRowContext(ctx,
+				"SELECT data FROM watch_party_queue WHERE id=? AND party_id=?", *a.ItemID, p.ID))
+			if errors.Is(err, sql.ErrNoRows) {
+				return InputError("Queue item not found.")
+			}
+			if err != nil {
+				return err
+			}
+			p.applyQueueItem(item, true, now, subject, m.PeerID)
+			if err := saveParty(ctx, tx, p); err != nil {
+				return err
+			}
+			if err := addMessage(ctx, tx, p.ID, m.Author, "system", m.DisplayName+" started "+item.Title+".", now); err != nil {
+				return err
+			}
+			mediaChanged = true
+			notifySubjects, _ = savedRoomSubjects(ctx, tx, p.ID)
+			result = playbackResult(p, true)
+			topics = []string{"preview", "state", "messages"}
+		case "removeFromQueue":
+			res, err := tx.ExecContext(ctx, "DELETE FROM watch_party_queue WHERE id=? AND party_id=?", *a.ItemID, p.ID)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+			if p.CurrentQueueItemID != nil && *p.CurrentQueueItemID == *a.ItemID {
+				p.CurrentQueueItemID = nil
+				if err := saveParty(ctx, tx, p); err != nil {
+					return err
+				}
+			}
+			notifySubjects, _ = savedRoomSubjects(ctx, tx, p.ID)
+			topics = []string{"preview", "state"}
+		case "reorderQueue":
+			queue, err := loadQueue(ctx, tx, p.ID)
+			if err != nil {
+				return err
+			}
+			order := make([]string, 0, len(queue))
+			seen := make(map[string]bool, len(queue))
+			present := make(map[string]bool, len(queue))
+			for _, item := range queue {
+				present[item.ID] = true
+			}
+			for _, id := range a.ItemIDs {
+				if present[id] && !seen[id] {
+					seen[id] = true
+					order = append(order, id)
+				}
+			}
+			for _, item := range queue {
+				if !seen[item.ID] {
+					order = append(order, item.ID)
+				}
+			}
+			for idx, id := range order {
+				if _, err := tx.ExecContext(ctx, "UPDATE watch_party_queue SET position=? WHERE id=? AND party_id=?", idx, id, p.ID); err != nil {
+					return err
+				}
+			}
+			topics = []string{"state"}
+		case "advanceQueue":
+			if a.FromItemID != nil {
+				if p.CurrentQueueItemID == nil || *p.CurrentQueueItemID != *a.FromItemID {
+					result = map[string]any{"advanced": false}
+					return nil
+				}
+			}
+			queue, err := loadQueue(ctx, tx, p.ID)
+			if err != nil {
+				return err
+			}
+			idx := -1
+			if p.CurrentQueueItemID != nil {
+				for i, item := range queue {
+					if item.ID == *p.CurrentQueueItemID {
+						idx = i
+						break
+					}
+				}
+			}
+			if idx >= 0 && idx+1 < len(queue) {
+				next := queue[idx+1]
+				p.applyQueueItem(next, true, now, subject, m.PeerID)
+				if err := saveParty(ctx, tx, p); err != nil {
+					return err
+				}
+				if err := addMessage(ctx, tx, p.ID, m.Author, "system", "Up next: "+next.Title, now); err != nil {
+					return err
+				}
+				mediaChanged = true
+				notifySubjects, _ = savedRoomSubjects(ctx, tx, p.ID)
+				result = map[string]any{"advanced": true, "nextItem": next}
+				topics = []string{"preview", "state", "messages"}
+			} else {
+				if p.IsPlaying {
+					p.pauseAt(now)
+					if err := saveParty(ctx, tx, p); err != nil {
+						return err
+					}
+					topics = []string{"state"}
+				}
+				result = map[string]any{"advanced": false}
+			}
 		case "syncPlayback":
 			if a.ClientSeq != nil && peer.lastSeq != nil && *a.ClientSeq < *peer.lastSeq {
 				result = playbackResult(p, false)
@@ -906,6 +1434,38 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 				return err
 			}
 			mediaChanged = p.Title != priorTitle || p.MediaURL != priorURL
+			if mediaChanged && p.MediaURL != "" {
+				queue, err := loadQueue(ctx, tx, p.ID)
+				if err != nil {
+					return err
+				}
+				matchedID := ""
+				for _, item := range queue {
+					if item.MediaURL == p.MediaURL {
+						matchedID = item.ID
+						break
+					}
+				}
+				if matchedID != "" {
+					p.CurrentQueueItemID = &matchedID
+				} else {
+					item := QueueItem{
+						ID:             newID(),
+						Title:          p.Title,
+						MediaURL:       p.MediaURL,
+						Service:        p.Service,
+						PosterURL:      p.PosterURL,
+						AddedBySubject: subject,
+						AddedByName:    m.DisplayName,
+						AddedAt:        now,
+					}
+					if err := appendQueueItem(ctx, tx, p.ID, item); err == nil {
+						id := item.ID
+						p.CurrentQueueItemID = &id
+					}
+				}
+				notifySubjects, _ = savedRoomSubjects(ctx, tx, p.ID)
+			}
 			updatedAt := now
 			if a.ClientUpdatedAt != nil {
 				updatedAt = min(max(*a.ClientUpdatedAt, now-1500), now+250)
@@ -993,13 +1553,13 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 		return nil, err
 	}
 	committed = true
+	if mediaChanged && party != nil {
+		party.mediaStateVersion = p.StateVersion
+	}
 	if appliedPlayback {
 		peer.playbackActions.remember(a.ActionID, p)
 		if a.ClientSeq != nil {
 			peer.lastSeq = a.ClientSeq
-		}
-		if mediaChanged {
-			party.mediaStateVersion = p.StateVersion
 		}
 	}
 	if sentMessage {
@@ -1012,8 +1572,11 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 		peer.lastVoiceGen = *a.VoiceGen
 	}
 	switch name {
-	case "join", "leave", "end", "setVoiceState":
+	case "join", "leave", "end", "deleteRoom", "setVoiceState":
 		if name == "setVoiceState" && voiceMember == nil {
+			break
+		}
+		if party == nil {
 			break
 		}
 		party.mu.Lock()
@@ -1052,7 +1615,6 @@ func (s *Store) PruneParties(ctx context.Context) error {
 	now := nowMS()
 	memberCutoff := now - memberTimeout.Milliseconds()
 	dayCutoff := now - partyRetention.Milliseconds()
-	idleCutoff := now - emptyPartyTimeout.Milliseconds()
 	codes, err := collect(ctx, s.DB, func(row scanner) (string, error) {
 		var code string
 		err := row.Scan(&code)
@@ -1060,18 +1622,12 @@ func (s *Store) PruneParties(ctx context.Context) error {
 	}, `WITH stale AS (
 		SELECT p.code FROM watch_party_members m JOIN watch_parties p ON p.id=m.party_id
 		WHERE m.last_seen_at<? ORDER BY m.last_seen_at LIMIT 100
-	), idle AS (
-		SELECT code FROM watch_parties p WHERE status='active' AND created_at>=? AND updated_at<?
-		AND NOT EXISTS (SELECT 1 FROM watch_party_members m WHERE m.party_id=p.id) LIMIT 200
-	), old AS (
-		SELECT code FROM watch_parties p WHERE status='active' AND created_at<?
-		AND NOT EXISTS (SELECT 1 FROM watch_party_members m WHERE m.party_id=p.id AND m.last_seen_at>=?) LIMIT 200
 	), ended AS (
 		SELECT code FROM watch_parties WHERE status='ended'
 		AND coalesce(ended_at,updated_at)<? ORDER BY ended_at LIMIT 5
 	)
-	SELECT code FROM stale UNION SELECT code FROM idle UNION SELECT code FROM old UNION SELECT code FROM ended`,
-		memberCutoff, dayCutoff, idleCutoff, dayCutoff, memberCutoff, dayCutoff)
+	SELECT code FROM stale UNION SELECT code FROM ended`,
+		memberCutoff, dayCutoff)
 	s.pruneSignals(now - signalTimeout.Milliseconds())
 	if err != nil {
 		return err
@@ -1081,7 +1637,7 @@ func (s *Store) PruneParties(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := s.pruneParty(ctx, code, now, memberCutoff, idleCutoff, dayCutoff); err != nil && firstErr == nil {
+		if err := s.pruneParty(ctx, code, now, memberCutoff, dayCutoff); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -1105,17 +1661,18 @@ func (s *Store) pruneSignals(cutoff int64) {
 	}
 }
 
-func (s *Store) pruneParty(ctx context.Context, code string, now, memberCutoff, idleCutoff, dayCutoff int64) error {
+func (s *Store) pruneParty(ctx context.Context, code string, now, memberCutoff, dayCutoff int64) error {
 	unlock := s.lockParty(code)
 	var p Party
 	var changed, removed, messagesRemoved bool
 	var departed []Member
-	var signalTopics []string
+	var signalTopics, notifySubjects []string
 	defer func() {
 		unlock()
 		if changed {
 			s.publish(partyTopic("preview", code), partyTopic("state", code), partyTopic("messages", code))
 			s.publish(signalTopics...)
+			s.publishMyRooms(notifySubjects)
 		}
 	}()
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
@@ -1133,16 +1690,17 @@ func (s *Store) pruneParty(ctx context.Context, code string, now, memberCutoff, 
 			return err
 		}
 		if p.Status == "active" {
-			lostHost := slices.ContainsFunc(departed, func(m Member) bool { return m.Role == "host" })
-			canEnd := p.CreatedAt < dayCutoff || p.UpdatedAt < idleCutoff
-			if !lostHost && !canEnd {
+			if len(departed) == 0 {
 				return nil
 			}
+			notifySubjects, _ = savedRoomSubjects(ctx, tx, p.ID)
+			lostHost := slices.ContainsFunc(departed, func(m Member) bool { return m.Role == "host" })
 			next, err := firstMember(ctx, tx, p.ID)
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
-				if canEnd {
-					p.end(now)
+				// Persistent room: pause playback when the last active member times out, never auto-end.
+				if p.IsPlaying {
+					p.pauseAt(now)
 					return saveParty(ctx, tx, p)
 				}
 			case err != nil:

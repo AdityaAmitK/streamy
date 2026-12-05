@@ -147,14 +147,80 @@ struct CatalogDetail: View {
             }
             watchlistMenu
             if let first = sources.first {
-                Button { startWatchParty(on: first.service) } label: {
-                    Label(WatchPartyStore.shared.isInParty ? "Play in Party" : "Watch Party",
-                          systemImage: "person.2.wave.2.fill")
-                }
-                .controlSize(.large)
-                .help("Watch this title together with synced playback, chat, and voice")
+                watchPartyControl(defaultService: first.service)
             }
         }
+    }
+
+    @ViewBuilder
+    private func watchPartyControl(defaultService: StreamingService) -> some View {
+        let wp = WatchPartyStore.shared
+        if wp.isInParty || !wp.savedRooms.isEmpty {
+            Menu {
+                if let active = wp.party, active.isActive {
+                    Button {
+                        queueInWatchParty(code: active.code, on: defaultService, playNow: false)
+                    } label: {
+                        Label("Add to \(active.displayName) Queue", systemImage: "text.badge.plus")
+                    }
+                    Button {
+                        queueInWatchParty(code: active.code, on: defaultService, playNow: true)
+                    } label: {
+                        Label("Play Now in \(active.displayName)", systemImage: "play.fill")
+                    }
+                    Divider()
+                }
+                let otherRooms = wp.savedRooms.filter { $0.code != wp.party?.code }
+                if !otherRooms.isEmpty {
+                    ForEach(otherRooms.prefix(6)) { room in
+                        Button {
+                            queueInWatchParty(code: room.code, on: defaultService, playNow: false)
+                        } label: {
+                            Label("Add to \(room.name)", systemImage: "plus.rectangle.on.rectangle")
+                        }
+                    }
+                    Divider()
+                }
+                Button {
+                    startWatchParty(on: defaultService)
+                } label: {
+                    Label("New Watch Party", systemImage: "person.2.wave.2.fill")
+                }
+            } label: {
+                Label(wp.isInParty ? "Add to Party" : "Watch Party",
+                      systemImage: "person.2.wave.2.fill")
+            }
+            .controlSize(.large)
+            .help("Add this title to a Watch Party queue or start a new room")
+        } else {
+            Button { startWatchParty(on: defaultService) } label: {
+                Label("Watch Party", systemImage: "person.2.wave.2.fill")
+            }
+            .controlSize(.large)
+            .help("Watch this title together with synced playback, chat, and voice")
+        }
+    }
+
+    private func queueInWatchParty(code: String, on service: StreamingService, playNow: Bool) {
+        let exact = exactLink(for: service)
+        let targetURL = exact?.url ?? service.homeURL
+        let posterURL = title.artwork?.absoluteString
+        if playNow {
+            if let exact { store.openDestination(exact) }
+            else { store.searchTitle(title.displayTitle, in: service) }
+        }
+        WatchPartyStore.shared.isPresented = true
+        Task {
+            await WatchPartyStore.shared.addToQueue(
+                code: code,
+                title: title.displayTitle,
+                mediaUrl: targetURL.absoluteString,
+                service: service,
+                posterUrl: posterURL,
+                playNow: playNow
+            )
+        }
+        if playNow { dismiss() }
     }
 
     private func startWatchParty(on service: StreamingService) {
@@ -165,27 +231,15 @@ struct CatalogDetail: View {
         else { store.searchTitle(title.displayTitle, in: service) }
         WatchPartyStore.shared.isPresented = true
         Task {
-            if WatchPartyStore.shared.isInParty {
-                await WatchPartyStore.shared.syncPlayback(
-                    isPlaying: false,
-                    positionSec: 0,
-                    title: title.displayTitle,
-                    mediaUrl: targetURL.absoluteString,
-                    service: service,
-                    posterUrl: posterURL,
-                    baseVersion: WatchPartyStore.shared.party?.stateVersion,
-                    applyLocally: false
-                )
-            } else {
-                await WatchPartyStore.shared.createParty(
-                    title: title.displayTitle,
-                    mediaUrl: targetURL.absoluteString,
-                    service: service,
-                    posterUrl: posterURL,
-                    positionSec: 0,
-                    isPlaying: false
-                )
-            }
+            await WatchPartyStore.shared.createParty(
+                name: title.displayTitle,
+                title: title.displayTitle,
+                mediaUrl: targetURL.absoluteString,
+                service: service,
+                posterUrl: posterURL,
+                positionSec: 0,
+                isPlaying: false
+            )
         }
         dismiss()
     }

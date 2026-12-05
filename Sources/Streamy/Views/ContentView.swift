@@ -552,6 +552,19 @@ struct ContentView: View {
         let partyTargetTitle = (clicked?.title.isEmpty == false ? clicked?.title : nil)
             ?? (controller.video.pageTitle.isEmpty ? controller.title : controller.video.pageTitle)
         if WatchPartyStore.shared.isInParty {
+            add("Add to Party Queue") {
+                let artwork = clicked?.artwork?.absoluteString ?? controller.video.artwork?.absoluteString
+                Task {
+                    let added = await WatchPartyStore.shared.addToQueue(
+                        title: partyTargetTitle,
+                        mediaUrl: partyTargetURL.absoluteString,
+                        service: controller.service,
+                        posterUrl: artwork,
+                        playNow: false
+                    )
+                    if added { controller.showMessage("Added to Watch Party queue") }
+                }
+            }
             add("Play This in Watch Party") {
                 WatchPartyStore.shared.isPresented = true
                 if clicked != nil { store.open(partyTargetURL, in: controller.service) }
@@ -568,11 +581,28 @@ struct ContentView: View {
                 }
             }
         } else {
+            for room in WatchPartyStore.shared.savedRooms.prefix(3) {
+                add("Add to \(room.name)") {
+                    let artwork = clicked?.artwork?.absoluteString ?? controller.video.artwork?.absoluteString
+                    Task {
+                        let added = await WatchPartyStore.shared.addToQueue(
+                            code: room.code,
+                            title: partyTargetTitle,
+                            mediaUrl: partyTargetURL.absoluteString,
+                            service: controller.service,
+                            posterUrl: artwork,
+                            playNow: false
+                        )
+                        if added { controller.showMessage("Added to \(room.name)") }
+                    }
+                }
+            }
             add("Start Watch Party") {
                 WatchPartyStore.shared.isPresented = true
                 if clicked != nil { store.open(partyTargetURL, in: controller.service) }
                 Task {
                     await WatchPartyStore.shared.createParty(
+                        name: partyTargetTitle,
                         title: partyTargetTitle,
                         mediaUrl: partyTargetURL.absoluteString,
                         service: controller.service,

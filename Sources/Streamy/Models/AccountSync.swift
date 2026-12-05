@@ -150,6 +150,9 @@ final class AccountSync {
         }
         subscribe(after: defaults.double(forKey: Self.cursorKey))
         schedulePush(after: .zero)
+        #if os(macOS)
+        WatchPartyStore.shared.startSavedRoomsSubscription()
+        #endif
         for action in onConnected { action() }
     }
 
