@@ -19,8 +19,8 @@ final class AdGuardBlocker {
     private static let lastUpdatedKey = "adguard.lastUpdated"
     private static let ruleCountKey = "adguard.ruleCount"
     private static let rulesVersionKey = "adguard.rulesVersion"
-    private static let currentRulesVersion = 2
-    private static let ruleListIdentifier = "streamy-adguard-rules-v2"
+    private static let currentRulesVersion = 3
+    private static let ruleListIdentifier = "streamy-adguard-rules-v3"
     private static let refreshInterval: TimeInterval = 24 * 60 * 60
     private nonisolated static let maxDynamicDomainRules = 25_000
 
@@ -43,7 +43,17 @@ final class AdGuardBlocker {
         "recaptcha.net", "gstatic.com", "googleapis.com", "firebaseio.com",
     ]
 
-    /// Services whose players hang if Google IMA is blocked without AdGuard's IMA3 redirect stub.
+    /// Built-in streaming services excluded from generic 20k web-wide domain rules.
+    /// Generic domain blocks without full `@@...$domain=` exceptions break OTT OTP sign-in
+    /// (e.g. SonyLIV) and cause player black screens; these hosts use our curated rules instead.
+    private nonisolated static let streamingUnlessDomains: [String] = [
+        "*sonyliv.com", "*zee5.com", "*fancode.com",
+        "*hotstar.com", "*jiohotstar.com",
+        "*netflix.com", "*primevideo.com", "*amazon.com", "*amazon.in", "*amazon.co.uk",
+        "*youtube.com", "*youtu.be",
+    ]
+
+    /// Services whose players hang or show ads unless Google IMA3 is redirected/stubbed.
     static let imaStubHosts = ["sonyliv.com", "zee5.com", "fancode.com"]
 
     var isEnabled: Bool {
@@ -111,7 +121,7 @@ final class AdGuardBlocker {
             let hostChecks = Self.imaStubHosts
                 .map { "h === '\($0)' || h.endsWith('.\($0)')" }
                 .joined(separator: " || ")
-            let guarded = "(() => { const h = (location.hostname || '').toLowerCase(); if (\(hostChecks)) {\n\(imaStubSource)\n} })();"
+            let guarded = Self.buildIMAInterceptorScript(hostChecks: hostChecks, imaStubSource: imaStubSource)
             controller.addUserScript(WKUserScript(
                 source: guarded,
                 injectionTime: .atDocumentStart,
@@ -178,6 +188,14 @@ final class AdGuardBlocker {
                 }
             } catch {
                 self.lastError = error.localizedDescription
+                // Fall back to the curated bundled streaming rules so ad blocking never silently drops to 0 rules.
+                if let fallbackList = try? await WKContentRuleListStore.default().compileContentRuleList(
+                    forIdentifier: Self.ruleListIdentifier,
+                    encodedContentRuleList: baseJSON
+                ) {
+                    self.compiledRuleList = fallbackList
+                    NotificationCenter.default.post(name: Self.changed, object: nil)
+                }
             }
         }
         updateTask = task
@@ -211,6 +229,14 @@ final class AdGuardBlocker {
                 }
             } catch {
                 self.lastError = error.localizedDescription
+                if let bundled = Self.loadBundledRulesJSON(), bundled != json,
+                   let fallbackList = try? await WKContentRuleListStore.default().compileContentRuleList(
+                    forIdentifier: Self.ruleListIdentifier,
+                    encodedContentRuleList: bundled
+                   ) {
+                    self.compiledRuleList = fallbackList
+                    return fallbackList
+                }
             }
             return nil
         }
@@ -346,6 +372,7 @@ final class AdGuardBlocker {
                 let escaped = domain.replacingOccurrences(of: ".", with: "\\.")
                 var trigger: [String: Any] = [
                     "url-filter": "^https?://([a-z0-9-]+\\.)?\(escaped)(/|$)",
+                    "unless-domain": streamingUnlessDomains,
                 ]
                 if suffix != "$all" {
                     trigger["load-type"] = ["third-party"]
@@ -380,5 +407,104 @@ final class AdGuardBlocker {
             if domain == host || domain.hasSuffix(".\(host)") { return true }
         }
         return false
+    }
+
+    /// Intercepts `<script src="...ima3.js|ima3_dai.js|gpt.js">` insertion on OTT hosts so
+    /// WebKit's `WKContentRuleList` block never triggers `script.onerror` and real `ima3.js`
+    /// can never overwrite our stub.
+    private static func buildIMAInterceptorScript(hostChecks: String, imaStubSource: String) -> String {
+        return """
+        (() => {
+          const h = (location.hostname || '').toLowerCase();
+          if (!(\(hostChecks))) return;
+          if (window.__streamyImaInterceptor) return;
+          window.__streamyImaInterceptor = true;
+
+          let imaInitialized = false;
+          function installImaStub() {
+            if (imaInitialized) return;
+            imaInitialized = true;
+            try {
+        \(imaStubSource)
+            } catch (_) {}
+            try {
+              if (window.google && window.google.ima) {
+                const lockedIma = window.google.ima;
+                Object.defineProperty(window.google, 'ima', {
+                  configurable: false,
+                  enumerable: true,
+                  get() { return lockedIma; },
+                  set() {}
+                });
+              }
+            } catch (_) {}
+          }
+
+          function installGptStub() {
+            const g = window.googletag = window.googletag || {};
+            g.cmd = g.cmd || [];
+            g.apiReady = true;
+            const slot = { addService() { return this; }, setTargeting() { return this; }, defineSizeMapping() { return this; }, setCollapseEmptyDiv() { return this; } };
+            const pubads = { enableSingleRequest() {}, collapseEmptyDivs() {}, addEventListener() {}, removeEventListener() {}, setTargeting() {}, clearTargeting() {}, refresh() {}, disableInitialLoad() {}, setCentering() {} };
+            g.pubads = g.pubads || (() => pubads);
+            g.defineSlot = g.defineSlot || (() => slot);
+            g.defineOutOfPageSlot = g.defineOutOfPageSlot || (() => slot);
+            g.enableServices = g.enableServices || (() => {});
+            g.display = g.display || (() => {});
+            g.destroySlots = g.destroySlots || (() => true);
+            while (g.cmd.length) { const fn = g.cmd.shift(); if (typeof fn === 'function') { try { fn(); } catch (_) {} } }
+            g.cmd.push = (fn) => { if (typeof fn === 'function') { try { fn(); } catch (_) {} } return 0; };
+          }
+
+          const IMA_RE = /^https?:\\/\\/imasdk\\.googleapis\\.com\\/js\\/sdkloader\\/ima3\\.js(\\?.*)?$/i;
+          const DAI_RE = /^https?:\\/\\/imasdk\\.googleapis\\.com\\/js\\/sdkloader\\/ima3_dai\\.js(\\?.*)?$/i;
+          const GPT_RE = /^https?:\\/\\/(securepubads\\.g\\.doubleclick\\.net|www\\.googletagservices\\.com)\\/tag\\/js\\/gpt\\.js(\\?.*)?$/i;
+
+          function interceptScriptNode(node) {
+            if (!node || node.tagName !== 'SCRIPT') return false;
+            const src = node.getAttribute?.('src') || node.src || '';
+            if (!src) return false;
+            const isIma = IMA_RE.test(src);
+            const isDai = !isIma && DAI_RE.test(src);
+            const isGpt = !isIma && !isDai && GPT_RE.test(src);
+            if (!isIma && !isDai && !isGpt) return false;
+
+            try { node.removeAttribute('src'); } catch (_) {}
+            node.setAttribute('data-streamy-redirected', src);
+            queueMicrotask(() => {
+              if (isIma) installImaStub();
+              else if (isGpt) installGptStub();
+              try { node.dispatchEvent(new Event('load')); } catch (_) {}
+              if (typeof node.onload === 'function') {
+                try { node.onload(new Event('load')); } catch (_) {}
+              }
+            });
+            return true;
+          }
+
+          const origAppendChild = Node.prototype.appendChild;
+          Node.prototype.appendChild = function(child) {
+            interceptScriptNode(child);
+            return origAppendChild.call(this, child);
+          };
+
+          const origInsertBefore = Node.prototype.insertBefore;
+          Node.prototype.insertBefore = function(child, ref) {
+            interceptScriptNode(child);
+            return origInsertBefore.call(this, child, ref);
+          };
+
+          if (Element.prototype.append) {
+            const origAppend = Element.prototype.append;
+            Element.prototype.append = function(...nodes) {
+              for (const n of nodes) interceptScriptNode(n);
+              return origAppend.apply(this, nodes);
+            };
+          }
+
+          // Also install the stub early so players checking window.google.ima synchronously succeed.
+          installImaStub();
+        })();
+        """
     }
 }

@@ -1,18 +1,17 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Web.WebView2.Core;
 
 namespace Streamy
 {
-    internal sealed class AdGuardPayload
+    internal sealed class AdGuardRedirect
     {
-        public string Css { get; set; }
-        public string Scriptlets { get; set; }
-        public string ImaStub { get; set; }
-        public string NetflixSeek { get; set; }
+        public string ContentType { get; set; }
+        public string Body { get; set; }
     }
 
     internal sealed class AdGuardEngine
@@ -32,6 +31,42 @@ namespace Streamy
         }
 
         private static readonly string[] ImaStubHosts = { "sonyliv.com", "zee5.com", "fancode.com" };
+
+        private static readonly Regex Ima3ScriptRegex = new Regex(
+            @"^https?://imasdk\.googleapis\.com/js/sdkloader/ima3\.js([?].*)?$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex Ima3DaiScriptRegex = new Regex(
+            @"^https?://imasdk\.googleapis\.com/js/sdkloader/ima3_dai\.js([?].*)?$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex GptScriptRegex = new Regex(
+            @"^https?://(securepubads\.g\.doubleclick\.net|www\.googletagservices\.com)/tag/js/gpt\.js([?].*)?$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex AdsByGoogleRegex = new Regex(
+            @"^https?://pagead2\.googlesyndication\.com/pagead/js/adsbygoogle\.js([?].*)?$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex VastTagRegex = new Regex(
+            @"^https?://(secure)?pubads\.g\.doubleclick\.net/gampad/ads([?].*)?$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private const string GptStubJs =
+            "(()=>{const g=window.googletag=window.googletag||{};g.cmd=g.cmd||[];g.apiReady=true;" +
+            "const slot={addService(){return this;},setTargeting(){return this;},defineSizeMapping(){return this;},setCollapseEmptyDiv(){return this;}};" +
+            "const pubads={enableSingleRequest(){},collapseEmptyDivs(){},addEventListener(){},removeEventListener(){},setTargeting(){},clearTargeting(){},refresh(){},disableInitialLoad(){},setCentering(){}};" +
+            "g.pubads=g.pubads||(()=>pubads);g.defineSlot=g.defineSlot||(()=>slot);g.defineOutOfPageSlot=g.defineOutOfPageSlot||(()=>slot);" +
+            "g.enableServices=g.enableServices||(()=>{});g.display=g.display||(()=>{});g.destroySlots=g.destroySlots||(()=>true);" +
+            "while(g.cmd.length){const fn=g.cmd.shift();if(typeof fn==='function'){try{fn();}catch(_){}}}" +
+            "g.cmd.push=(fn)=>{if(typeof fn==='function'){try{fn();}catch(_){}}return 0;};})();";
+
+        private const string AdsByGoogleStubJs =
+            "(()=>{const a=window.adsbygoogle=window.adsbygoogle||[];a.loaded=true;a.push=()=>0;})();";
+
+        private const string NoopJs = "/* streamy-adguard noop */";
+
+        private const string EmptyVastXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><VAST version=\"3.0\"/>";
 
         private readonly List<NetworkRule> _blockRules = new List<NetworkRule>();
         private readonly List<NetworkRule> _allowRules = new List<NetworkRule>();
@@ -161,29 +196,114 @@ namespace Streamy
             return false;
         }
 
-        public AdGuardPayload PayloadForHost(string hostname)
+        public AdGuardRedirect MatchRedirect(string url, string pageUrl, CoreWebView2WebResourceContext context)
         {
-            var host = (hostname ?? string.Empty).ToLowerInvariant();
-            bool needsIma = MatchesAnyDomain(host, ImaStubHosts);
-            bool isNetflix = host == "netflix.com" || host.EndsWith(".netflix.com", StringComparison.Ordinal);
+            if (string.IsNullOrEmpty(url) || context == CoreWebView2WebResourceContext.Document) return null;
 
-            var selectors = new List<string>();
-            for (int i = 0; i < _cosmeticRules.Count; i++)
+            var pageHost = ExtractHost(pageUrl);
+            bool isImaHost = pageHost != null && MatchesAnyDomain(pageHost, ImaStubHosts);
+
+            if (isImaHost)
             {
-                var rule = _cosmeticRules[i];
-                if (rule.IfDomains == null || MatchesAnyDomain(host, rule.IfDomains))
+                if (!string.IsNullOrEmpty(ImaStub) && Ima3ScriptRegex.IsMatch(url))
                 {
-                    selectors.Add(rule.Selector);
+                    return new AdGuardRedirect
+                    {
+                        ContentType = "application/javascript; charset=utf-8",
+                        Body = ImaStub,
+                    };
+                }
+                if (Ima3DaiScriptRegex.IsMatch(url))
+                {
+                    return new AdGuardRedirect
+                    {
+                        ContentType = "application/javascript; charset=utf-8",
+                        Body = NoopJs,
+                    };
                 }
             }
 
-            return new AdGuardPayload
+            if (GptScriptRegex.IsMatch(url))
             {
-                Css = selectors.Count > 0 ? string.Join(", ", selectors) + " { display: none !important; }" : string.Empty,
-                Scriptlets = Scriptlets,
-                ImaStub = needsIma ? ImaStub : null,
-                NetflixSeek = isNetflix ? NetflixSeek : null,
-            };
+                return new AdGuardRedirect
+                {
+                    ContentType = "application/javascript; charset=utf-8",
+                    Body = GptStubJs,
+                };
+            }
+
+            if (AdsByGoogleRegex.IsMatch(url))
+            {
+                return new AdGuardRedirect
+                {
+                    ContentType = "application/javascript; charset=utf-8",
+                    Body = AdsByGoogleStubJs,
+                };
+            }
+
+            if (VastTagRegex.IsMatch(url))
+            {
+                return new AdGuardRedirect
+                {
+                    ContentType = "application/xml; charset=utf-8",
+                    Body = EmptyVastXml,
+                };
+            }
+
+            return null;
+        }
+
+        public string BuildDocumentStartScript()
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("(() => {");
+            sb.AppendLine("  const host = (location.hostname || '').toLowerCase();");
+            sb.AppendLine("  const matchHost = (domains) => !domains || domains.some((d) => host === d || host.endsWith('.' + d));");
+
+            if (_cosmeticRules.Count > 0)
+            {
+                var rulesJson = new List<object>();
+                foreach (var rule in _cosmeticRules)
+                {
+                    rulesJson.Add(new
+                    {
+                        domains = rule.IfDomains,
+                        selector = rule.Selector,
+                    });
+                }
+                sb.Append("  const cosmeticRules = ").Append(JsonSerializer.Serialize(rulesJson)).AppendLine(";");
+                sb.AppendLine("  const selectors = cosmeticRules.filter((r) => matchHost(r.domains)).map((r) => r.selector);");
+                sb.AppendLine("  if (selectors.length > 0) {");
+                sb.AppendLine("    const css = selectors.join(', ') + ' { display: none !important; }';");
+                sb.AppendLine("    const injectCss = () => {");
+                sb.AppendLine("      if (document.querySelector('style[data-streamy-adguard]')) return;");
+                sb.AppendLine("      const s = document.createElement('style');");
+                sb.AppendLine("      s.dataset.streamyAdguard = '1';");
+                sb.AppendLine("      s.textContent = css;");
+                sb.AppendLine("      (document.head || document.documentElement)?.appendChild(s);");
+                sb.AppendLine("    };");
+                sb.AppendLine("    if (document.head || document.documentElement) injectCss();");
+                sb.AppendLine("    else document.addEventListener('DOMContentLoaded', injectCss, { once: true });");
+                sb.AppendLine("  }");
+            }
+
+            if (!string.IsNullOrEmpty(Scriptlets))
+            {
+                sb.AppendLine("  try {");
+                sb.AppendLine(Scriptlets);
+                sb.AppendLine("  } catch (_) {}");
+            }
+
+            sb.AppendLine("})();");
+            return sb.ToString();
+        }
+
+        public string BuildNetflixSeekScript()
+        {
+            if (string.IsNullOrEmpty(NetflixSeek)) return null;
+            return "(() => { const h = (location.hostname || '').toLowerCase(); if (h === 'netflix.com' || h.endsWith('.netflix.com')) {\n"
+                + NetflixSeek
+                + "\n} })();";
         }
 
         private static bool MatchesRule(NetworkRule rule, string url, string pageHost, bool isThirdParty, string mappedType)

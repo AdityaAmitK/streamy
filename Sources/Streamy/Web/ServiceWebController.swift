@@ -69,6 +69,7 @@ final class ServiceWebController {
     @ObservationIgnored private var restoreURL: URL?
     @ObservationIgnored private var storedWebView: WKWebView?
     @ObservationIgnored private var adGuardSetup: Task<Void, Never>?
+    @ObservationIgnored private var adGuardObserver: NSObjectProtocol?
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private let delegate: ServiceWebDelegate
@@ -114,6 +115,41 @@ final class ServiceWebController {
             self.bufferingTask?.cancel(); self.bufferingTask = nil; self.playbackIssue = nil
             self.pageArtwork = nil; self.video = VideoState()
             self.onVideoUpdate(self.service, self.video)
+        }
+        self.adGuardObserver = NotificationCenter.default.addObserver(
+            forName: AdGuardBlocker.changed,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reapplyAdGuard()
+            }
+        }
+    }
+
+    deinit {
+        if let adGuardObserver {
+            NotificationCenter.default.removeObserver(adGuardObserver)
+        }
+    }
+
+    private func reapplyAdGuard() {
+        guard !usesPlayerHost, let webView = storedWebView else { return }
+        let controller = webView.configuration.userContentController
+        controller.removeAllContentRuleLists()
+        controller.removeAllUserScripts()
+        controller.addUserScript(VideoScript.userScript())
+        controller.addUserScript(VideoScript.fullscreenRouteScript())
+        adGuardSetup = AdGuardBlocker.shared.attach(to: webView)
+        if webView.url != nil {
+            if let setup = adGuardSetup {
+                Task { @MainActor [weak webView] in
+                    await setup.value
+                    webView?.reload()
+                }
+            } else {
+                webView.reload()
+            }
         }
     }
 

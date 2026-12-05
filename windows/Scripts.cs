@@ -37,8 +37,7 @@ namespace Streamy
     });
   }
 
-  let hasNetflixSeek = false;
-  let payloadApplied = false;
+  const hasNetflixSeek = location.hostname === 'netflix.com' || location.hostname.endsWith('.netflix.com');
   let zoomToFill = false;
   let video;
   let waiting = false;
@@ -140,43 +139,9 @@ namespace Streamy
   }
   setInterval(() => report(), 250);
 
-  function injectCss(css) {
-    if (!css) return;
-    const add = () => {
-      if (document.querySelector('style[data-streamy-adguard]')) return;
-      const style = document.createElement('style');
-      style.dataset.streamyAdguard = '1';
-      style.textContent = css;
-      (document.head || document.documentElement).appendChild(style);
-    };
-    if (document.head || document.documentElement) add();
-    else document.addEventListener('DOMContentLoaded', add, { once: true });
-  }
-
-  function runScript(code) {
-    if (!code) return;
-    try { (0, eval)(code); } catch {}
-  }
-
-  window.__streamyApplyPayload = (payload) => {
-    if (!payload || payloadApplied) return;
-    payloadApplied = true;
-    if (payload.css) injectCss(payload.css);
-    if (payload.imaStub) runScript(payload.imaStub);
-    if (payload.scriptlets) runScript(payload.scriptlets);
-    if (payload.netflixSeek) {
-      hasNetflixSeek = true;
-      runScript(payload.netflixSeek);
-    }
-  };
-
   window.chrome.webview.addEventListener('message', async (event) => {
     const msg = event.data;
     if (!msg || typeof msg !== 'object') return;
-    if (msg.channel === 'payload') {
-      window.__streamyApplyPayload(msg.payload);
-      return;
-    }
     if (msg.channel !== 'control') return;
     if (msg.targetFrameId && msg.targetFrameId !== frameId) return;
 
@@ -255,15 +220,6 @@ namespace Streamy
     }
   });
 
-  if (isTop) {
-    const announceReady = () => {
-      if (!payloadApplied) {
-        try { window.chrome.webview.postMessage({ channel: 'ready', url: location.href }); } catch {}
-      }
-    };
-    announceReady();
-    document.addEventListener('DOMContentLoaded', announceReady, { once: true });
-  }
 })();
 ";
     }
