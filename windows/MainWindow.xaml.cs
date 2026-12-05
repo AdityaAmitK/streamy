@@ -63,12 +63,17 @@ namespace Streamy
         private bool _catalogLoaded;
         private List<CatalogItem> _searchResults = new List<CatalogItem>();
         private string _lastSearchQuery = string.Empty;
+        private UpdateCheckResult _latestUpdate;
+        private bool _checkingUpdates;
+        private bool _downloadingUpdate;
+        private string _updateStatusText;
 
         public MainWindow(string[] startupArgs)
         {
             InitializeComponent();
             LoadAdGuardPref();
             _ = RefreshAdGuardBundleAsync();
+            _ = CheckForUpdatesAsync(userInitiated: false);
             App.EnableDarkTitleBar(this);
             ClampWindowToWorkArea();
 
@@ -1125,6 +1130,45 @@ namespace Streamy
             page.Children.Add(MakeSettingsGroup("Discovery",
                 MakeSettingsRow("", "Streaming region", "Popular titles and where-to-watch links follow this region.", regionRow)));
 
+            // Updates
+            var currentVer = AppUpdater.CurrentVersionString;
+            string updateSub;
+            if (!string.IsNullOrEmpty(_updateStatusText))
+            {
+                updateSub = _updateStatusText;
+            }
+            else if (_latestUpdate != null && _latestUpdate.IsUpdateAvailable)
+            {
+                updateSub = "Streamy " + _latestUpdate.LatestVersion + " is available (installed: " + currentVer + ").";
+            }
+            else
+            {
+                updateSub = "Installed version: " + currentVer + ".";
+            }
+
+            var updateBtn = new Button
+            {
+                Content = _downloadingUpdate
+                    ? "Downloading…"
+                    : (_checkingUpdates
+                        ? "Checking…"
+                        : (_latestUpdate != null && _latestUpdate.IsUpdateAvailable
+                            ? "Update to " + _latestUpdate.LatestVersion
+                            : "Check for Updates")),
+                Style = (Style)FindResource(_latestUpdate != null && _latestUpdate.IsUpdateAvailable ? "PrimaryButton" : "SecondaryButton"),
+                Padding = new Thickness(14, 7, 14, 7),
+                IsEnabled = !_checkingUpdates && !_downloadingUpdate,
+            };
+            updateBtn.Click += async (s, e) =>
+            {
+                if (_latestUpdate != null && _latestUpdate.IsUpdateAvailable)
+                    await InstallUpdateAsync();
+                else
+                    await CheckForUpdatesAsync(userInitiated: true);
+            };
+            page.Children.Add(MakeSettingsGroup("Updates",
+                MakeSettingsRow("\uE777", "App updates", updateSub, updateBtn)));
+
             // Shortcuts
             page.Children.Add(MakeSettingsGroup("Keyboard shortcuts",
                 MakeShortcutRow("Search", "Ctrl+K"),
@@ -1719,6 +1763,64 @@ namespace Streamy
                 File.WriteAllText(_prefsPath, JsonSerializer.Serialize(new { adGuardEnabled = _adGuardEnabled }));
             }
             catch { }
+        }
+
+        private async Task CheckForUpdatesAsync(bool userInitiated)
+        {
+            if (_checkingUpdates || _downloadingUpdate) return;
+            _checkingUpdates = true;
+            if (userInitiated)
+            {
+                _updateStatusText = "Checking for updates…";
+                if (_activeSection == "settings") RenderSettings();
+            }
+
+            var result = await AppUpdater.CheckForUpdatesAsync();
+
+            await Dispatcher.InvokeAsync(() =>
+            {
+                _checkingUpdates = false;
+                if (!string.IsNullOrEmpty(result.Error))
+                {
+                    if (userInitiated) _updateStatusText = "Couldn't check for updates: " + result.Error;
+                }
+                else
+                {
+                    _latestUpdate = result;
+                    _updateStatusText = result.IsUpdateAvailable
+                        ? "Streamy " + result.LatestVersion + " is available" + (!string.IsNullOrEmpty(result.Notes) ? " — " + result.Notes : ".")
+                        : (userInitiated ? "You're up to date (Streamy " + result.CurrentVersion + ")." : null);
+                }
+                if (_activeSection == "settings") RenderSettings();
+            });
+        }
+
+        private async Task InstallUpdateAsync()
+        {
+            if (_latestUpdate == null || !_latestUpdate.IsUpdateAvailable || _downloadingUpdate) return;
+            _downloadingUpdate = true;
+            _updateStatusText = "Downloading Streamy " + _latestUpdate.LatestVersion + "…";
+            if (_activeSection == "settings") RenderSettings();
+
+            try
+            {
+                var progress = new Progress<int>(pct =>
+                {
+                    _updateStatusText = "Downloading Streamy " + _latestUpdate.LatestVersion + " (" + pct + "%)…";
+                    if (_activeSection == "settings") RenderSettings();
+                });
+                var installerPath = await AppUpdater.DownloadAndVerifyInstallerAsync(_latestUpdate, progress);
+                _updateStatusText = "Launching installer…";
+                if (_activeSection == "settings") RenderSettings();
+                AppUpdater.LaunchInstaller(installerPath);
+                Application.Current.Shutdown();
+            }
+            catch (Exception ex)
+            {
+                _downloadingUpdate = false;
+                _updateStatusText = "Update failed: " + ex.Message;
+                if (_activeSection == "settings") RenderSettings();
+            }
         }
 
         private async Task RefreshAdGuardBundleAsync()
