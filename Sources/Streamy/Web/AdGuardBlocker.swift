@@ -31,7 +31,7 @@ final class AdGuardBlocker {
     }
 
     /// Services whose players hang or show ads unless Google IMA3 is redirected/stubbed.
-    static let defaultImaStubHosts = ["sonyliv.com", "zee5.com", "fancode.com"]
+    nonisolated static let defaultImaStubHosts = ["sonyliv.com", "zee5.com", "fancode.com"]
 
     private struct CachedBundle: Sendable {
         let etag: String?
