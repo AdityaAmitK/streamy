@@ -27,6 +27,7 @@ The default address is `127.0.0.1:8098` and the default database is `./data/stre
 | `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID` | Optional APNs credentials. Set `APNS_KEY` to the contents of the Apple `.p8` key. |
 | `FIREBASE_SERVICE_ACCOUNT` | Optional Firebase service account JSON or path readable by the service for FCM HTTP v1 |
 | `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` | Optional TURN credentials. Separate multiple URLs with commas. |
+| `ADGUARD_DIR` | Optional directory containing `adguard-rules.json`, `adguard-scriptlets.js`, and `google-ima3.js` to hot-override embedded AdGuard assets without rebuilding. |
 
 ## API
 
@@ -34,6 +35,7 @@ The default address is `127.0.0.1:8098` and the default database is `./data/stre
 - `GET /v1/auth/config` serves Firebase settings and the native sign-in URL. The native bridge creates a PKCE-bound code with `POST /v1/auth/native-code`, exchanges it with `POST /v1/auth/token`, and refreshes sessions with `POST /v1/auth/refresh`.
 - `POST /v1/rpc` accepts a Firebase bearer token and a JSON payload of `{"fn":"…","args":{}}`. Successful calls return `{"value":…}`.
 - `GET /v1/ws` upgrades to WebSocket. Send an `auth` frame with a Firebase ID token, then `subscribe` or `unsubscribe` frames with subscription IDs. An `update` frame carries the current value. Send a new `auth` frame with the refreshed Firebase ID token before expiry and a `ping` frame for idle connections.
+- `GET /v1/adguard/bundle` serves the consolidated AdGuard rules, redirect stubs, and scriptlets bundle (with `ETag` / `304 Not Modified`) for Windows, Mac, iOS, and Smart TV clients.
 - `GET /tmdb/3/…` and `GET /motn/shows/…` proxy the allowlisted catalog and title endpoints.
 
 ## Deploy

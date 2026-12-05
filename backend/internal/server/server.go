@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"streamy/backend/internal/adguard"
 	"streamy/backend/internal/auth"
 	"streamy/backend/internal/config"
 	"streamy/backend/internal/realtime"
@@ -18,15 +19,16 @@ import (
 )
 
 type Server struct {
-	cfg  config.Config
-	auth *auth.Verifier
-	db   *store.Store
-	hub  *realtime.Hub
+	cfg     config.Config
+	auth    *auth.Verifier
+	db      *store.Store
+	hub     *realtime.Hub
+	adguard *adguard.Service
 }
 
 func New(cfg config.Config, db *store.Store) *Server {
 	verifier := auth.NewVerifier(cfg.FirebaseProjectID, cfg.FirebaseWebAPIKey, cfg.PhoneVerificationEnabled)
-	s := &Server{cfg: cfg, auth: verifier, db: db}
+	s := &Server{cfg: cfg, auth: verifier, db: db, adguard: adguard.NewService(cfg.AdGuardDir)}
 	s.hub = realtime.New(db, verifier, cfg.CORSOrigins, s.callRPC)
 	db.Notify = s.hub.Publish
 	return s
@@ -46,6 +48,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/auth/refresh", s.refresh)
 	mux.HandleFunc("POST /v1/rpc", s.rpc)
 	mux.Handle("GET /v1/ws", s.hub)
+	mux.HandleFunc("GET /v1/adguard/bundle", s.adguard.ServeBundle)
 	mux.HandleFunc("GET /tmdb/3/", proxy.TMDB)
 	mux.HandleFunc("GET /motn/shows/", proxy.MOTN)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

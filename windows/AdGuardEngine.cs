@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
 
 namespace Streamy
@@ -22,6 +25,7 @@ namespace Streamy
             public bool ThirdPartyOnly;
             public HashSet<string> ResourceTypes;
             public string[] IfDomains;
+            public string[] UnlessDomains;
         }
 
         private sealed class CosmeticRule
@@ -30,25 +34,29 @@ namespace Streamy
             public string Selector;
         }
 
-        private static readonly string[] ImaStubHosts = { "sonyliv.com", "zee5.com", "fancode.com" };
+        private sealed class CompiledRedirect
+        {
+            public Regex Regex;
+            public string[] IfDomains;
+            public string ContentType;
+            public string Body;
+        }
 
-        private static readonly Regex Ima3ScriptRegex = new Regex(
-            @"^https?://imasdk\.googleapis\.com/js/sdkloader/ima3\.js([?].*)?$",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private sealed class EngineSnapshot
+        {
+            public List<NetworkRule> BlockRules = new List<NetworkRule>();
+            public List<NetworkRule> AllowRules = new List<NetworkRule>();
+            public List<CosmeticRule> CosmeticRules = new List<CosmeticRule>();
+            public List<CompiledRedirect> Redirects = new List<CompiledRedirect>();
+            public string Scriptlets;
+            public string ImaStub;
+            public string ETag;
+        }
 
-        private static readonly Regex GptScriptRegex = new Regex(
-            @"^https?://(securepubads\.g\.doubleclick\.net|www\.googletagservices\.com)/tag/js/gpt\.js([?].*)?$",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        private static readonly string[] DefaultImaStubHosts = { "sonyliv.com", "zee5.com", "fancode.com" };
 
-        private static readonly Regex AdsByGoogleRegex = new Regex(
-            @"^https?://pagead2\.googlesyndication\.com/pagead/js/adsbygoogle\.js([?].*)?$",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-        private static readonly Regex VastTagRegex = new Regex(
-            @"^https?://(secure)?pubads\.g\.doubleclick\.net/gampad/ads([?].*)?$",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-        private const string GptStubJs =
+        private const string DefaultGptStubJs =
             "(()=>{const g=window.googletag=window.googletag||{};g.cmd=g.cmd||[];g.apiReady=true;" +
             "const slot={addService(){return this;},setTargeting(){return this;},defineSizeMapping(){return this;},setCollapseEmptyDiv(){return this;}};" +
             "const pubads={enableSingleRequest(){},collapseEmptyDivs(){},addEventListener(){},removeEventListener(){},setTargeting(){},clearTargeting(){},refresh(){},disableInitialLoad(){},setCentering(){}};" +
@@ -57,196 +65,346 @@ namespace Streamy
             "while(g.cmd.length){const fn=g.cmd.shift();if(typeof fn==='function'){try{fn();}catch(_){}}}" +
             "g.cmd.push=(fn)=>{if(typeof fn==='function'){try{fn();}catch(_){}}return 0;};})();";
 
-        private const string AdsByGoogleStubJs =
+        private const string DefaultAdsByGoogleStubJs =
             "(()=>{const a=window.adsbygoogle=window.adsbygoogle||[];a.loaded=true;a.push=()=>0;})();";
 
-        private const string EmptyVastXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><VAST version=\"3.0\"/>";
+        private const string DefaultEmptyVastXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><VAST version=\"3.0\"/>";
 
-        private readonly List<NetworkRule> _blockRules = new List<NetworkRule>();
-        private readonly List<NetworkRule> _allowRules = new List<NetworkRule>();
-        private readonly List<CosmeticRule> _cosmeticRules = new List<CosmeticRule>();
-
-        public string Scriptlets { get; }
-        public string ImaStub { get; }
-        public string NetflixSeek { get; }
+        private readonly string _cachePath;
+        private readonly string _netflixSeek;
+        private volatile EngineSnapshot _snapshot;
 
         public AdGuardEngine()
         {
+            var dataDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Streamy");
+            _cachePath = Path.Combine(dataDir, "adguard-bundle.json");
+
             var baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            Scriptlets = ReadTextSafe(Path.Combine(baseDir, "vendor", "AdGuard", "adguard-scriptlets.js"));
-            ImaStub = ReadTextSafe(Path.Combine(baseDir, "vendor", "SonyLIV", "google-ima3.js"));
-            NetflixSeek = ReadTextSafe(Path.Combine(baseDir, "vendor", "netflix-seek.js"));
+            _netflixSeek = ReadTextSafe(Path.Combine(baseDir, "vendor", "netflix-seek.js"));
+
+            var cachedBundle = ReadTextSafe(_cachePath);
+            if (!string.IsNullOrEmpty(cachedBundle) && TryParseBundle(cachedBundle, out var cachedSnap))
+            {
+                _snapshot = cachedSnap;
+                return;
+            }
+
+            _snapshot = LoadBundledFallback(baseDir);
+        }
+
+        public async Task<bool> RefreshFromBackendAsync()
+        {
+            try
+            {
+                var url = Routes.ApiBaseUrl.TrimEnd('/') + "/v1/adguard/bundle";
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.UserAgent.ParseAdd("Streamy-Windows/1.0");
+                var currentETag = _snapshot?.ETag;
+                if (!string.IsNullOrEmpty(currentETag))
+                {
+                    req.Headers.TryAddWithoutValidation("If-None-Match", currentETag);
+                }
+
+                using var resp = await Http.SendAsync(req).ConfigureAwait(false);
+                if (resp.StatusCode == HttpStatusCode.NotModified) return false;
+                if (!resp.IsSuccessStatusCode) return false;
+
+                var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(body)) return false;
+
+                if (!TryParseBundle(body, out var nextSnap)) return false;
+                if (string.IsNullOrEmpty(nextSnap.ETag) && resp.Headers.ETag != null)
+                {
+                    nextSnap.ETag = resp.Headers.ETag.Tag;
+                }
+
+                _snapshot = nextSnap;
+                try
+                {
+                    var dir = Path.GetDirectoryName(_cachePath);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    File.WriteAllText(_cachePath, body);
+                }
+                catch { }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static EngineSnapshot LoadBundledFallback(string baseDir)
+        {
+            var snap = new EngineSnapshot
+            {
+                Scriptlets = ReadTextSafe(Path.Combine(baseDir, "vendor", "AdGuard", "adguard-scriptlets.js")),
+                ImaStub = ReadTextSafe(Path.Combine(baseDir, "vendor", "SonyLIV", "google-ima3.js")),
+            };
 
             var rawJson = ReadTextSafe(Path.Combine(baseDir, "vendor", "AdGuard", "adguard-rules.json"));
             if (!string.IsNullOrEmpty(rawJson))
             {
-                ParseRules(rawJson);
+                try
+                {
+                    using var doc = JsonDocument.Parse(rawJson);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                    {
+                        ParseRulesArray(doc.RootElement, snap);
+                    }
+                }
+                catch { }
             }
+
+            AddDefaultRedirects(snap);
+            return snap;
         }
 
-        private void ParseRules(string rawJson)
+        private static bool TryParseBundle(string rawJson, out EngineSnapshot snap)
         {
+            snap = null;
             try
             {
                 using var doc = JsonDocument.Parse(rawJson);
-                if (doc.RootElement.ValueKind != JsonValueKind.Array) return;
+                if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
 
-                foreach (var entry in doc.RootElement.EnumerateArray())
+                var root = doc.RootElement;
+                var next = new EngineSnapshot
                 {
-                    if (!entry.TryGetProperty("trigger", out var trigger) || !entry.TryGetProperty("action", out var action))
-                        continue;
-                    if (!action.TryGetProperty("type", out var typeProp) || typeProp.ValueKind != JsonValueKind.String)
-                        continue;
+                    ETag = root.TryGetProperty("etag", out var et) && et.ValueKind == JsonValueKind.String ? et.GetString() : null,
+                    Scriptlets = root.TryGetProperty("scriptlets", out var sc) && sc.ValueKind == JsonValueKind.String ? sc.GetString() : null,
+                    ImaStub = root.TryGetProperty("imaStub", out var im) && im.ValueKind == JsonValueKind.String ? im.GetString() : null,
+                };
 
-                    var actionType = typeProp.GetString();
-                    var ifDomains = ParseDomains(trigger);
-
-                    if (actionType == "css-display-none")
-                    {
-                        if (action.TryGetProperty("selector", out var selProp) && selProp.ValueKind == JsonValueKind.String)
-                        {
-                            _cosmeticRules.Add(new CosmeticRule
-                            {
-                                IfDomains = ifDomains,
-                                Selector = selProp.GetString(),
-                            });
-                        }
-                        continue;
-                    }
-
-                    if (actionType != "block" && actionType != "ignore-previous-rules") continue;
-                    if (!trigger.TryGetProperty("url-filter", out var filterProp) || filterProp.ValueKind != JsonValueKind.String)
-                        continue;
-
-                    Regex regex;
-                    try
-                    {
-                        regex = new Regex(filterProp.GetString(), RegexOptions.IgnoreCase | RegexOptions.Compiled);
-                    }
-                    catch
-                    {
-                        continue;
-                    }
-
-                    bool thirdPartyOnly = false;
-                    if (trigger.TryGetProperty("load-type", out var loadType) && loadType.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var lt in loadType.EnumerateArray())
-                        {
-                            if (lt.ValueKind == JsonValueKind.String && lt.GetString() == "third-party")
-                            {
-                                thirdPartyOnly = true;
-                                break;
-                            }
-                        }
-                    }
-
-                    HashSet<string> resourceTypes = null;
-                    if (trigger.TryGetProperty("resource-type", out var resType) && resType.ValueKind == JsonValueKind.Array)
-                    {
-                        resourceTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var rt in resType.EnumerateArray())
-                        {
-                            if (rt.ValueKind == JsonValueKind.String)
-                                resourceTypes.Add(rt.GetString());
-                        }
-                    }
-
-                    var rule = new NetworkRule
-                    {
-                        Regex = regex,
-                        ThirdPartyOnly = thirdPartyOnly,
-                        ResourceTypes = resourceTypes,
-                        IfDomains = ifDomains,
-                    };
-
-                    if (actionType == "ignore-previous-rules") _allowRules.Add(rule);
-                    else _blockRules.Add(rule);
+                if (root.TryGetProperty("rules", out var rulesEl) && rulesEl.ValueKind == JsonValueKind.Array)
+                {
+                    ParseRulesArray(rulesEl, next);
                 }
+
+                if (root.TryGetProperty("redirects", out var redEl) && redEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in redEl.EnumerateArray())
+                    {
+                        if (!item.TryGetProperty("urlFilter", out var uf) || uf.ValueKind != JsonValueKind.String) continue;
+                        if (!item.TryGetProperty("contentType", out var ct) || ct.ValueKind != JsonValueKind.String) continue;
+                        if (!item.TryGetProperty("body", out var bd) || bd.ValueKind != JsonValueKind.String) continue;
+
+                        Regex regex;
+                        try
+                        {
+                            regex = new Regex(uf.GetString(), RegexOptions.IgnoreCase | RegexOptions.Compiled);
+                        }
+                        catch
+                        {
+                            continue;
+                        }
+
+                        string[] ifDomains = null;
+                        if (item.TryGetProperty("ifDomains", out var doms) && doms.ValueKind == JsonValueKind.Array)
+                        {
+                            var list = new List<string>();
+                            foreach (var d in doms.EnumerateArray())
+                            {
+                                if (d.ValueKind == JsonValueKind.String)
+                                    list.Add(d.GetString().TrimStart('*').ToLowerInvariant());
+                            }
+                            if (list.Count > 0) ifDomains = list.ToArray();
+                        }
+
+                        next.Redirects.Add(new CompiledRedirect
+                        {
+                            Regex = regex,
+                            IfDomains = ifDomains,
+                            ContentType = ct.GetString(),
+                            Body = bd.GetString(),
+                        });
+                    }
+                }
+
+                if (next.Redirects.Count == 0)
+                {
+                    AddDefaultRedirects(next);
+                }
+
+                if (next.BlockRules.Count == 0 && next.Redirects.Count == 0) return false;
+                snap = next;
+                return true;
             }
             catch
             {
-                // Ignore malformed rules file.
+                return false;
             }
+        }
+
+        private static void AddDefaultRedirects(EngineSnapshot snap)
+        {
+            if (!string.IsNullOrEmpty(snap.ImaStub))
+            {
+                snap.Redirects.Add(new CompiledRedirect
+                {
+                    Regex = new Regex(@"^https?://imasdk\.googleapis\.com/js/sdkloader/ima3\.js([?].*)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+                    IfDomains = DefaultImaStubHosts,
+                    ContentType = "application/javascript; charset=utf-8",
+                    Body = snap.ImaStub,
+                });
+            }
+            snap.Redirects.Add(new CompiledRedirect
+            {
+                Regex = new Regex(@"^https?://(securepubads\.g\.doubleclick\.net|www\.googletagservices\.com)/tag/js/gpt\.js([?].*)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+                ContentType = "application/javascript; charset=utf-8",
+                Body = DefaultGptStubJs,
+            });
+            snap.Redirects.Add(new CompiledRedirect
+            {
+                Regex = new Regex(@"^https?://pagead2\.googlesyndication\.com/pagead/js/adsbygoogle\.js([?].*)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+                ContentType = "application/javascript; charset=utf-8",
+                Body = DefaultAdsByGoogleStubJs,
+            });
+            snap.Redirects.Add(new CompiledRedirect
+            {
+                Regex = new Regex(@"^https?://(secure)?pubads\.g\.doubleclick\.net/gampad/ads([?].*)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+                ContentType = "application/xml; charset=utf-8",
+                Body = DefaultEmptyVastXml,
+            });
+        }
+
+        private static void ParseRulesArray(JsonElement arrayEl, EngineSnapshot snap)
+        {
+            foreach (var entry in arrayEl.EnumerateArray())
+            {
+                if (!entry.TryGetProperty("trigger", out var trigger) || !entry.TryGetProperty("action", out var action))
+                    continue;
+                if (!action.TryGetProperty("type", out var typeProp) || typeProp.ValueKind != JsonValueKind.String)
+                    continue;
+
+                var actionType = typeProp.GetString();
+                var ifDomains = ParseDomainList(trigger, "if-domain");
+                var unlessDomains = ParseDomainList(trigger, "unless-domain");
+
+                if (actionType == "css-display-none")
+                {
+                    if (action.TryGetProperty("selector", out var selProp) && selProp.ValueKind == JsonValueKind.String)
+                    {
+                        snap.CosmeticRules.Add(new CosmeticRule
+                        {
+                            IfDomains = ifDomains,
+                            Selector = selProp.GetString(),
+                        });
+                    }
+                    continue;
+                }
+
+                if (actionType != "block" && actionType != "ignore-previous-rules") continue;
+                if (!trigger.TryGetProperty("url-filter", out var filterProp) || filterProp.ValueKind != JsonValueKind.String)
+                    continue;
+
+                Regex regex;
+                try
+                {
+                    regex = new Regex(filterProp.GetString(), RegexOptions.IgnoreCase | RegexOptions.Compiled);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                bool thirdPartyOnly = false;
+                if (trigger.TryGetProperty("load-type", out var loadType) && loadType.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var lt in loadType.EnumerateArray())
+                    {
+                        if (lt.ValueKind == JsonValueKind.String && lt.GetString() == "third-party")
+                        {
+                            thirdPartyOnly = true;
+                            break;
+                        }
+                    }
+                }
+
+                HashSet<string> resourceTypes = null;
+                if (trigger.TryGetProperty("resource-type", out var resType) && resType.ValueKind == JsonValueKind.Array)
+                {
+                    resourceTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var rt in resType.EnumerateArray())
+                    {
+                        if (rt.ValueKind == JsonValueKind.String)
+                            resourceTypes.Add(rt.GetString());
+                    }
+                }
+
+                var rule = new NetworkRule
+                {
+                    Regex = regex,
+                    ThirdPartyOnly = thirdPartyOnly,
+                    ResourceTypes = resourceTypes,
+                    IfDomains = ifDomains,
+                    UnlessDomains = unlessDomains,
+                };
+
+                if (actionType == "ignore-previous-rules") snap.AllowRules.Add(rule);
+                else snap.BlockRules.Add(rule);
+            }
+        }
+
+        public AdGuardRedirect MatchRedirect(string url, string pageUrl, CoreWebView2WebResourceContext context)
+        {
+            if (string.IsNullOrEmpty(url) || context == CoreWebView2WebResourceContext.Document) return null;
+            var snap = _snapshot;
+            if (snap == null || snap.Redirects.Count == 0) return null;
+
+            var pageHost = ExtractHost(pageUrl);
+            for (int i = 0; i < snap.Redirects.Count; i++)
+            {
+                var r = snap.Redirects[i];
+                if (r.IfDomains != null && (pageHost == null || !MatchesAnyDomain(pageHost, r.IfDomains))) continue;
+                if (r.Regex.IsMatch(url))
+                {
+                    return new AdGuardRedirect
+                    {
+                        ContentType = r.ContentType,
+                        Body = r.Body,
+                    };
+                }
+            }
+            return null;
         }
 
         public bool ShouldBlock(string url, string pageUrl, CoreWebView2WebResourceContext context)
         {
             if (context == CoreWebView2WebResourceContext.Document) return false;
+            var snap = _snapshot;
+            if (snap == null) return false;
 
             var reqHost = ExtractHost(url);
             var pageHost = ExtractHost(pageUrl);
             bool isThirdParty = reqHost != null && pageHost != null && !SameSite(reqHost, pageHost);
             string mappedType = MapResourceContext(context);
 
-            for (int i = 0; i < _allowRules.Count; i++)
+            for (int i = 0; i < snap.AllowRules.Count; i++)
             {
-                if (MatchesRule(_allowRules[i], url, pageHost, isThirdParty, mappedType)) return false;
+                if (MatchesRule(snap.AllowRules[i], url, pageHost, isThirdParty, mappedType)) return false;
             }
-            for (int i = 0; i < _blockRules.Count; i++)
+            for (int i = 0; i < snap.BlockRules.Count; i++)
             {
-                if (MatchesRule(_blockRules[i], url, pageHost, isThirdParty, mappedType)) return true;
+                if (MatchesRule(snap.BlockRules[i], url, pageHost, isThirdParty, mappedType)) return true;
             }
             return false;
         }
 
-        public AdGuardRedirect MatchRedirect(string url, string pageUrl, CoreWebView2WebResourceContext context)
-        {
-            if (string.IsNullOrEmpty(url) || context == CoreWebView2WebResourceContext.Document) return null;
-
-            var pageHost = ExtractHost(pageUrl);
-            bool isImaHost = pageHost != null && MatchesAnyDomain(pageHost, ImaStubHosts);
-
-            if (isImaHost && !string.IsNullOrEmpty(ImaStub) && Ima3ScriptRegex.IsMatch(url))
-            {
-                return new AdGuardRedirect
-                {
-                    ContentType = "application/javascript; charset=utf-8",
-                    Body = ImaStub,
-                };
-            }
-
-            if (GptScriptRegex.IsMatch(url))
-            {
-                return new AdGuardRedirect
-                {
-                    ContentType = "application/javascript; charset=utf-8",
-                    Body = GptStubJs,
-                };
-            }
-
-            if (AdsByGoogleRegex.IsMatch(url))
-            {
-                return new AdGuardRedirect
-                {
-                    ContentType = "application/javascript; charset=utf-8",
-                    Body = AdsByGoogleStubJs,
-                };
-            }
-
-            if (VastTagRegex.IsMatch(url))
-            {
-                return new AdGuardRedirect
-                {
-                    ContentType = "application/xml; charset=utf-8",
-                    Body = EmptyVastXml,
-                };
-            }
-
-            return null;
-        }
-
         public string BuildDocumentStartScript()
         {
+            var snap = _snapshot;
             var sb = new StringBuilder();
             sb.AppendLine("(() => {");
             sb.AppendLine("  const host = (location.hostname || '').toLowerCase();");
             sb.AppendLine("  const matchHost = (domains) => !domains || domains.some((d) => host === d || host.endsWith('.' + d));");
 
-            if (_cosmeticRules.Count > 0)
+            if (snap != null && snap.CosmeticRules.Count > 0)
             {
                 var rulesJson = new List<object>();
-                foreach (var rule in _cosmeticRules)
+                foreach (var rule in snap.CosmeticRules)
                 {
                     rulesJson.Add(new
                     {
@@ -270,10 +428,10 @@ namespace Streamy
                 sb.AppendLine("  }");
             }
 
-            if (!string.IsNullOrEmpty(Scriptlets))
+            if (snap != null && !string.IsNullOrEmpty(snap.Scriptlets))
             {
                 sb.AppendLine("  try {");
-                sb.AppendLine(Scriptlets);
+                sb.AppendLine(snap.Scriptlets);
                 sb.AppendLine("  } catch (_) {}");
             }
 
@@ -283,9 +441,9 @@ namespace Streamy
 
         public string BuildNetflixSeekScript()
         {
-            if (string.IsNullOrEmpty(NetflixSeek)) return null;
+            if (string.IsNullOrEmpty(_netflixSeek)) return null;
             return "(() => { const h = (location.hostname || '').toLowerCase(); if (h === 'netflix.com' || h.endsWith('.netflix.com')) {\n"
-                + NetflixSeek
+                + _netflixSeek
                 + "\n} })();";
         }
 
@@ -294,12 +452,13 @@ namespace Streamy
             if (rule.ThirdPartyOnly && !isThirdParty) return false;
             if (rule.ResourceTypes != null && (mappedType == null || !rule.ResourceTypes.Contains(mappedType))) return false;
             if (rule.IfDomains != null && (pageHost == null || !MatchesAnyDomain(pageHost, rule.IfDomains))) return false;
+            if (rule.UnlessDomains != null && pageHost != null && MatchesAnyDomain(pageHost, rule.UnlessDomains)) return false;
             return rule.Regex.IsMatch(url);
         }
 
-        private static string[] ParseDomains(JsonElement trigger)
+        private static string[] ParseDomainList(JsonElement trigger, string propName)
         {
-            if (!trigger.TryGetProperty("if-domain", out var arr) || arr.ValueKind != JsonValueKind.Array)
+            if (!trigger.TryGetProperty(propName, out var arr) || arr.ValueKind != JsonValueKind.Array)
                 return null;
             var list = new List<string>();
             foreach (var item in arr.EnumerateArray())

@@ -27,6 +27,7 @@ type Config struct {
 	TURNURLs                 []string
 	TURNUsername             string
 	TURNCredential           string
+	AdGuardDir               string // Optional directory overriding embedded AdGuard rules/stubs/scriptlets
 }
 
 func Load() Config {
@@ -75,6 +76,7 @@ func Load() Config {
 		TURNURLs:                 turnURLs,
 		TURNUsername:             strings.TrimSpace(os.Getenv("TURN_USERNAME")),
 		TURNCredential:           strings.TrimSpace(os.Getenv("TURN_CREDENTIAL")),
+		AdGuardDir:               strings.TrimSpace(os.Getenv("ADGUARD_DIR")),
 	}
 }
 
