@@ -1,6 +1,8 @@
 package adguard
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"embed"
@@ -21,7 +23,7 @@ var embeddedAssets embed.FS
 
 const (
 	bundleSchemaVersion   = 1
-	maxDynamicDomainRules = 25000
+	maxDynamicDomainRules = 2500
 	refreshInterval       = 12 * time.Hour
 )
 
@@ -90,12 +92,13 @@ type Service struct {
 	overrideDir string
 	client      *http.Client
 
-	mu           sync.RWMutex
-	payload      []byte
-	etag         string
-	lastRefresh  time.Time
-	refreshing   bool
-	filterTexts  []string
+	mu          sync.RWMutex
+	payload     []byte
+	gzipPayload []byte
+	etag        string
+	lastRefresh time.Time
+	refreshing  bool
+	filterTexts []string
 }
 
 func NewService(overrideDir string) *Service {
@@ -113,6 +116,7 @@ func (s *Service) ServeBundle(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.RLock()
 	payload := s.payload
+	gzipPayload := s.gzipPayload
 	etag := s.etag
 	s.mu.RUnlock()
 
@@ -124,9 +128,16 @@ func (s *Service) ServeBundle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	w.Header().Set("ETag", etag)
+	w.Header().Add("Vary", "Accept-Encoding")
 
 	if match := strings.TrimSpace(r.Header.Get("If-None-Match")); match != "" && match == etag {
 		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if len(gzipPayload) > 0 && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(gzipPayload)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -236,6 +247,12 @@ func (s *Service) rebuildLocked(filterTexts []string) {
 	if err != nil {
 		log.Printf("adguard: marshal bundle failed: %v", err)
 		return
+	}
+	var gzBuf bytes.Buffer
+	if gw, gzErr := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression); gzErr == nil {
+		if _, wErr := gw.Write(encoded); wErr == nil && gw.Close() == nil {
+			s.gzipPayload = gzBuf.Bytes()
+		}
 	}
 	s.payload = encoded
 	s.etag = etag
