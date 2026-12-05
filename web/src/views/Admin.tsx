@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Activity, Download, Globe, Lock, RefreshCw, ShieldAlert, Tv, Users } from "lucide-react";
 import { session, signIn } from "../lib/auth";
-import { client } from "../lib/client";
+import { api, client } from "../lib/client";
 import { useTitle } from "../lib/hooks";
 import { useStore } from "../lib/store";
 
@@ -106,7 +106,7 @@ export function Admin() {
     setLoading(true);
     setError(null);
     try {
-      const res = (await client.mutation("admin:analytics" as any, {})) as AnalyticsPayload;
+      const res = (await client.mutation(api.admin.analytics, {})) as AnalyticsPayload;
       setData(res);
     } catch (err: any) {
       setData(null);

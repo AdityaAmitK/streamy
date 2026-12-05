@@ -46,6 +46,7 @@ export const api = {
   sync: { changes: q<SyncChange[]>("sync:changes"), push: m<null>("sync:push") },
   devices: { register: m("devices:register"), list: q<Device[]>("devices:list"), remove: m("devices:remove") },
   play: { send: m<null>("play:send"), pending: q<PlayRequest[]>("play:pending"), done: m("play:done") },
+  admin: { analytics: m("admin:analytics") },
 };
 
 export class ApiError extends Error {
