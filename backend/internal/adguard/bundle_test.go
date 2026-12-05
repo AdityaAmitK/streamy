@@ -47,6 +47,21 @@ func TestServeBundleAndETag(t *testing.T) {
 		t.Fatal("expected Scriptlets to include __streamyAdGuardInstalled")
 	}
 
+	// WebKit WKContentRuleList rejects disjunctions ('|') in url-filter regexes.
+	for i, raw := range bundle.Rules {
+		var entry struct {
+			Trigger struct {
+				URLFilter string `json:"url-filter"`
+			} `json:"trigger"`
+		}
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			t.Fatalf("rule %d unmarshal: %v", i, err)
+		}
+		if strings.Contains(entry.Trigger.URLFilter, "|") {
+			t.Fatalf("rule %d contains unsupported WebKit disjunction '|': %s", i, entry.Trigger.URLFilter)
+		}
+	}
+
 	// Second request with If-None-Match should return 304.
 	rec2 := httptest.NewRecorder()
 	req2 := httptest.NewRequest(http.MethodGet, "/v1/adguard/bundle", nil)

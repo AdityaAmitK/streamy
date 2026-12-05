@@ -357,7 +357,7 @@ func BuildMergedRules(baseJSON []byte, filterTexts []string) []json.RawMessage {
 
 			escaped := strings.ReplaceAll(domain, ".", `\.`)
 			trigger := map[string]any{
-				"url-filter":    `^https?://([a-z0-9-]+\.)?` + escaped + `(/|$)`,
+				"url-filter":    `^https?://([^:/]+\.)?` + escaped + `[:/?#]`,
 				"unless-domain": streamingUnlessDomains,
 			}
 			if suffix != "$all" {
