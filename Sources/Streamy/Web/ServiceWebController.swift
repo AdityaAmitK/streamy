@@ -69,7 +69,7 @@ final class ServiceWebController {
     @ObservationIgnored private var restoreURL: URL?
     @ObservationIgnored private var storedWebView: WKWebView?
     @ObservationIgnored private var adGuardSetup: Task<Void, Never>?
-    @ObservationIgnored private var adGuardObserver: NSObjectProtocol?
+    @ObservationIgnored private var adGuardObserverTask: Task<Void, Never>?
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private let delegate: ServiceWebDelegate
@@ -116,21 +116,16 @@ final class ServiceWebController {
             self.pageArtwork = nil; self.video = VideoState()
             self.onVideoUpdate(self.service, self.video)
         }
-        self.adGuardObserver = NotificationCenter.default.addObserver(
-            forName: AdGuardBlocker.changed,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+        self.adGuardObserverTask = Task { @MainActor [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: AdGuardBlocker.changed) {
+                guard !Task.isCancelled else { break }
                 self?.reapplyAdGuard()
             }
         }
     }
 
     deinit {
-        if let adGuardObserver {
-            NotificationCenter.default.removeObserver(adGuardObserver)
-        }
+        adGuardObserverTask?.cancel()
     }
 
     private func reapplyAdGuard() {
