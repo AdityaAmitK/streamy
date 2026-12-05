@@ -306,6 +306,11 @@ final class WatchPartyStore {
     @ObservationIgnored private var lastOpenedMediaURL: String?
     @ObservationIgnored private var suppressLocalBroadcastUntil: Date = .distantPast
     @ObservationIgnored private var suppressedEchoPlaying: Bool?
+    @ObservationIgnored private var lastIntentSerialBySource: [String: Int] = [:]
+    @ObservationIgnored private var lastPendingApplyDispatchAt: Date = .distantPast
+    @ObservationIgnored private var lastDriftSeekAt: Date = .distantPast
+    @ObservationIgnored private var lastPlayPauseReconcileAt: Date = .distantPast
+    @ObservationIgnored private var lastReportedIsLive = false
     private static let playbackSuppressionDuration: TimeInterval = 1.4
     private static let playbackSequenceKey = "watchPartyPlaybackSequence"
     @ObservationIgnored private var playbackSequence = UserDefaults.standard.integer(forKey: playbackSequenceKey)
@@ -675,6 +680,7 @@ final class WatchPartyStore {
         knownContentDuration = nil
         lastAdvancedQueueItemID = nil
         hadMatchingPartyPlayback = false
+        lastIntentSerialBySource.removeAll()
         clearReportedPlayback()
         clockSamples.removeAll()
     }
@@ -789,6 +795,7 @@ final class WatchPartyStore {
             lastAppliedVersion = -1
             pendingApplyPartyVersion = nil
             lastAdvancedQueueItemID = nil
+            lastIntentSerialBySource.removeAll()
             startSubscriptions(code: reply.code)
             startSavedRoomsSubscription()
         } catch {
@@ -835,6 +842,7 @@ final class WatchPartyStore {
             lastAppliedVersion = -1
             pendingApplyPartyVersion = nil
             lastAdvancedQueueItemID = nil
+            lastIntentSerialBySource.removeAll()
             startSubscriptions(code: reply.code)
             startSavedRoomsSubscription()
         } catch {
@@ -1154,6 +1162,9 @@ final class WatchPartyStore {
                 }
             } else {
                 suppressLocalBroadcastUntil = .distantPast
+                suppressedEchoPlaying = nil
+                pendingApplyPartyVersion = currentParty.stateVersion
+                pendingApplySince = Date()
                 if applyLocally { self.error = "Playback was updated by someone else. Try again." }
             }
             return reply.applied != false
@@ -1173,7 +1184,19 @@ final class WatchPartyStore {
     }
 
     /// Called by Mac/iOS video controllers as playback progresses; updates telemetry and pushes user-driven state changes.
-    func reportLocalPlayback(url: URL?, title: String? = nil, playing: Bool, position: Double, duration: Double = 0, isAd: Bool = false, buffering: Bool = false, sourceID: String? = nil) {
+    func reportLocalPlayback(url: URL?, title: String? = nil, playing: Bool, position: Double, duration: Double = 0, isAd: Bool = false, buffering: Bool = false, isLive: Bool = false, intentSerial: Int? = nil, sourceID: String? = nil) {
+        // Always update the intent baseline first (before early returns) so stale pre-join/ad/off-page
+        // increments can never leak into the first post-join or post-ad report.
+        let intentKey = sourceID ?? "default"
+        let hasExplicitIntent: Bool
+        if let intentSerial {
+            let prev = lastIntentSerialBySource[intentKey]
+            lastIntentSerialBySource[intentKey] = intentSerial
+            hasExplicitIntent = prev != nil && intentSerial > prev!
+        } else {
+            hasExplicitIntent = false
+        }
+
         guard let party, party.isActive else { return }
 
         let roomNetflixTitleID = Self.netflixTitleID(from: URL(string: party.mediaUrl), kinds: ["title"])
@@ -1234,39 +1257,41 @@ final class WatchPartyStore {
         lastReportedAt = Date()
         lastReportedPlaying = playing
         lastReportedDuration = duration
+        lastReportedIsLive = isLive
+
         if let episodeID = Self.watchEpisodeID(url, service: party.resolvedService) {
             let nearEnd = playing && position.isFinite && duration.isFinite && duration > 60 &&
                 position / duration >= 0.85 && duration - position <= max(180, 0.1 * duration)
             recentEpisodeEnd = nearEnd ? (episodeID, lastReportedAt, sourceID) : nil
         }
-        guard !buffering else { return }
+        guard !buffering || hasExplicitIntent else { return }
 
-        // If a remote update arrived before the player finished loading, apply it now that video is ready.
-        if let pendingVersion = pendingApplyPartyVersion, pendingVersion == party.stateVersion {
-            if dispatchApplyPlayback(playing: party.isPlaying, positionSec: expectedPositionSec(), playbackRate: party.playbackRate) {
-                lastAppliedVersion = max(lastAppliedVersion, pendingVersion)
-                pendingApplyPartyVersion = nil
-                suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
-                suppressedEchoPlaying = party.isPlaying
-                return
-            }
-            // While waiting for the player to become seekable (< 10s), suppress controller broadcasts so pre-load position≈0 never resets the party.
-            if Date().timeIntervalSince(pendingApplySince) < 10.0 {
-                return
-            }
+        let expected = expectedPositionSec()
+
+        // A verified user action (Play/Pause/Seek) always takes precedence over a pending remote apply.
+        if hasExplicitIntent {
             pendingApplyPartyVersion = nil
-        }
-
-        guard canControlPlayback else { return }
-        if Date() < suppressLocalBroadcastUntil {
-            // Only suppress echoes of the same play/pause state we just applied or sent;
-            // never swallow a deliberate toggle to the opposite state (e.g. Play -> Pause within 1.4s).
-            if suppressedEchoPlaying == nil || playing == suppressedEchoPlaying {
-                return
-            }
             suppressLocalBroadcastUntil = .distantPast
             suppressedEchoPlaying = nil
         }
+
+        // If a remote update arrived before the player finished loading (or hasn't settled yet),
+        // keep applying it until the player confirms matching play/pause & position.
+        // After 10s, accept a play/pause match alone so a slightly different cut/duration never seeks forever.
+        if let pendingVersion = pendingApplyPartyVersion, pendingVersion == party.stateVersion {
+            let posMatches = isLive || abs(position - expected) <= 1.8
+            let timedOut = Date().timeIntervalSince(pendingApplySince) >= 10.0
+            if playing == party.isPlaying && (posMatches || timedOut) {
+                lastAppliedVersion = max(lastAppliedVersion, pendingVersion)
+                pendingApplyPartyVersion = nil
+            } else if Date().timeIntervalSince(lastPendingApplyDispatchAt) >= 1.2 {
+                lastPendingApplyDispatchAt = Date()
+                _ = dispatchApplyPlayback(playing: party.isPlaying, positionSec: expected, playbackRate: party.playbackRate)
+            }
+            return
+        }
+
+        guard canControlPlayback else { return }
 
         // Auto-advance to the next queued video when the current video finishes.
         if !playing, duration.isFinite, duration > 5, position.isFinite, duration - position <= 1.5,
@@ -1276,14 +1301,27 @@ final class WatchPartyStore {
             return
         }
 
-        let expected = expectedPositionSec()
+        // When the page reports `intentSerial`, ONLY broadcast on real user intent.
+        // Non-user changes (buffering stalls, join autoplay, remote command echoes) converge locally via reconcileDrift.
+        if intentSerial != nil {
+            guard hasExplicitIntent else { return }
+        } else {
+            if Date() < suppressLocalBroadcastUntil {
+                if suppressedEchoPlaying == nil || playing == suppressedEchoPlaying {
+                    return
+                }
+                suppressLocalBroadcastUntil = .distantPast
+                suppressedEchoPlaying = nil
+            }
+        }
+
         let playChanged = (playing != party.isPlaying)
-        let seekJumped = abs(position - expected) > 1.5
-        if playChanged || seekJumped {
+        let seekJumped = !isLive && abs(position - expected) > 1.2
+        if hasExplicitIntent || playChanged || seekJumped {
             Task {
                 await syncPlayback(
                     isPlaying: playing,
-                    positionSec: position,
+                    positionSec: isLive ? 0 : position,
                     playbackRate: party.playbackRate,
                     baseVersion: party.stateVersion
                 )
@@ -1497,17 +1535,27 @@ final class WatchPartyStore {
               let reportedPos = lastReportedPosition,
               let localPlaying = lastReportedPlaying,
               Date() >= suppressLocalBroadcastUntil else { return }
-        guard party.isPlaying && localPlaying else { return }
+
+        // Reconcile play/pause mismatches (at most once per 2s) so a peer never stays stuck in the wrong state.
+        if localPlaying != party.isPlaying {
+            guard Date().timeIntervalSince(lastPlayPauseReconcileAt) >= 2.0 else { return }
+            lastPlayPauseReconcileAt = Date()
+            _ = dispatchApplyPlayback(playing: party.isPlaying, positionSec: expectedPositionSec(), playbackRate: party.playbackRate)
+            return
+        }
+
+        // Never position-seek live streams (each peer has its own live-edge timeline).
+        guard party.isPlaying && localPlaying && !lastReportedIsLive else { return }
         // Player reports arrive about once a second; extrapolate to now at the room's rate.
         let sinceReport = Date().timeIntervalSince(lastReportedAt)
         guard sinceReport < 3 else { return }
         let localPos = reportedPos + max(0, sinceReport) * party.playbackRate
         let drift = expectedPositionSec() - localPos
 
-        if abs(drift) > 1.5 {
-            if dispatchApplyPlayback(playing: true, positionSec: expectedPositionSec(), playbackRate: party.playbackRate) {
-                suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
-            }
+        // Allow at most one corrective drift seek every 5s so a slow peer doesn't enter a seek-rebuffer loop.
+        if abs(drift) > 1.8 && Date().timeIntervalSince(lastDriftSeekAt) >= 5.0 {
+            lastDriftSeekAt = Date()
+            _ = dispatchApplyPlayback(playing: true, positionSec: expectedPositionSec(), playbackRate: party.playbackRate)
         }
     }
 
@@ -1587,6 +1635,7 @@ final class WatchPartyStore {
         if mediaChanged {
             lastAdvancedQueueItemID = nil
             hadMatchingPartyPlayback = false
+            lastIntentSerialBySource.removeAll()
         }
         disconnectedCode = nil
         if !reply.party.isActive {

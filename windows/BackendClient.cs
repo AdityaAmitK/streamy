@@ -221,6 +221,7 @@ namespace Streamy
                     return;
                 }
 
+                Interlocked.Increment(ref _sessionGeneration);
                 SaveSession(session);
                 try { await RpcAsync("users:register", new { }); } catch { }
                 tcs.TrySetResult(null);
@@ -231,8 +232,11 @@ namespace Streamy
             }
         }
 
+        private long _sessionGeneration;
+
         public void SignOut()
         {
+            Interlocked.Increment(ref _sessionGeneration);
             SaveSession(null);
         }
 
@@ -248,11 +252,16 @@ namespace Streamy
                 if (!IsTokenExpiring(_session.AccessToken)) return _session.AccessToken;
                 if (string.IsNullOrEmpty(_session.RefreshToken)) return _session.AccessToken;
 
+                var gen = Interlocked.Read(ref _sessionGeneration);
                 var body = JsonSerializer.Serialize(new { refreshToken = _session.RefreshToken });
                 var resp = await Http.PostAsync(
                     Routes.ApiBaseUrl + "/v1/auth/refresh",
                     new StringContent(body, Encoding.UTF8, "application/json"));
                 var text = await resp.Content.ReadAsStringAsync();
+                if (Interlocked.Read(ref _sessionGeneration) != gen)
+                {
+                    return _session?.AccessToken;
+                }
                 if (resp.StatusCode == HttpStatusCode.Unauthorized)
                 {
                     SaveSession(null);
@@ -263,6 +272,7 @@ namespace Streamy
                 var refreshed = JsonSerializer.Deserialize<StoredSession>(text, JsonOpts);
                 if (refreshed != null && !string.IsNullOrEmpty(refreshed.AccessToken))
                 {
+                    if (Interlocked.Read(ref _sessionGeneration) != gen) return _session?.AccessToken;
                     SaveSession(refreshed);
                     return refreshed.AccessToken;
                 }

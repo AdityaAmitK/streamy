@@ -334,6 +334,7 @@ func (p *Party) pauseAt(now int64) {
 	}
 	p.IsPlaying = false
 	p.UpdatedAt = now
+	p.UpdatedByPeerID = ""
 	p.StateVersion++
 }
 

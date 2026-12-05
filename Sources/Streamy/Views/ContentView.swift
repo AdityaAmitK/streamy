@@ -341,19 +341,14 @@ struct ContentView: View {
                     let controller = store.selectedController
                     guard controller.video.hasVideo,
                           WatchPartyStore.shared.matchesPartyMedia(controller.video.pageURL ?? controller.currentURL) else { return false }
-                    var seekDeferred = false
-                    if abs(controller.video.position - position) > 1.5 {
-                        if controller.video.seekableEnd != nil {
-                            store.playbackCommand("position", value: position)
-                        } else if !controller.video.isLive {
-                            // Keep VOD seek pending until seekable range loads, while still applying play/pause/rate below.
-                            seekDeferred = true
-                        }
-                    }
-                    if rate > 0 {
-                        store.playbackCommand("rate", value: rate)
-                    }
-                    store.playbackCommand(playing ? "play" : "pause")
+                    let needsSeek = !controller.video.isLive && abs(controller.video.position - position) > 1.2
+                    let seekDeferred = needsSeek && controller.video.seekableEnd == nil
+                    store.syncWatchPartyPlayback(
+                        playing: playing,
+                        position: position,
+                        rate: rate > 0 ? rate : 1.0,
+                        isLive: controller.video.isLive
+                    )
                     return !seekDeferred
                 }
             )

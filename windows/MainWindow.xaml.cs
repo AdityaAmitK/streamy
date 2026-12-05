@@ -2094,10 +2094,13 @@ namespace Streamy
                     var frameId = root.TryGetProperty("frameId", out var fid) && fid.ValueKind == JsonValueKind.String ? fid.GetString() : null;
                     var pageTitle = root.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : core.DocumentTitle;
                     var type = st.TryGetProperty("type", out var tp) ? tp.GetString() : null;
+                    if (type == "SYNC_RESULT") return;
                     var hasVideo = st.TryGetProperty("hasVideo", out var hv) && hv.ValueKind == JsonValueKind.True;
                     var ready = st.TryGetProperty("ready", out var rdy) && rdy.ValueKind == JsonValueKind.True;
                     var pos = st.TryGetProperty("currentTime", out var ct) && ct.TryGetDouble(out var ctv) ? ctv : 0;
                     var dur = st.TryGetProperty("duration", out var d) && d.TryGetDouble(out var dv) ? dv : 0;
+                    var isLive = st.TryGetProperty("isLive", out var lv) && lv.ValueKind == JsonValueKind.True;
+                    var buffering = st.TryGetProperty("buffering", out var bf) && bf.ValueKind == JsonValueKind.True;
                     var paused = !st.TryGetProperty("paused", out var p) || p.ValueKind != JsonValueKind.False;
                     var muted = st.TryGetProperty("muted", out var mt) && mt.ValueKind == JsonValueKind.True;
                     var zoom = st.TryGetProperty("zoomToFill", out var zm) && zm.ValueKind == JsonValueKind.True;
@@ -2120,13 +2123,13 @@ namespace Streamy
 
                     if (!ad && _party.IsInParty)
                     {
-                        if (type == "MEDIA_EVENT")
+                        if (type == "MEDIA_EVENT" && ready && _party.MatchesCurrentMedia(pageUrl))
                         {
-                            _ = _party.BroadcastLocalPlaybackAsync(!paused, pos, rate);
+                            _ = _party.BroadcastLocalPlaybackAsync(!paused, isLive ? 0 : pos, rate);
                         }
-                        else if (ready)
+                        else if (ready && !buffering)
                         {
-                            _party.OnPlayerReady(pageUrl, pos, !paused, dur, Routes.CleanTitle(pageTitle, src));
+                            _party.OnPlayerReady(pageUrl, pos, !paused, dur, Routes.CleanTitle(pageTitle, src), isLive);
                         }
                     }
                     WriteDiagnosticsIfDue();

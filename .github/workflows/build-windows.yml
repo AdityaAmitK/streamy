@@ -2,10 +2,6 @@ name: Build Streamy for Windows
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
-      - 'windows-v*'
 
 permissions:
   contents: read
@@ -39,7 +35,7 @@ jobs:
           }
           & $makensis installer\streamy.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path publish\* -DestinationPath release\Streamy-0.12.0-portable.zip -Force
+          Compress-Archive -Path publish\* -DestinationPath release\Streamy-0.12.1-portable.zip -Force
           Get-ChildItem release | Format-Table Name, @{Name="MB";Expression={[math]::Round($_.Length / 1MB, 2)}}
       - uses: actions/upload-artifact@v4
         with:

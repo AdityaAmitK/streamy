@@ -40,11 +40,18 @@ namespace Streamy
   const hasNetflixSeek = location.hostname === 'netflix.com' || location.hostname.endsWith('.netflix.com');
   let zoomToFill = false;
   let video;
+  let pinnedHref = '';
   let waiting = false;
   let wasAd = false;
   let suppressSeekBounceUntil = 0;
+  let lastLocalIntentUntil = 0;
+  let lastTrustedInputAt = 0;
+  let mediaChangedAt = performance.now();
   const remote = new Map();
   const events = new Map([['play', 'play'], ['pause', 'pause'], ['seeked', 'seek'], ['ratechange', 'rate']]);
+  for (const ev of ['pointerdown', 'keydown']) {
+    window.addEventListener(ev, (e) => { if (e.isTrusted) lastTrustedInputAt = performance.now(); }, true);
+  }
 
   function collectVideos(root, out) {
     if (!root) return;
@@ -56,21 +63,42 @@ namespace Streamy
     }
   }
 
+  function isElementVisible(element) {
+    const r = element.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.right <= 0) return false;
+    if (element.checkVisibility && !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    return true;
+  }
+
   function findVideo() {
     const all = [];
     collectVideos(document, all);
-    const videos = all.filter((element) => element.isConnected && element.readyState > 0);
+    const videos = all.filter((element) => element.isConnected && element.readyState > 0 && isElementVisible(element));
+    // Invalidate pinned video on SPA URL change so navigating to a new episode/video picks up the new player.
+    if (pinnedHref !== location.href) {
+      video = undefined;
+      pinnedHref = location.href;
+      mediaChangedAt = performance.now();
+    }
+    // Keep the pinned main content video when it is still connected and visible so pausing it
+    // never causes a secondary playing video/preview to steal focus and drop the pause event.
+    if (video && video.isConnected && video.readyState > 0 && isElementVisible(video)) {
+      const r = video.getBoundingClientRect();
+      if (r.width * r.height >= 40000) return video;
+    }
     const score = (element) => {
       const rect = element.getBoundingClientRect();
       const area = Math.max(0, rect.width) * Math.max(0, rect.height);
       const longContent = Number.isFinite(element.duration) && element.duration > 30 ? 1e7 : 0;
-      const playing = !element.paused ? 1e6 : 0;
-      return longContent + playing + area;
+      const liveContent = element.duration === Infinity ? 1e7 : 0;
+      const playing = !element.paused ? 1e5 : 0;
+      return longContent + liveContent + area + playing;
     };
     const next = videos.sort((left, right) => score(right) - score(left))[0];
     if (next !== video) {
       remote.clear();
       waiting = false;
+      mediaChangedAt = performance.now();
       if (next && zoomToFill) next.style.objectFit = 'cover';
     }
     video = next;
@@ -90,6 +118,10 @@ namespace Streamy
     // Subframes only report when they actually own a video element so they don't overwrite the top frame's state.
     if (!isTop && !target) return;
     const ad = isAdPlaying();
+    const isLive = !!target && (target.duration === Infinity ||
+      ((location.hostname === 'hotstar.com' || location.hostname.endsWith('.hotstar.com') ||
+        location.hostname === 'jiohotstar.com' || location.hostname.endsWith('.jiohotstar.com')) &&
+       location.pathname.endsWith('/live/watch')));
     const duration = target && Number.isFinite(target.duration) ? target.duration : 0;
     if (ad || ad !== wasAd) {
       action = undefined;
@@ -106,13 +138,21 @@ namespace Streamy
     if ((action === 'play' || action === 'pause') && performance.now() < suppressSeekBounceUntil) {
       action = undefined;
     }
+    // Only emit MEDIA_EVENT for genuine user-activated actions or native WPF local toolbar/shortcut commands.
+    const nowPerf = performance.now();
+    const isLocalToolbar = nowPerf <= lastLocalIntentUntil;
+    const isRecentTrustedInput = (nowPerf - lastTrustedInputAt <= 1200) && (nowPerf - mediaChangedAt > 1800);
+    if (action && !isLocalToolbar && !isRecentTrustedInput) {
+      action = undefined;
+    }
     sendState({
       type: action ? 'MEDIA_EVENT' : 'PLAYER_STATE',
       event: action,
       hasVideo: !!target,
-      ready: !!target && !ad && duration > 0 && target.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA,
+      ready: !!target && !ad && (duration > 0 || isLive) && target.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA,
       currentTime: target?.currentTime ?? 0,
       duration,
+      isLive,
       paused: target?.paused ?? true,
       muted: target?.muted ?? false,
       playbackRate: target?.playbackRate ?? 1,
@@ -171,18 +211,37 @@ namespace Streamy
         return result(true);
       }
       if (isAdPlaying()) return result(false, 'ad_playing');
-      if (action === 'play' && target.paused) {
+      if (isLocal && (action === 'play' || action === 'pause' || action === 'seek' || action === 'rate')) {
+        lastLocalIntentUntil = performance.now() + 1200;
+      }
+      const ytPlayer = document.getElementById('movie_player');
+      const isLiveNow = target.duration === Infinity ||
+        ((location.hostname === 'hotstar.com' || location.hostname.endsWith('.hotstar.com') ||
+          location.hostname === 'jiohotstar.com' || location.hostname.endsWith('.jiohotstar.com')) &&
+         location.pathname.endsWith('/live/watch'));
+      if (action === 'play') {
         expect();
-        await target.play();
-      } else if (action === 'pause' && !target.paused) {
+        if (ytPlayer && typeof ytPlayer.playVideo === 'function') ytPlayer.playVideo();
+        else if (target.paused) await target.play();
+      } else if (action === 'pause') {
         expect();
-        target.pause();
+        if (ytPlayer && typeof ytPlayer.pauseVideo === 'function') ytPlayer.pauseVideo();
+        else target.pause();
       } else if (action === 'seek' && value !== undefined) {
-        const seconds = Number.isFinite(target.duration) ? Math.min(Math.max(0, value), target.duration) : Math.max(0, value);
+        if (isLiveNow && !isLocal) return result(true);
+        let minS = 0;
+        let maxS = Number.isFinite(target.duration) ? target.duration : Math.max(0, value);
+        if (target.seekable && target.seekable.length > 0) {
+          minS = target.seekable.start(0);
+          maxS = target.seekable.end(target.seekable.length - 1);
+        }
+        const seconds = Math.min(Math.max(minS, value), maxS);
         if (Math.abs(target.currentTime - seconds) < 0.001) return result(true);
         if (!isLocal) suppressSeekBounceUntil = performance.now() + 750;
         expect(seconds);
-        if (hasNetflixSeek) {
+        if (ytPlayer && typeof ytPlayer.seekTo === 'function') {
+          ytPlayer.seekTo(seconds, true);
+        } else if (hasNetflixSeek) {
           if (commandId !== undefined) {
             const listener = new AbortController();
             const timeout = setTimeout(() => {

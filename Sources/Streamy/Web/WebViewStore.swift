@@ -473,6 +473,11 @@ final class WebViewStore {
         selectedController.command(action, value: value)
     }
 
+    func syncWatchPartyPlayback(playing: Bool, position: Double, rate: Double, isLive: Bool) {
+        if playing { selectedController.setSuspended(false) }
+        selectedController.syncPlayback(playing: playing, position: position, rate: rate, isLive: isLive)
+    }
+
     /// Library pages hide WebKit sources, so they are suspended; the player window stays on screen and keeps playing.
     private func pauseForLibrary() {
         musicMode = false
@@ -624,6 +629,8 @@ final class WebViewStore {
                     duration: state.duration,
                     isAd: state.isAd,
                     buffering: state.waiting,
+                    isLive: state.isLive,
+                    intentSerial: state.intentSerial,
                     sourceID: watchPartySourceID
                 )
             } else {

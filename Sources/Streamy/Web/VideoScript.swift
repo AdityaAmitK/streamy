@@ -42,6 +42,49 @@ enum VideoScript {
       wrap(Element.prototype, 'webkitRequestFullScreen');
       wrap(HTMLVideoElement.prototype, 'webkitEnterFullscreen');
       wrap(HTMLVideoElement.prototype, 'webkitEnterFullScreen');
+
+      // Page-world native player bridge for Netflix Cadmium & YouTube #movie_player.
+      document.addEventListener('streamy-native-sync', event => {
+        const detail = event?.detail;
+        if (!detail || !detail.action) return;
+        let handled = false;
+        try {
+          const vp = window.netflix?.appContext?.state?.playerApp?.getAPI?.()?.videoPlayer;
+          if (vp && typeof vp.getAllPlayerSessionIds === 'function') {
+            const ids = vp.getAllPlayerSessionIds() || [];
+            const id = ids.find(s => typeof s === 'string' && s.startsWith('watch')) || ids[0];
+            const player = id ? vp.getVideoPlayerBySessionId(id) : null;
+            if (player) {
+              if (detail.action === 'seek' && typeof player.seek === 'function') {
+                player.seek(Math.round(Math.max(0, detail.position || 0) * 1000));
+                handled = true;
+              } else if (detail.action === 'play' && typeof player.play === 'function') {
+                player.play();
+                handled = true;
+              } else if (detail.action === 'pause' && typeof player.pause === 'function') {
+                player.pause();
+                handled = true;
+              }
+            }
+          }
+          if (!handled) {
+            const yt = document.getElementById('movie_player');
+            if (yt) {
+              if (detail.action === 'seek' && typeof yt.seekTo === 'function') {
+                yt.seekTo(Math.max(0, detail.position || 0), true);
+                handled = true;
+              } else if (detail.action === 'play' && typeof yt.playVideo === 'function') {
+                yt.playVideo();
+                handled = true;
+              } else if (detail.action === 'pause' && typeof yt.pauseVideo === 'function') {
+                yt.pauseVideo();
+                handled = true;
+              }
+            }
+          }
+        } catch (_) {}
+        if (handled) document.documentElement.setAttribute('data-streamy-native-handled', '1');
+      });
     })();
     """#
 
@@ -296,6 +339,7 @@ enum VideoScript {
           canPictureInPicture: !!video && (!!document.pictureInPictureEnabled || !!video.webkitSupportsPresentationMode?.('picture-in-picture')),
           pictureInPicture: !!document.pictureInPictureElement || video?.webkitPresentationMode === 'picture-in-picture',
           hasCaptions: tracks.length > 0, captionsEnabled: tracks.some(t => t.mode === 'showing'), artwork,
+          intentSerial,
 
         };
       }
@@ -328,7 +372,7 @@ enum VideoScript {
         updateInlineFill();
         if (config.isolate && !isolatingFrame && (!primary !== !root.hasAttribute('data-streamy-isolate') || (primary && !isolatedAncestors.length))) updateIsolation();
         const nextKey = primary ? location.href + '|' + primary.currentSrc : '';
-        if (mediaKey !== nextKey) { mediaKey = nextKey; mediaIsLive = false; stalls = 0; waiting = false; }
+        if (mediaKey !== nextKey) { mediaKey = nextKey; mediaChangedAt = Date.now(); mediaIsLive = false; stalls = 0; waiting = false; }
         scheduleReport();
       }
 
@@ -350,8 +394,65 @@ enum VideoScript {
         scan();
       }
 
+      let applyingSync = 0;
+      let intentSerial = 0;
+      let lastTrustedInputAt = 0;
+      let mediaChangedAt = Date.now();
+      for (const ev of ['pointerdown', 'keydown']) {
+        window.addEventListener(ev, e => { if (e.isTrusted) lastTrustedInputAt = Date.now(); }, true);
+      }
+
+      function nativeAction(action, position) {
+        try {
+          document.documentElement.removeAttribute('data-streamy-native-handled');
+          document.dispatchEvent(new CustomEvent('streamy-native-sync', { detail: { action, position } }));
+          const ok = document.documentElement.getAttribute('data-streamy-native-handled') === '1';
+          document.documentElement.removeAttribute('data-streamy-native-handled');
+          return ok;
+        } catch (_) {
+          return false;
+        }
+      }
+
+      async function sync(payload) {
+        if (!primary || !payload) return { ok: false };
+        applyingSync++;
+        try {
+          const wantPlaying = !!payload.playing;
+          const wantPos = Number(payload.position);
+          const wantRate = Number(payload.rate);
+          const isLive = !!payload.isLive || mediaIsLive;
+
+          if (Number.isFinite(wantRate) && wantRate >= 0.25 && wantRate <= 4 && Math.abs(primary.playbackRate - wantRate) > 0.01) {
+            primary.playbackRate = wantRate;
+          }
+          if (!isLive && Number.isFinite(wantPos) && wantPos >= 0 && Math.abs(primary.currentTime - wantPos) > 1.2) {
+            if (!nativeAction('seek', wantPos)) {
+              if (primary.seekable.length) {
+                const end = primary.seekable.end(primary.seekable.length - 1);
+                primary.currentTime = Math.min(end, Math.max(primary.seekable.start(0), wantPos));
+              }
+            }
+          }
+          if (wantPlaying) {
+            if (!nativeAction('play', 0)) {
+              try { await primary.play(); } catch (_) {}
+            }
+          } else {
+            if (!nativeAction('pause', 0)) {
+              primary.pause();
+            }
+          }
+          report();
+          return { ok: true, playing: !primary.paused && !primary.ended, position: primary.currentTime };
+        } finally {
+          setTimeout(() => { applyingSync = Math.max(0, applyingSync - 1); }, 400);
+        }
+      }
+
       async function command(action, value) {
         if (!primary && action !== 'exitFullscreen') return 'No accessible video was found. Use the service’s player controls.';
+        const isUserPlayback = ['toggle', 'play', 'pause', 'seek', 'position', 'live', 'rate'].includes(action);
         try {
           switch (action) {
             case 'toggle': if (primary.paused) await primary.play(); else primary.pause(); break;
@@ -362,7 +463,8 @@ enum VideoScript {
               const target = action === 'seek' ? primary.currentTime + value : value;
               if (!primary.seekable.length) return 'This video cannot be seeked yet.';
               const end = primary.seekable.end(primary.seekable.length - 1);
-              primary.currentTime = Math.min(end, Math.max(primary.seekable.start(0), target));
+              const clamped = Math.min(end, Math.max(primary.seekable.start(0), target));
+              if (!nativeAction('seek', clamped)) primary.currentTime = clamped;
               break;
             }
             case 'live':
@@ -374,7 +476,7 @@ enum VideoScript {
               break;
             case 'volume': primary.volume = Math.min(1, Math.max(0, value)); primary.muted = false; break;
             case 'mute': primary.muted = !primary.muted; break;
-            case 'rate': primary.playbackRate = Math.min(2, Math.max(0.5, value || 1)); break;
+            case 'rate': primary.playbackRate = Math.min(4, Math.max(0.25, value || 1)); break;
             case 'captions': {
               const tracks = Array.from(primary.textTracks).filter(t => ['captions', 'subtitles'].includes(t.kind));
               if (!tracks.length) return 'Captions are controlled by this service’s player.';
@@ -399,6 +501,7 @@ enum VideoScript {
               break;
             default: return 'Unsupported playback action.';
           }
+          if (isUserPlayback) intentSerial++;
           report();
           return null;
         } catch (_) {
@@ -415,7 +518,20 @@ enum VideoScript {
         if (!waiting && !primary.seeking) stalls++;
         waiting = true; report();
       }, true);
-      for (const event of ['playing', 'canplay', 'pause', 'ended']) document.addEventListener(event, e => {
+      for (const event of ['play', 'pause', 'seeking']) document.addEventListener(event, e => {
+        if (e.target !== primary) return;
+        const inNativeChrome = document.pictureInPictureElement === primary ||
+          primary.webkitPresentationMode === 'picture-in-picture' ||
+          primary.webkitPresentationMode === 'fullscreen';
+        const recentInput = Date.now() - lastTrustedInputAt <= 1200;
+        const settledAfterLoad = Date.now() - mediaChangedAt > 1800;
+        if (applyingSync === 0 && (inNativeChrome || (recentInput && settledAfterLoad))) {
+          intentSerial++;
+        }
+        if (event !== 'seeking') waiting = false;
+        report();
+      }, true);
+      for (const event of ['playing', 'canplay', 'seeked', 'ended']) document.addEventListener(event, e => {
         if (e.target === primary) { waiting = false; report(); }
       }, true);
       const MEDIA_EVENTS = ['loadedmetadata', 'resize', 'durationchange', 'play', 'playing', 'pause', 'ended', 'emptied', 'fullscreenchange', 'volumechange', 'enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged', 'seeked', 'progress', 'error'];
@@ -486,7 +602,7 @@ enum VideoScript {
         }, true);
       }
 
-      window.__streamyVideo = { configure, command };
+      window.__streamyVideo = { configure, command, sync };
       post({ kind: 'ready' });
       scan();
     })();

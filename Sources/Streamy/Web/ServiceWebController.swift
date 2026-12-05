@@ -454,6 +454,24 @@ final class ServiceWebController {
         }
     }
 
+    func syncPlayback(playing: Bool, position: Double, rate: Double, isLive: Bool) {
+        if usesPlayerHost {
+            if !isLive && abs(video.position - position) > 1.2 {
+                PlayerHost.shared.command(self, action: "position", value: position)
+            }
+            if rate > 0 { PlayerHost.shared.command(self, action: "rate", value: rate) }
+            PlayerHost.shared.command(self, action: playing ? "play" : "pause", value: 0)
+            return
+        }
+        guard let storedWebView else { return }
+        storedWebView.callAsyncJavaScript(
+            "if (!window.__streamyVideo?.sync) return; await window.__streamyVideo.sync(payload);",
+            arguments: ["payload": ["playing": playing, "position": position, "rate": rate, "isLive": isLive]],
+            in: activeFrame,
+            in: .defaultClient
+        ) { _ in }
+    }
+
     func showMessage(_ message: String) { commandMessage = message }
 
     func dismissMessage() { commandMessage = nil }

@@ -34,6 +34,7 @@ struct VideoState: Equatable, Sendable {
     var pageURL: URL?
     var pageTitle = ""
     var artwork: URL?
+    var intentSerial = 0
 
     var resolution: String { videoWidth > 0 && videoHeight > 0 ? "\(videoWidth) × \(videoHeight)" : "Not reported" }
     var liveDelay: Double? { isLive ? seekableEnd.map { max(0, $0 - position) } : nil }
@@ -92,7 +93,8 @@ enum VideoMessage: Sendable {
                 artwork: (dictionary["artwork"] as? String).flatMap { value in
                     guard let url = URL(string: value), url.scheme == "https" else { return nil }
                     return url
-                }
+                },
+                intentSerial: (dictionary["intentSerial"] as? NSNumber)?.intValue ?? 0
             ))
         default:
             return nil
