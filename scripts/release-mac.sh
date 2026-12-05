@@ -6,20 +6,20 @@
 # https://streamy.adityakinjawadekar.com on the owner's VPS. Installed copies, this Mac's included, pick it up
 # through Streamy → Check for Updates… or the daily check.
 #
-# Needs: the Developer ID identity and provisioning profile below, the notarytool keychain profile "streamy-notary",
-# and SSH access to the VPS with ~/hostinger_vps.
+# Needs: STREAMY_SIGNING_IDENTITY, STREAMY_PROVISIONING_PROFILE, notarytool keychain profile,
+# and STREAMY_VPS + STREAMY_VPS_KEY for SSH upload.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-IDENTITY="${STREAMY_SIGNING_IDENTITY:-37EE408F84DB1C5C3366B9EA89F80ED0CD6FD884}"
+IDENTITY="${STREAMY_SIGNING_IDENTITY:?Set STREAMY_SIGNING_IDENTITY to your Developer ID Application SHA-1 or name}"
 PROFILE="${STREAMY_PROVISIONING_PROFILE:-$HOME/.config/streamy/Streamy_DeveloperID.provisionprofile}"
-NOTARY_PROFILE="streamy-notary"
-VPS="root@187.127.129.8"
-VPS_KEY="$HOME/hostinger_vps"
-VPS_DIR="/var/www/streamy"
-SITE="https://streamy.adityakinjawadekar.com"
+NOTARY_PROFILE="${STREAMY_NOTARY_PROFILE:-streamy-notary}"
+VPS="${STREAMY_VPS:?Set STREAMY_VPS (e.g. root@your-server)}"
+VPS_KEY="${STREAMY_VPS_KEY:?Set STREAMY_VPS_KEY to your SSH private key path}"
+VPS_DIR="${STREAMY_VPS_DIR:-/var/www/streamy}"
+SITE="${STREAMY_SITE:-https://streamy.adityakinjawadekar.com}"
 RELEASES="$ROOT/build/releases"
 SPARKLE_BIN="$ROOT/.build/artifacts/sparkle/Sparkle/bin"
 

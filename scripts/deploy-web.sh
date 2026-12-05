@@ -4,8 +4,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VPS="${STREAMY_VPS:-root@187.127.129.8}"
-VPS_KEY="${STREAMY_VPS_KEY:-$HOME/hostinger_vps}"
+VPS="${STREAMY_VPS:?Set STREAMY_VPS (e.g. root@your-server)}"
+VPS_KEY="${STREAMY_VPS_KEY:?Set STREAMY_VPS_KEY to your SSH private key path}"
 VPS_DIR="${STREAMY_VPS_DIR:-/var/www/streamy}"
 
 cd "$ROOT/web"
@@ -16,6 +16,7 @@ npm run build
 rsync -avz --delete \
   --exclude='Streamy*.dmg' \
   --exclude='Streamy*.exe' \
+  --exclude='windows-latest.json' \
   --exclude='*.delta' \
   --exclude='appcast.xml' \
   -e "ssh -i $VPS_KEY -o BatchMode=yes" \

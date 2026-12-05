@@ -11,6 +11,7 @@ import { AuthCallback } from "./views/AuthCallback";
 import { Download } from "./views/Download";
 import { Home } from "./views/Home";
 import { History, Watchlist } from "./views/Library";
+import { PrivacyPolicy, TermsOfService } from "./views/Legal";
 import { NativeAuth } from "./views/NativeAuth";
 import { PartyDownload } from "./views/PartyDownload";
 import { Search } from "./views/Search";
@@ -27,6 +28,8 @@ const routes: [string, () => ReactNode][] = [
   ["/party/:code", () => <PartyDownload />],
   ["/download", () => <Download />],
   ["/settings", () => <Settings />],
+  ["/privacy", () => <PrivacyPolicy />],
+  ["/terms", () => <TermsOfService />],
   ["/auth/callback", () => <AuthCallback />],
 ];
 

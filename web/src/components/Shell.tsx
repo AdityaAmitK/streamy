@@ -124,6 +124,13 @@ export function Shell({ children }: { children: ReactNode }) {
               {mode === "dark" ? <Sun /> : <Moon />}
             </button>
           </div>
+          <div style={{ display: "flex", gap: 10, padding: "6px 6px 0", fontSize: 11, opacity: 0.65 }}>
+            <Link to="/privacy">Privacy</Link>
+            <Link to="/terms">Terms</Link>
+            <a href="https://github.com/AdityaAmitK/streamy" target="_blank" rel="noopener noreferrer">
+              GitHub
+            </a>
+          </div>
         </div>
       </aside>
 

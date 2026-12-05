@@ -1,4 +1,4 @@
-import { Apple, Download as DownloadIcon, Monitor, Smartphone } from "lucide-react";
+import { Apple, Code2, Download as DownloadIcon, Monitor, Smartphone } from "lucide-react";
 import { useTitle } from "../lib/hooks";
 
 const isWindows = typeof navigator !== "undefined" && /Win/i.test(navigator.platform || navigator.userAgent);
@@ -12,10 +12,10 @@ export function Download() {
         <Monitor size={34} />
       </span>
       <h2 id="win-title">Streamy for Windows</h2>
-      <p>Every streaming service in one window with Widevine playback, persistent sign-ins, and Watch Parties — no browser extension needed.</p>
+      <p>Every streaming service in one window with Widevine playback, built-in ad blocking, persistent Watch Parties, and a shared cross-platform queue.</p>
       <ul>
         <li>Run the installer to add Streamy and register streamy:// links.</li>
-        <li>Web UI and Watch Party updates arrive automatically.</li>
+        <li>SHA-256 verified updates right from Settings → Check for Updates.</li>
       </ul>
       <div className="row wrap">
         <a className={`btn ${isWindows ? "primary " : ""}lg`} href="/Streamy-Setup.exe">
@@ -79,6 +79,18 @@ export function Download() {
       <div className="download-hero">
         {isWindows ? [windowsCard, macCard, iosCard] : [macCard, windowsCard, iosCard]}
       </div>
+      <section className="download-card" style={{ marginTop: 20, maxWidth: 680 }} aria-labelledby="oss-title">
+        <span className="icon" style={{ display: "grid", placeItems: "center", background: "var(--surface-2)" }}>
+          <Code2 size={30} />
+        </span>
+        <h2 id="oss-title">Open Source</h2>
+        <p>Streamy is free and open source under the MIT License — native SwiftUI on macOS/iOS, native WPF on Windows, and a single-binary Go backend.</p>
+        <div className="row wrap">
+          <a className="btn lg" href="https://github.com/AdityaAmitK/streamy" target="_blank" rel="noopener noreferrer">
+            View on GitHub
+          </a>
+        </div>
+      </section>
     </>
   );
 }
