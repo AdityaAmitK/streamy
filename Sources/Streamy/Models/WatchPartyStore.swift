@@ -305,6 +305,7 @@ final class WatchPartyStore {
     @ObservationIgnored private var pendingApplySince: Date = .distantPast
     @ObservationIgnored private var lastOpenedMediaURL: String?
     @ObservationIgnored private var suppressLocalBroadcastUntil: Date = .distantPast
+    @ObservationIgnored private var suppressedEchoPlaying: Bool?
     private static let playbackSuppressionDuration: TimeInterval = 1.4
     private static let playbackSequenceKey = "watchPartyPlaybackSequence"
     @ObservationIgnored private var playbackSequence = UserDefaults.standard.integer(forKey: playbackSequenceKey)
@@ -1127,6 +1128,7 @@ final class WatchPartyStore {
         args["clientUpdatedAt"] = Int64((Date().timeIntervalSince1970 * 1000.0 + clockOffsetMs).rounded())
 
         suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
+        suppressedEchoPlaying = isPlaying
         do {
             let reply: WatchPartySyncReply
             do {
@@ -1245,6 +1247,7 @@ final class WatchPartyStore {
                 lastAppliedVersion = max(lastAppliedVersion, pendingVersion)
                 pendingApplyPartyVersion = nil
                 suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
+                suppressedEchoPlaying = party.isPlaying
                 return
             }
             // While waiting for the player to become seekable (< 10s), suppress controller broadcasts so pre-load position≈0 never resets the party.
@@ -1255,7 +1258,15 @@ final class WatchPartyStore {
         }
 
         guard canControlPlayback else { return }
-        guard Date() >= suppressLocalBroadcastUntil else { return }
+        if Date() < suppressLocalBroadcastUntil {
+            // Only suppress echoes of the same play/pause state we just applied or sent;
+            // never swallow a deliberate toggle to the opposite state (e.g. Play -> Pause within 1.4s).
+            if suppressedEchoPlaying == nil || playing == suppressedEchoPlaying {
+                return
+            }
+            suppressLocalBroadcastUntil = .distantPast
+            suppressedEchoPlaying = nil
+        }
 
         // Auto-advance to the next queued video when the current video finishes.
         if !playing, duration.isFinite, duration > 5, position.isFinite, duration - position <= 1.5,
@@ -1620,6 +1631,7 @@ final class WatchPartyStore {
                 if dispatchApplyPlayback(playing: reply.party.isPlaying, positionSec: expectedPositionSec(), playbackRate: reply.party.playbackRate) {
                     pendingApplyPartyVersion = nil
                     suppressLocalBroadcastUntil = Date().addingTimeInterval(Self.playbackSuppressionDuration)
+                    suppressedEchoPlaying = reply.party.isPlaying
                 }
             }
         }

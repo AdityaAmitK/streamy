@@ -353,11 +353,7 @@ struct ContentView: View {
                     if rate > 0 {
                         store.playbackCommand("rate", value: rate)
                     }
-                    if playing && !controller.video.playing {
-                        store.playbackCommand("play")
-                    } else if !playing && controller.video.playing {
-                        store.playbackCommand("pause")
-                    }
+                    store.playbackCommand(playing ? "play" : "pause")
                     return !seekDeferred
                 }
             )

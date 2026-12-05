@@ -74,6 +74,7 @@ namespace Streamy
         private bool _pendingApply;
         private long _updatedAtMs;
         private DateTime _suppressLocalUntil = DateTime.MinValue;
+        private bool? _suppressedEchoPlaying;
         private DateTime _suppressSeekUntil = DateTime.MinValue;
         private double _lastReportedPos;
         private bool _lastReportedPlaying;
@@ -302,6 +303,7 @@ namespace Streamy
             {
                 _pendingApply = false;
                 _suppressLocalUntil = DateTime.UtcNow.AddSeconds(2.0);
+                _suppressedEchoPlaying = IsPlaying;
                 _suppressSeekUntil = DateTime.UtcNow.AddSeconds(3.0);
                 ApplyPlaybackRequested?.Invoke(IsPlaying, targetPos, PlaybackRate, absDrift > 0.6);
                 return;
@@ -313,6 +315,7 @@ namespace Streamy
             if (currentlyPlaying != IsPlaying)
             {
                 _suppressLocalUntil = DateTime.UtcNow.AddSeconds(2.0);
+                _suppressedEchoPlaying = IsPlaying;
                 _suppressSeekUntil = DateTime.UtcNow.AddSeconds(2.5);
                 ApplyPlaybackRequested?.Invoke(IsPlaying, targetPos, PlaybackRate, absDrift > 0.6);
                 return;
@@ -323,6 +326,7 @@ namespace Streamy
                 if (absDrift > 0.8)
                 {
                     _suppressLocalUntil = DateTime.UtcNow.AddSeconds(1.8);
+                    _suppressedEchoPlaying = false;
                     _suppressSeekUntil = DateTime.UtcNow.AddSeconds(2.5);
                     ApplyPlaybackRequested?.Invoke(false, targetPos, PlaybackRate, true);
                 }
@@ -333,6 +337,7 @@ namespace Streamy
             if (absDrift > 1.5)
             {
                 _suppressLocalUntil = DateTime.UtcNow.AddSeconds(2.0);
+                _suppressedEchoPlaying = true;
                 _suppressSeekUntil = DateTime.UtcNow.AddSeconds(3.5);
                 ApplyPlaybackRequested?.Invoke(true, targetPos, PlaybackRate, true);
             }
@@ -740,7 +745,13 @@ namespace Streamy
 
         public async Task BroadcastLocalPlaybackAsync(bool isPlaying, double positionSec, double playbackRate)
         {
-            if (!IsInParty || DateTime.UtcNow < _suppressLocalUntil) return;
+            if (!IsInParty) return;
+            if (DateTime.UtcNow < _suppressLocalUntil)
+            {
+                if (_suppressedEchoPlaying == null || isPlaying == _suppressedEchoPlaying.Value) return;
+                _suppressLocalUntil = DateTime.MinValue;
+                _suppressedEchoPlaying = null;
+            }
             _suppressSeekUntil = DateTime.UtcNow.AddSeconds(2.5);
             try
             {
