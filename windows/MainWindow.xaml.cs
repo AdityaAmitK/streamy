@@ -29,6 +29,12 @@ namespace Streamy
         private CoreWebView2Environment _playerEnv;
         private bool _playerInitialized;
         private bool _adGuardEnabled = true;
+        private string _adGuardScriptId;
+        private string _navigatingPlayerUrl;
+        private readonly string _prefsPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Streamy",
+            "prefs.json");
         private bool _sidebarVisible = true;
         private string _region = "IN";
         private string _activeSection = "home";
@@ -61,6 +67,7 @@ namespace Streamy
         public MainWindow(string[] startupArgs)
         {
             InitializeComponent();
+            LoadAdGuardPref();
             App.EnableDarkTitleBar(this);
             ClampWindowToWorkArea();
 
@@ -1092,8 +1099,8 @@ namespace Streamy
             // Playback
             var adToggle = new CheckBox { Style = (Style)FindResource("ToggleSwitch"), IsChecked = _adGuardEnabled };
             AutomationProperties.SetName(adToggle, "Block ads in the player");
-            adToggle.Checked += (s, e) => _adGuardEnabled = true;
-            adToggle.Unchecked += (s, e) => _adGuardEnabled = false;
+            adToggle.Checked += async (s, e) => await SetAdGuardEnabledAsync(true);
+            adToggle.Unchecked += async (s, e) => await SetAdGuardEnabledAsync(false);
             page.Children.Add(MakeSettingsGroup("Playback",
                 MakeSettingsRow("\uEA18", "Block ads in the player", "Uses AdGuard filters on streaming pages. Turn off if a service won't load.", adToggle)));
 
@@ -1687,6 +1694,62 @@ namespace Streamy
             }
         }
 
+        private void LoadAdGuardPref()
+        {
+            try
+            {
+                if (!File.Exists(_prefsPath)) return;
+                using var doc = JsonDocument.Parse(File.ReadAllText(_prefsPath));
+                if (doc.RootElement.TryGetProperty("adGuardEnabled", out var prop)
+                    && (prop.ValueKind == JsonValueKind.True || prop.ValueKind == JsonValueKind.False))
+                {
+                    _adGuardEnabled = prop.GetBoolean();
+                }
+            }
+            catch { }
+        }
+
+        private void SaveAdGuardPref()
+        {
+            try
+            {
+                var dir = Path.GetDirectoryName(_prefsPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(_prefsPath, JsonSerializer.Serialize(new { adGuardEnabled = _adGuardEnabled }));
+            }
+            catch { }
+        }
+
+        private async Task SetAdGuardEnabledAsync(bool enabled)
+        {
+            if (_adGuardEnabled == enabled) return;
+            _adGuardEnabled = enabled;
+            SaveAdGuardPref();
+
+            var core = PlayerWebView?.CoreWebView2;
+            if (core == null) return;
+            try
+            {
+                if (enabled)
+                {
+                    if (string.IsNullOrEmpty(_adGuardScriptId))
+                    {
+                        _adGuardScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(_adGuard.BuildDocumentStartScript());
+                    }
+                }
+                else if (!string.IsNullOrEmpty(_adGuardScriptId))
+                {
+                    core.RemoveScriptToExecuteOnDocumentCreated(_adGuardScriptId);
+                    _adGuardScriptId = null;
+                }
+                if (Routes.StreamingUrl(core.Source) != null)
+                {
+                    core.Reload();
+                }
+            }
+            catch { }
+        }
+
         private async Task InitializePlayerAsync()
         {
             try
@@ -1707,15 +1770,44 @@ namespace Streamy
                 core.Settings.AreDevToolsEnabled = true;
 
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(Scripts.PlayerBridgeScript);
+                var netflixSeekScript = _adGuard.BuildNetflixSeekScript();
+                if (!string.IsNullOrEmpty(netflixSeekScript))
+                {
+                    await core.AddScriptToExecuteOnDocumentCreatedAsync(netflixSeekScript);
+                }
+                if (_adGuardEnabled)
+                {
+                    _adGuardScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(_adGuard.BuildDocumentStartScript());
+                }
                 core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+
+                core.NavigationStarting += (s, e) =>
+                {
+                    if (!string.IsNullOrEmpty(e.Uri)) _navigatingPlayerUrl = e.Uri;
+                };
 
                 core.WebResourceRequested += (s, e) =>
                 {
                     if (!_adGuardEnabled) return;
-                    var page = core.Source;
-                    if (Routes.StreamingUrl(page) != null && _adGuard.ShouldBlock(e.Request.Uri, page, e.ResourceContext))
+                    var page = !string.IsNullOrEmpty(_navigatingPlayerUrl) ? _navigatingPlayerUrl : core.Source;
+                    if (Routes.StreamingUrl(page) == null) return;
+
+                    var redirect = _adGuard.MatchRedirect(e.Request.Uri, page, e.ResourceContext);
+                    if (redirect != null)
                     {
-                        e.Response = core.Environment.CreateWebResourceResponse(null, 403, "Blocked", string.Empty);
+                        var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(redirect.Body));
+                        var headers = "Content-Type: " + redirect.ContentType + "\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store";
+                        e.Response = core.Environment.CreateWebResourceResponse(stream, 200, "OK", headers);
+                        return;
+                    }
+
+                    if (_adGuard.ShouldBlock(e.Request.Uri, page, e.ResourceContext))
+                    {
+                        e.Response = core.Environment.CreateWebResourceResponse(
+                            null,
+                            204,
+                            "No Content",
+                            "Access-Control-Allow-Origin: *\r\nCache-Control: no-store");
                     }
                 };
 
@@ -1783,6 +1875,7 @@ namespace Streamy
 
                 core.NavigationCompleted += (s, e) =>
                 {
+                    _navigatingPlayerUrl = core.Source;
                     SyncCurrentPlayerMeta(core);
                 };
 
@@ -1831,27 +1924,7 @@ namespace Streamy
                     UpdatePlayerWatchlistButton();
                 }
 
-                if (channel == "ready")
-                {
-                    var uri = Routes.StreamingUrl(pageUrl);
-                    if (uri != null && _adGuardEnabled)
-                    {
-                        var payload = _adGuard.PayloadForHost(uri.Host);
-                        var msg = JsonSerializer.Serialize(new
-                        {
-                            channel = "payload",
-                            payload = new
-                            {
-                                css = payload.Css,
-                                scriptlets = payload.Scriptlets,
-                                imaStub = payload.ImaStub,
-                                netflixSeek = payload.NetflixSeek,
-                            }
-                        });
-                        core.PostWebMessageAsJson(msg);
-                    }
-                }
-                else if (channel == "state" && root.TryGetProperty("payload", out var st) && st.ValueKind == JsonValueKind.Object)
+                if (channel == "state" && root.TryGetProperty("payload", out var st) && st.ValueKind == JsonValueKind.Object)
                 {
                     var frameId = root.TryGetProperty("frameId", out var fid) && fid.ValueKind == JsonValueKind.String ? fid.GetString() : null;
                     var pageTitle = root.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : core.DocumentTitle;
