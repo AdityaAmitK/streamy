@@ -46,6 +46,9 @@ namespace Streamy
         {
             public List<NetworkRule> BlockRules = new List<NetworkRule>();
             public List<NetworkRule> AllowRules = new List<NetworkRule>();
+            public HashSet<string> ThirdPartyBlockDomains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public HashSet<string> AnyPartyBlockDomains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public string[] DynamicUnlessDomains;
             public List<CosmeticRule> CosmeticRules = new List<CosmeticRule>();
             public List<CompiledRedirect> Redirects = new List<CompiledRedirect>();
             public string Scriptlets;
@@ -53,7 +56,19 @@ namespace Streamy
             public string ETag;
         }
 
-        private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        // Matches simple domain-only rules produced by the backend bundle:
+        // ^https?://([a-z0-9-]+\.)?example\.com(/|$)
+        private static readonly Regex SimpleDomainRuleRegex = new Regex(
+            @"^\^https\?://\(\[a-z0-9-\]\+\\\.\)\?([a-z0-9\\.-]+)\(/\|\$\)$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly HttpClient Http = new HttpClient(new HttpClientHandler
+        {
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(15),
+        };
         private static readonly string[] DefaultImaStubHosts = { "sonyliv.com", "zee5.com", "fancode.com" };
 
         private const string DefaultGptStubJs =
@@ -228,7 +243,7 @@ namespace Streamy
                     AddDefaultRedirects(next);
                 }
 
-                if (next.BlockRules.Count == 0 && next.Redirects.Count == 0) return false;
+                if (next.BlockRules.Count == 0 && next.ThirdPartyBlockDomains.Count == 0 && next.AnyPartyBlockDomains.Count == 0 && next.Redirects.Count == 0) return false;
                 snap = next;
                 return true;
             }
@@ -299,16 +314,7 @@ namespace Streamy
                 if (actionType != "block" && actionType != "ignore-previous-rules") continue;
                 if (!trigger.TryGetProperty("url-filter", out var filterProp) || filterProp.ValueKind != JsonValueKind.String)
                     continue;
-
-                Regex regex;
-                try
-                {
-                    regex = new Regex(filterProp.GetString(), RegexOptions.IgnoreCase | RegexOptions.Compiled);
-                }
-                catch
-                {
-                    continue;
-                }
+                var urlFilter = filterProp.GetString();
 
                 bool thirdPartyOnly = false;
                 if (trigger.TryGetProperty("load-type", out var loadType) && loadType.ValueKind == JsonValueKind.Array)
@@ -332,6 +338,33 @@ namespace Streamy
                         if (rt.ValueKind == JsonValueKind.String)
                             resourceTypes.Add(rt.GetString());
                     }
+                }
+
+                // O(1) fast-path for simple domain-only block rules (avoids compiling 20,000+ Regexes on .NET 4.8).
+                if (actionType == "block" && ifDomains == null && resourceTypes == null)
+                {
+                    var m = SimpleDomainRuleRegex.Match(urlFilter);
+                    if (m.Success)
+                    {
+                        var domain = m.Groups[1].Value.Replace("\\.", ".").ToLowerInvariant();
+                        if (unlessDomains != null && snap.DynamicUnlessDomains == null)
+                        {
+                            snap.DynamicUnlessDomains = unlessDomains;
+                        }
+                        if (thirdPartyOnly) snap.ThirdPartyBlockDomains.Add(domain);
+                        else snap.AnyPartyBlockDomains.Add(domain);
+                        continue;
+                    }
+                }
+
+                Regex regex;
+                try
+                {
+                    regex = new Regex(urlFilter, RegexOptions.IgnoreCase);
+                }
+                catch
+                {
+                    continue;
                 }
 
                 var rule = new NetworkRule
@@ -389,6 +422,24 @@ namespace Streamy
             for (int i = 0; i < snap.BlockRules.Count; i++)
             {
                 if (MatchesRule(snap.BlockRules[i], url, pageHost, isThirdParty, mappedType)) return true;
+            }
+            if (reqHost != null && (snap.DynamicUnlessDomains == null || pageHost == null || !MatchesAnyDomain(pageHost, snap.DynamicUnlessDomains)))
+            {
+                if (HostInDomainSet(reqHost, snap.AnyPartyBlockDomains)) return true;
+                if (isThirdParty && HostInDomainSet(reqHost, snap.ThirdPartyBlockDomains)) return true;
+            }
+            return false;
+        }
+
+        private static bool HostInDomainSet(string host, HashSet<string> set)
+        {
+            if (set == null || set.Count == 0 || string.IsNullOrEmpty(host)) return false;
+            if (set.Contains(host)) return true;
+            int idx = host.IndexOf('.');
+            while (idx > 0 && idx < host.Length - 1)
+            {
+                if (set.Contains(host.Substring(idx + 1))) return true;
+                idx = host.IndexOf('.', idx + 1);
             }
             return false;
         }
