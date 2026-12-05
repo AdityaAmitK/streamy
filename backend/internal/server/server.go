@@ -47,6 +47,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/auth/token", s.token)
 	mux.HandleFunc("POST /v1/auth/refresh", s.refresh)
 	mux.HandleFunc("POST /v1/rpc", s.rpc)
+	mux.HandleFunc("POST /v1/track", s.track)
 	mux.Handle("GET /v1/ws", s.hub)
 	mux.HandleFunc("GET /v1/adguard/bundle", s.adguard.ServeBundle)
 	mux.HandleFunc("GET /tmdb/3/", proxy.TMDB)
@@ -167,6 +168,21 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, reply)
 }
 
+func (s *Server) track(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Event string `json:"event"`
+		Path  string `json:"path"`
+	}
+	if !readBody(w, r, &body, "event") {
+		return
+	}
+	if err := s.db.TrackEvent(r.Context(), body.Event, body.Path); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Fn   string
@@ -211,6 +227,13 @@ func (s *Server) callRPC(ctx context.Context, identity auth.Identity, fn string,
 			return nil, err
 		}
 		return s.iceServers(), nil
+	}
+	if fn == "admin:analytics" {
+		email := strings.ToLower(strings.TrimSpace(identity.Email))
+		if email == "" || !s.cfg.AdminEmails[email] {
+			return nil, store.InputError("Admin access required.")
+		}
+		return s.db.AdminAnalytics(ctx)
 	}
 	value, err := s.db.Call(ctx, identity, fn, args)
 	if err == nil || store.IsInputError(err) {

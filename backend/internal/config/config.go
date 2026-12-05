@@ -28,6 +28,7 @@ type Config struct {
 	TURNUsername             string
 	TURNCredential           string
 	AdGuardDir               string // Optional directory overriding embedded AdGuard rules/stubs/scriptlets
+	AdminEmails              map[string]bool
 }
 
 func Load() Config {
@@ -55,6 +56,15 @@ func Load() Config {
 		}
 	}
 
+	adminEmails := make(map[string]bool)
+	if raw := os.Getenv("ADMIN_EMAILS"); raw != "" {
+		for _, e := range strings.Split(raw, ",") {
+			if s := strings.ToLower(strings.TrimSpace(e)); s != "" {
+				adminEmails[s] = true
+			}
+		}
+	}
+
 	return Config{
 		Addr:                     envOr("ADDR", "127.0.0.1:8098"),
 		DBPath:                   envOr("DB_PATH", "./data/streamy.db"),
@@ -77,6 +87,7 @@ func Load() Config {
 		TURNUsername:             strings.TrimSpace(os.Getenv("TURN_USERNAME")),
 		TURNCredential:           strings.TrimSpace(os.Getenv("TURN_CREDENTIAL")),
 		AdGuardDir:               strings.TrimSpace(os.Getenv("ADGUARD_DIR")),
+		AdminEmails:              adminEmails,
 	}
 }
 

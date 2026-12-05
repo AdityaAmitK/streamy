@@ -102,6 +102,13 @@ CREATE TABLE IF NOT EXISTS watch_party_queue (
  data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS watch_party_queue_party ON watch_party_queue(party_id, position);
+CREATE TABLE IF NOT EXISTS analytics_daily (
+ day TEXT NOT NULL,
+ metric TEXT NOT NULL,
+ count INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(day, metric)
+);
+CREATE INDEX IF NOT EXISTS analytics_daily_day ON analytics_daily(day);
 `
 
 func Open(path string) (*Store, error) {

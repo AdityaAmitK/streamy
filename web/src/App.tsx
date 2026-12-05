@@ -5,8 +5,10 @@ import { PhoneVerificationGate } from "./components/PhoneVerification";
 import { PlayRequests } from "./components/PlayRequests";
 import { Shell } from "./components/Shell";
 import { Empty, Toasts } from "./components/ui";
+import { trackEvent } from "./lib/analytics";
 import { Link, ParamsProvider, match, useLocation } from "./lib/router";
 import { startSync } from "./lib/sync";
+import { Admin } from "./views/Admin";
 import { AuthCallback } from "./views/AuthCallback";
 import { Download } from "./views/Download";
 import { Home } from "./views/Home";
@@ -30,6 +32,7 @@ const routes: [string, () => ReactNode][] = [
   ["/settings", () => <Settings />],
   ["/privacy", () => <PrivacyPolicy />],
   ["/terms", () => <TermsOfService />],
+  ["/admin", () => <Admin />],
   ["/auth/callback", () => <AuthCallback />],
 ];
 
@@ -55,6 +58,11 @@ export function App() {
   const { path } = useLocation();
   const nativeBridge = path === "/auth/native";
   useEffect(() => (nativeBridge ? undefined : startSync()), [nativeBridge]);
+  useEffect(() => {
+    if (!nativeBridge && path !== "/admin" && !path.startsWith("/auth/")) {
+      trackEvent("pageview", path);
+    }
+  }, [nativeBridge, path]);
 
   // The Mac/iOS sign-in bridge renders on its own, without the app chrome.
   if (nativeBridge) {

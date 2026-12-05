@@ -1,4 +1,5 @@
 import { Code2, Download as DownloadIcon, Monitor } from "lucide-react";
+import { trackEvent } from "../lib/analytics";
 import { useTitle } from "../lib/hooks";
 
 const isWindows = typeof navigator !== "undefined" && /Win/i.test(navigator.platform || navigator.userAgent);
@@ -18,7 +19,7 @@ export function Download() {
         <li>SHA-256 verified updates right from Settings → Check for Updates.</li>
       </ul>
       <div className="row wrap">
-        <a className={`btn ${isWindows ? "primary " : ""}lg`} href="/Streamy-Setup.exe">
+        <a className={`btn ${isWindows ? "primary " : ""}lg`} href="/Streamy-Setup.exe" onClick={() => trackEvent("download_windows")}>
           <DownloadIcon />
           Install for Windows
         </a>
@@ -37,7 +38,7 @@ export function Download() {
         <li>New versions install themselves.</li>
       </ul>
       <div className="row wrap">
-        <a className={`btn ${isWindows ? "" : "primary "}lg`} href="/Streamy.dmg">
+        <a className={`btn ${isWindows ? "" : "primary "}lg`} href="/Streamy.dmg" onClick={() => trackEvent("download_mac")}>
           <DownloadIcon />
           Download for Mac
         </a>
