@@ -68,6 +68,7 @@ namespace Streamy
         {
             InitializeComponent();
             LoadAdGuardPref();
+            _ = RefreshAdGuardBundleAsync();
             App.EnableDarkTitleBar(this);
             ClampWindowToWorkArea();
 
@@ -1718,6 +1719,27 @@ namespace Streamy
                 File.WriteAllText(_prefsPath, JsonSerializer.Serialize(new { adGuardEnabled = _adGuardEnabled }));
             }
             catch { }
+        }
+
+        private async Task RefreshAdGuardBundleAsync()
+        {
+            var updated = await _adGuard.RefreshFromBackendAsync();
+            if (!updated || !_adGuardEnabled) return;
+            await Dispatcher.InvokeAsync(async () =>
+            {
+                var core = PlayerWebView?.CoreWebView2;
+                if (core == null || !_adGuardEnabled) return;
+                try
+                {
+                    if (!string.IsNullOrEmpty(_adGuardScriptId))
+                    {
+                        core.RemoveScriptToExecuteOnDocumentCreated(_adGuardScriptId);
+                        _adGuardScriptId = null;
+                    }
+                    _adGuardScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(_adGuard.BuildDocumentStartScript());
+                }
+                catch { }
+            });
         }
 
         private async Task SetAdGuardEnabledAsync(bool enabled)

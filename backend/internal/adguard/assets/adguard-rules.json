@@ -1,0 +1,118 @@
+[
+  {
+    "trigger": {
+      "url-filter": "^https?://imasdk\\.googleapis\\.com/js/sdkloader/ima3\\.js([?].*)?$",
+      "resource-type": ["script"],
+      "if-domain": ["*sonyliv.com", "*zee5.com", "*fancode.com"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://imasdk\\.googleapis\\.com/js/core/",
+      "if-domain": ["*sonyliv.com", "*zee5.com", "*fancode.com"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://([a-z0-9-]+\\.)?(pubads\\.g\\.doubleclick\\.net|securepubads\\.g\\.doubleclick\\.net|g\\.doubleclick\\.net|ad\\.doubleclick\\.net|pagead2\\.googlesyndication\\.com|tpc\\.googlesyndication\\.com|videoplaza\\.tv)(/|$)"
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://([a-z0-9-]+\\.)?(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google\\.[a-z.]+|2mdn\\.net|fwmrm\\.net|innovid\\.com|adnxs\\.com|adnxs-simple\\.com|pubmatic\\.com|rubiconproject\\.com|openx\\.net|casalemedia\\.com|criteo\\.com|criteo\\.net|taboola\\.com|outbrain\\.com|moatads\\.com|adsrvr\\.org|advertising\\.com|adform\\.net|smartadserver\\.com|serving-sys\\.com|sizmek\\.com|spotxchange\\.com|spotx\\.tv|springserve\\.com|teads\\.tv|yieldmo\\.com|indexww\\.com|33across\\.com|sharethrough\\.com|triplelift\\.com|lijit\\.com|sonobi\\.com|gumgum\\.com|vungle\\.com|applovin\\.com|chartboost\\.com|inmobi\\.com|ironsrc\\.com|flurry\\.com|vidoomy\\.com|vidazoo\\.com|primis\\.tech|aniview\\.com|connatix\\.com|mgid\\.com|revcontent\\.com|zedo\\.com|adroll\\.com|bidswitch\\.net|rlcdn\\.com|krxd\\.net|bluekai\\.com|exelator\\.com|agkn\\.com|tapad\\.com|quantserve\\.com|scorecardresearch\\.com|adcolony\\.com|amazon-adsystem\\.com|adsystem\\.com|ad-delivery\\.net|adsafeprotected\\.com|doubleverify\\.com|iasds01\\.com|integralads\\.com|jwpltx\\.com)(/|$)",
+      "load-type": ["third-party"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://([a-z0-9-]+\\.)?youtube\\.com/(api/stats/ads|pagead/|ptracking|get_midroll_info|youtubei/v1/log_event)",
+      "if-domain": ["*youtube.com"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://([a-z0-9-]+\\.)?googlevideo\\.com/.*(&ctier=L|&oad=|&adformat=)",
+      "if-domain": ["*youtube.com"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://(ads|ad|adserver|adsapi|videoads)\\.(zee5|fancode|hotstar|jiohotstar)\\.com(/|$)"
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://([a-z0-9-]+\\.)?akamaized\\.net/zee5/ads/"
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://([a-z0-9-]+\\.)?zee5\\.com/(.*/)?(v1/ads|ads/|adconfig|vast|vmap)([/?].*)?$",
+      "if-domain": ["*zee5.com"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://([a-z0-9-]+\\.)?(hotstar|jiohotstar)\\.com/.*/(preroll|midroll)([/?].*)?$"
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://([a-z0-9-]+\\.)?fancode\\.com/.*/(ads|vast|vmap)([/?].*)?$",
+      "if-domain": ["*fancode.com"]
+    },
+    "action": { "type": "block" }
+  },
+  {
+    "trigger": {
+      "url-filter": ".*",
+      "if-domain": ["*youtube.com"]
+    },
+    "action": {
+      "type": "css-display-none",
+      "selector": "ytd-ad-slot-renderer, ytd-banner-promo-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-sparkles-web-renderer, ytd-promoted-video-renderer, ytd-display-ad-renderer, ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytd-player-legacy-desktop-watch-ads-renderer, ytd-merch-shelf-renderer, ytd-mealbar-promo-renderer, ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer, #masthead-ad, #player-ads, .ytp-ad-overlay-container, .ytp-ad-text-overlay, .ytp-ad-image-overlay, .ytp-ad-progress-list, .ytp-ad-player-overlay-layout"
+    }
+  },
+  {
+    "trigger": {
+      "url-filter": ".*",
+      "if-domain": ["*zee5.com"]
+    },
+    "action": {
+      "type": "css-display-none",
+      "selector": "div[playeradtag=\"ad\"], [class*=\"adContainer\"], [class*=\"ad-container\"], [class*=\"ima-ad\"], [class*=\"adOverlay\"], [class*=\"ad-overlay\"], .ads-container, .banner-ad"
+    }
+  },
+  {
+    "trigger": {
+      "url-filter": ".*",
+      "if-domain": ["*hotstar.com", "*jiohotstar.com"]
+    },
+    "action": {
+      "type": "css-display-none",
+      "selector": "div[data-testid^=\"ad-\"], div[data-testid=\"bbtype-video\"]"
+    }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://([a-z0-9-]+\\.)?(nflxvideo\\.net|nflxso\\.net|nflxext\\.com|aiv-cdn\\.net|aiv-delivery\\.net|accounts\\.google\\.com|sonypictures\\.com|wzrkt\\.com|clevertap\\.com|recaptcha\\.net)(/|$)"
+    },
+    "action": { "type": "ignore-previous-rules" }
+  },
+  {
+    "trigger": {
+      "url-filter": "^https?://(www\\.)?(google\\.com/recaptcha|gstatic\\.com/recaptcha|d2r1yp2w7bby2u\\.cloudfront\\.net/js/a\\.js|player\\.sonyliv\\.com/assets/)"
+    },
+    "action": { "type": "ignore-previous-rules" }
+  }
+]
