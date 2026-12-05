@@ -735,6 +735,39 @@
     },
     {
         "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?analytics\\.tiktok\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?ads\\.tiktok\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?business-api\\.tiktok\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
                         "url-filter":  "^https?://([^:/]+\\.)?adcolony\\.com[:/?#]",
                         "load-type":  [
                                           "third-party"
