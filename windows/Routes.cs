@@ -161,17 +161,25 @@ namespace Streamy
             }
             else if (source.Id == "primevideo")
             {
-                int route = Array.FindIndex(parts, p => p == "detail" || p == "dp" || p == "watch");
-                if (route >= 0)
+                var gti = GetQueryParam(uri.Query, "gti");
+                if (!string.IsNullOrEmpty(gti))
                 {
-                    int tracking = -1;
-                    for (int i = route + 1; i < parts.Length; i++)
+                    id = gti.ToLowerInvariant();
+                }
+                else
+                {
+                    int route = Array.FindIndex(parts, p => p == "detail" || p == "dp" || p == "watch");
+                    if (route >= 0)
                     {
-                        if (parts[i].StartsWith("ref=", StringComparison.Ordinal)) { tracking = i; break; }
+                        int tracking = -1;
+                        for (int i = route + 1; i < parts.Length; i++)
+                        {
+                            if (parts[i].StartsWith("ref=", StringComparison.Ordinal)) { tracking = i; break; }
+                        }
+                        int end = tracking >= 0 ? tracking : parts.Length;
+                        string candidate = end > route + 1 ? parts[end - 1] : (route > 0 ? parts[route - 1] : null);
+                        id = candidate != null ? candidate.ToLowerInvariant() : null;
                     }
-                    int end = tracking >= 0 ? tracking : parts.Length;
-                    string candidate = end > route + 1 ? parts[end - 1] : (route > 0 ? parts[route - 1] : null);
-                    id = candidate != null ? candidate.ToLowerInvariant() : null;
                 }
             }
             else if (source.Id == "jiohotstar")
@@ -181,9 +189,65 @@ namespace Streamy
                     if (HotstarIdRegex.IsMatch(parts[i])) { id = parts[i]; break; }
                 }
             }
+            else if (source.Id == "sonyliv" && parts.Length > 0)
+            {
+                var last = parts[parts.Length - 1];
+                if (last.Length >= 6 && DigitsOnly.IsMatch(last))
+                {
+                    id = last;
+                }
+                else
+                {
+                    var dash = last.LastIndexOf('-');
+                    if (dash >= 0 && dash + 1 < last.Length)
+                    {
+                        var suffix = last.Substring(dash + 1);
+                        if (suffix.Length >= 6 && DigitsOnly.IsMatch(suffix)) id = suffix;
+                    }
+                }
+            }
+            else if (source.Id == "zee5" && parts.Length > 0)
+            {
+                var last = parts[parts.Length - 1];
+                var lowerPath = uri.AbsolutePath.ToLowerInvariant();
+                if (lowerPath.Contains("/details/") || lowerPath.Contains("/watch/") ||
+                    lowerPath.Contains("/episodes/") || lowerPath.Contains("/movies/") ||
+                    last.StartsWith("0-1-", StringComparison.OrdinalIgnoreCase) ||
+                    last.StartsWith("0-0-", StringComparison.OrdinalIgnoreCase) ||
+                    last.StartsWith("0-6-", StringComparison.OrdinalIgnoreCase))
+                {
+                    id = last.ToLowerInvariant();
+                }
+            }
+            else if (source.Id == "fancode" && parts.Length >= 2)
+            {
+                var first = parts[0].ToLowerInvariant();
+                if (first == "match" || first == "video" || first == "live" || first == "highlights" || first == "watch")
+                {
+                    id = string.Join("/", parts).ToLowerInvariant();
+                }
+            }
 
             if (!string.IsNullOrEmpty(id)) return source.Id + ":" + id;
             return OriginOf(uri) + uri.AbsolutePath.TrimEnd('/');
+        }
+
+        /// Returns a canonical episode/video key only when `raw` is a playable watch/episode route on a built-in platform.
+        public static string WatchEpisodeKey(string raw)
+        {
+            var source = FindSource(raw);
+            if (source == null) return null;
+            var key = MediaKey(raw);
+            if (string.IsNullOrEmpty(key) || !key.StartsWith(source.Id + ":", StringComparison.Ordinal)) return null;
+            if (source.Id == "netflix" && !key.StartsWith("netflix:watch/", StringComparison.Ordinal)) return null;
+            if (source.Id == "jiohotstar")
+            {
+                var uri = TryParseUri(raw);
+                if (uri == null) return null;
+                var lower = uri.AbsolutePath.ToLowerInvariant();
+                if (!HotstarWatchPath.IsMatch(lower) && !lower.Contains("/shows/") && !lower.Contains("/movies/")) return null;
+            }
+            return key;
         }
 
         public static string WatchKind(string url, string media)

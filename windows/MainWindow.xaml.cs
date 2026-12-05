@@ -87,6 +87,7 @@ namespace Streamy
                 if (_backend.IsSignedIn)
                 {
                     _ = _library.SyncNowAsync();
+                    _ = _party.RefreshSavedRoomsAsync();
                     if (!string.IsNullOrEmpty(_pendingPartyCode))
                     {
                         var pending = _pendingPartyCode;
@@ -1233,14 +1234,47 @@ namespace Streamy
             play.Click += (s, e) => OpenStreamingUrl(item.Url);
             menu.Items.Add(play);
 
-            var partyItem = new MenuItem { Header = "Start a Watch Party" };
-            partyItem.Click += async (s, e) =>
+            if (_party.IsInParty)
             {
-                OpenStreamingUrl(item.Url);
-                OpenPartyDrawer();
-                await _party.CreatePartyAsync(item.Title, item.Url, item.Service, 0, false);
-            };
-            menu.Items.Add(partyItem);
+                var addQueueItem = new MenuItem { Header = "Add to Party Queue" };
+                addQueueItem.Click += async (s, e) =>
+                {
+                    OpenPartyDrawer();
+                    await _party.AddToQueueAsync(_party.Code, item.Title, item.Url, item.Service, item.Artwork, playNow: false);
+                };
+                menu.Items.Add(addQueueItem);
+
+                var playPartyItem = new MenuItem { Header = "Play Now in Party" };
+                playPartyItem.Click += async (s, e) =>
+                {
+                    OpenPartyDrawer();
+                    await _party.AddToQueueAsync(_party.Code, item.Title, item.Url, item.Service, item.Artwork, playNow: true);
+                };
+                menu.Items.Add(playPartyItem);
+            }
+            else
+            {
+                foreach (var room in _party.SavedRooms.Take(3))
+                {
+                    var targetCode = room.Code;
+                    var addSaved = new MenuItem { Header = "Add to " + room.Name };
+                    addSaved.Click += async (s, e) =>
+                    {
+                        OpenPartyDrawer();
+                        await _party.AddToQueueAsync(targetCode, item.Title, item.Url, item.Service, item.Artwork, playNow: false);
+                    };
+                    menu.Items.Add(addSaved);
+                }
+
+                var partyItem = new MenuItem { Header = "Start a Watch Party" };
+                partyItem.Click += async (s, e) =>
+                {
+                    OpenStreamingUrl(item.Url);
+                    OpenPartyDrawer();
+                    await _party.CreatePartyAsync(item.Title, item.Url, item.Service, 0, false, item.Title);
+                };
+                menu.Items.Add(partyItem);
+            }
 
             var toggleWatched = new MenuItem { Header = item.IsWatched ? "Mark as unwatched" : "Mark as watched" };
             toggleWatched.Click += (s, e) => _library.ToggleWatched(item.Id);
@@ -1961,7 +1995,7 @@ namespace Streamy
                     };
 
                     var partyItem = core.Environment.CreateContextMenuItem(
-                        "Start Watch Party Here",
+                        _party.IsInParty ? "Add to Watch Party Queue" : "Start Watch Party Here",
                         null,
                         CoreWebView2ContextMenuItemKind.Command);
                     partyItem.CustomItemSelected += (sender2, args2) =>
@@ -1969,7 +2003,14 @@ namespace Streamy
                         Dispatcher.Invoke(async () =>
                         {
                             OpenPartyDrawer();
-                            await _party.CreatePartyAsync(saveTitle, targetUrl, src.Id, _lastVideoPos, _lastVideoPlaying);
+                            if (_party.IsInParty)
+                            {
+                                await _party.AddToQueueAsync(_party.Code, saveTitle, targetUrl, src.Id, artwork, playNow: false);
+                            }
+                            else
+                            {
+                                await _party.CreatePartyAsync(saveTitle, targetUrl, src.Id, _lastVideoPos, _lastVideoPlaying, saveTitle);
+                            }
                         });
                     };
 
@@ -2085,7 +2126,7 @@ namespace Streamy
                         }
                         else if (ready)
                         {
-                            _party.OnPlayerReady(pageUrl, pos, !paused);
+                            _party.OnPlayerReady(pageUrl, pos, !paused, dur, Routes.CleanTitle(pageTitle, src));
                         }
                     }
                     WriteDiagnosticsIfDue();
@@ -2196,10 +2237,13 @@ namespace Streamy
 
         // Watch Party + Voice UI
 
+        private bool _partyQueueTabSelected = true;
+
         private void OpenPartyDrawer()
         {
             PartyDrawer.Visibility = Visibility.Visible;
             PartyColumn.Width = new GridLength(PartyDrawerWidth);
+            _ = _party.RefreshSavedRoomsAsync();
             UpdatePartyUi();
         }
 
@@ -2211,9 +2255,27 @@ namespace Streamy
                 PartyCodePillText.Text = _party.Code;
                 PartyLobbyPanel.Visibility = Visibility.Collapsed;
                 PartyRoomPanel.Visibility = Visibility.Visible;
+                RoomNameText.Text = string.IsNullOrWhiteSpace(_party.RoomName) ? "Watch Party" : _party.RoomName;
                 RoomCodeText.Text = _party.Code;
-                RoomTitleText.Text = DisplayTitle(_party.Title ?? "Watch Party");
-                RoomControlHintText.Text = "Anyone in the room can control playback";
+                RoomTitleText.Text = string.IsNullOrWhiteSpace(_party.MediaUrl)
+                    ? "Queue empty — add a video below"
+                    : DisplayTitle(_party.Title ?? "Watch Party");
+                RoomControlHintText.Text = "Persistent room · anyone can queue & control playback";
+                NextQueueButton.Visibility = _party.HasNextInQueue ? Visibility.Visible : Visibility.Collapsed;
+                DeleteRoomButton.Visibility = _party.IsRoomCreator ? Visibility.Visible : Visibility.Collapsed;
+
+                // Tab buttons
+                PartyTabQueueButton.Content = $"Queue ({_party.Queue.Count})";
+                PartyTabQueueButton.Style = (Style)FindResource(_partyQueueTabSelected ? "PrimaryButton" : "SecondaryButton");
+                PartyTabChatButton.Style = (Style)FindResource(!_partyQueueTabSelected ? "PrimaryButton" : "SecondaryButton");
+                PartyQueuePanel.Visibility = _partyQueueTabSelected ? Visibility.Visible : Visibility.Collapsed;
+                PartyChatPanel.Visibility = !_partyQueueTabSelected ? Visibility.Visible : Visibility.Collapsed;
+
+                var liveUrl = PlayerWebView?.CoreWebView2?.Source;
+                var activeUrl = Routes.StreamingUrl(liveUrl) != null ? liveUrl : _currentPlayerUrl;
+                var hasAddablePage = !string.IsNullOrEmpty(activeUrl) && Routes.StreamingUrl(activeUrl) != null &&
+                    !string.Equals(activeUrl, _party.MediaUrl, StringComparison.OrdinalIgnoreCase);
+                AddCurrentPageToQueueButton.Visibility = hasAddablePage ? Visibility.Visible : Visibility.Collapsed;
 
                 if (!string.IsNullOrEmpty(_party.Error))
                 {
@@ -2291,6 +2353,119 @@ namespace Streamy
                     RoomMembersPanel.Children.Add(chip);
                 }
 
+                // Queue list
+                QueueItemsPanel.Children.Clear();
+                if (_party.Queue.Count == 0)
+                {
+                    QueueItemsPanel.Children.Add(new TextBlock
+                    {
+                        Text = "No videos queued yet. Paste any URL above or right-click a title in Streamy to add it.",
+                        FontSize = 11.5,
+                        Foreground = Res("TextTertiary"),
+                        TextWrapping = TextWrapping.Wrap,
+                        TextAlignment = TextAlignment.Center,
+                        Margin = new Thickness(10, 18, 10, 0),
+                    });
+                }
+                for (int qi = 0; qi < _party.Queue.Count; qi++)
+                {
+                    var item = _party.Queue[qi];
+                    var itemId = item.Id;
+                    bool isCurrent = !string.IsNullOrEmpty(_party.CurrentQueueItemId) && _party.CurrentQueueItemId == item.Id;
+                    var svcName = Routes.FindSourceById(item.Service)?.Name ?? (!string.IsNullOrEmpty(item.Service) ? item.Service : "Web");
+
+                    var row = new DockPanel { LastChildFill = true };
+                    var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                    DockPanel.SetDock(actions, Dock.Right);
+
+                    if (!isCurrent)
+                    {
+                        var playBtn = new Button
+                        {
+                            Content = "▶",
+                            Style = (Style)FindResource("IconButton"),
+                            Width = 24,
+                            Height = 24,
+                            FontSize = 10,
+                            ToolTip = "Play now",
+                        };
+                        playBtn.Click += async (s, e) => await _party.PlayQueueItemAsync(itemId);
+                        actions.Children.Add(playBtn);
+                    }
+                    if (qi > 0)
+                    {
+                        var upBtn = new Button
+                        {
+                            Content = "↑",
+                            Style = (Style)FindResource("IconButton"),
+                            Width = 22,
+                            Height = 24,
+                            FontSize = 11,
+                            ToolTip = "Move up",
+                        };
+                        upBtn.Click += async (s, e) => await _party.MoveQueueItemAsync(itemId, -1);
+                        actions.Children.Add(upBtn);
+                    }
+                    if (qi < _party.Queue.Count - 1)
+                    {
+                        var downBtn = new Button
+                        {
+                            Content = "↓",
+                            Style = (Style)FindResource("IconButton"),
+                            Width = 22,
+                            Height = 24,
+                            FontSize = 11,
+                            ToolTip = "Move down",
+                        };
+                        downBtn.Click += async (s, e) => await _party.MoveQueueItemAsync(itemId, 1);
+                        actions.Children.Add(downBtn);
+                    }
+                    var delBtn = new Button
+                    {
+                        Content = "✕",
+                        Style = (Style)FindResource("IconButton"),
+                        Width = 22,
+                        Height = 24,
+                        FontSize = 10,
+                        Foreground = Res("DangerBrush"),
+                        ToolTip = "Remove from queue",
+                    };
+                    delBtn.Click += async (s, e) => await _party.RemoveFromQueueAsync(itemId);
+                    actions.Children.Add(delBtn);
+                    row.Children.Add(actions);
+
+                    var meta = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+                    meta.Children.Add(new TextBlock
+                    {
+                        Text = item.Title,
+                        FontSize = 12,
+                        FontWeight = isCurrent ? FontWeights.SemiBold : FontWeights.Normal,
+                        Foreground = isCurrent ? Res("AccentText") : Res("TextPrimary"),
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                    });
+                    var subtitle = (isCurrent ? "Now playing · " : string.Empty) + svcName +
+                        (!string.IsNullOrEmpty(item.AddedByName) ? " · " + item.AddedByName : string.Empty);
+                    meta.Children.Add(new TextBlock
+                    {
+                        Text = subtitle,
+                        FontSize = 10.5,
+                        Foreground = Res("TextTertiary"),
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                    });
+                    row.Children.Add(meta);
+
+                    QueueItemsPanel.Children.Add(new Border
+                    {
+                        Background = isCurrent ? Res("AccentSoft") : Res("BgCard"),
+                        BorderBrush = isCurrent ? Res("AccentText") : Res("BorderSubtle"),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(8),
+                        Padding = new Thickness(9, 7, 6, 7),
+                        Margin = new Thickness(0, 0, 0, 6),
+                        Child = row,
+                    });
+                }
+
                 ChatMessagesPanel.Children.Clear();
                 if (_party.Messages.Count == 0)
                 {
@@ -2329,6 +2504,116 @@ namespace Streamy
                 PartyLobbyPanel.Visibility = Visibility.Visible;
                 PartyRoomPanel.Visibility = Visibility.Collapsed;
                 PartyErrorText.Text = _party.Error ?? string.Empty;
+
+                var liveUrl = PlayerWebView?.CoreWebView2?.Source;
+                var hasVideoUrl = Routes.StreamingUrl(liveUrl) != null || Routes.StreamingUrl(_currentPlayerUrl) != null;
+                CreatePartyButtonText.Text = hasVideoUrl ? "Create room with current video" : "Create empty room";
+
+                PartySavedRoomsPanel.Children.Clear();
+                PartySavedRoomsSection.Visibility = _party.SavedRooms.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                foreach (var room in _party.SavedRooms)
+                {
+                    var roomCode = room.Code;
+                    var isCreator = room.IsCreator;
+                    var cardStack = new StackPanel();
+                    var topRow = new DockPanel { LastChildFill = true };
+                    var enterBtn = new Button
+                    {
+                        Content = "Enter",
+                        Style = (Style)FindResource("PrimaryButton"),
+                        MinHeight = 26,
+                        Padding = new Thickness(10, 0, 10, 0),
+                        FontSize = 11.5,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    enterBtn.Click += async (s, e) => await _party.JoinPartyAsync(roomCode);
+                    DockPanel.SetDock(enterBtn, Dock.Right);
+                    topRow.Children.Add(enterBtn);
+
+                    var info = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
+                    var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
+                    titleRow.Children.Add(new TextBlock
+                    {
+                        Text = room.Name,
+                        FontSize = 13,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = Res("TextPrimary"),
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxWidth = 135,
+                    });
+                    titleRow.Children.Add(new TextBlock
+                    {
+                        Text = room.Code,
+                        FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                        FontSize = 10.5,
+                        Foreground = Res("TextTertiary"),
+                        Margin = new Thickness(6, 2, 0, 0),
+                    });
+                    info.Children.Add(titleRow);
+                    info.Children.Add(new TextBlock
+                    {
+                        Text = string.IsNullOrWhiteSpace(room.MediaUrl) ? "Empty queue" : DisplayTitle(room.Title),
+                        FontSize = 11.5,
+                        Foreground = Res("TextSecondary"),
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        Margin = new Thickness(0, 2, 0, 0),
+                    });
+                    topRow.Children.Add(info);
+                    cardStack.Children.Add(topRow);
+
+                    var foot = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+                    var rightActions = new StackPanel { Orientation = Orientation.Horizontal };
+                    DockPanel.SetDock(rightActions, Dock.Right);
+                    var forgetBtn = new Button
+                    {
+                        Content = "Hide",
+                        Style = (Style)FindResource("GhostButton"),
+                        MinHeight = 22,
+                        Padding = new Thickness(6, 0, 6, 0),
+                        FontSize = 10.5,
+                        Foreground = Res("TextTertiary"),
+                        ToolTip = "Remove from Your Rooms",
+                    };
+                    forgetBtn.Click += async (s, e) => await _party.ForgetRoomAsync(roomCode);
+                    rightActions.Children.Add(forgetBtn);
+                    if (isCreator)
+                    {
+                        var delBtn = new Button
+                        {
+                            Content = "Delete",
+                            Style = (Style)FindResource("GhostButton"),
+                            MinHeight = 22,
+                            Padding = new Thickness(6, 0, 6, 0),
+                            FontSize = 10.5,
+                            Foreground = Res("DangerBrush"),
+                            ToolTip = "Permanently delete this room",
+                        };
+                        delBtn.Click += async (s, e) => await _party.DeleteRoomAsync(roomCode);
+                        rightActions.Children.Add(delBtn);
+                    }
+                    foot.Children.Add(rightActions);
+
+                    var statusText = $"{room.MemberCount} online · {room.QueueCount} in queue";
+                    foot.Children.Add(new TextBlock
+                    {
+                        Text = statusText,
+                        FontSize = 10.5,
+                        Foreground = room.MemberCount > 0 ? Res("SuccessBrush") : Res("TextTertiary"),
+                        VerticalAlignment = VerticalAlignment.Center,
+                    });
+                    cardStack.Children.Add(foot);
+
+                    PartySavedRoomsPanel.Children.Add(new Border
+                    {
+                        Background = Res("BgCard"),
+                        BorderBrush = Res("BorderSubtle"),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(10),
+                        Padding = new Thickness(11, 9, 11, 8),
+                        Margin = new Thickness(0, 0, 0, 8),
+                        Child = cardStack,
+                    });
+                }
             }
             WriteDiagnosticsIfDue(force: true);
         }
@@ -2548,16 +2833,78 @@ namespace Streamy
         {
             var liveUrl = PlayerWebView?.CoreWebView2?.Source;
             if (Routes.StreamingUrl(liveUrl) != null) _currentPlayerUrl = liveUrl;
-            if (string.IsNullOrEmpty(_currentPlayerUrl) || Routes.StreamingUrl(_currentPlayerUrl) == null)
-            {
-                PartyErrorText.Text = "Open a video in Netflix, Prime Video, Hotstar, or YouTube first.";
-                return;
-            }
-            var src = Routes.FindSource(_currentPlayerUrl);
-            await _party.CreatePartyAsync(Routes.CleanTitle(_currentPlayerTitle, src), _currentPlayerUrl, src?.Id ?? "netflix", _lastVideoPos, _lastVideoPlaying);
+            var hasVideo = !string.IsNullOrEmpty(_currentPlayerUrl) && Routes.StreamingUrl(_currentPlayerUrl) != null;
+            var src = hasVideo ? Routes.FindSource(_currentPlayerUrl) : null;
+            var roomName = CreateRoomNameBox.Text?.Trim();
+            var mediaTitle = hasVideo ? Routes.CleanTitle(_currentPlayerTitle, src) : string.Empty;
+            var ok = await _party.CreatePartyAsync(
+                mediaTitle,
+                hasVideo ? _currentPlayerUrl : string.Empty,
+                src?.Id,
+                hasVideo ? _lastVideoPos : 0,
+                hasVideo && _lastVideoPlaying,
+                string.IsNullOrEmpty(roomName) ? (string.IsNullOrEmpty(mediaTitle) ? "Watch Party" : mediaTitle) : roomName);
+            if (ok) CreateRoomNameBox.Text = string.Empty;
         }
 
         private async void JoinParty_Click(object sender, RoutedEventArgs e) => await _party.JoinPartyAsync(JoinCodeBox.Text);
+
+        private void PartyTabQueue_Click(object sender, RoutedEventArgs e)
+        {
+            _partyQueueTabSelected = true;
+            UpdatePartyUi();
+        }
+
+        private void PartyTabChat_Click(object sender, RoutedEventArgs e)
+        {
+            _partyQueueTabSelected = false;
+            UpdatePartyUi();
+        }
+
+        private async void AddToQueue_Click(object sender, RoutedEventArgs e)
+        {
+            var url = QueueUrlBox.Text?.Trim();
+            if (string.IsNullOrEmpty(url)) return;
+            var ok = await _party.AddToQueueAsync(_party.Code, null, url);
+            if (ok) QueueUrlBox.Text = string.Empty;
+        }
+
+        private async void QueueUrlBox_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter)
+            {
+                var url = QueueUrlBox.Text?.Trim();
+                if (string.IsNullOrEmpty(url)) return;
+                var ok = await _party.AddToQueueAsync(_party.Code, null, url);
+                if (ok) QueueUrlBox.Text = string.Empty;
+            }
+        }
+
+        private async void AddCurrentPageToQueue_Click(object sender, RoutedEventArgs e)
+        {
+            var liveUrl = PlayerWebView?.CoreWebView2?.Source;
+            var activeUrl = Routes.StreamingUrl(liveUrl) != null ? liveUrl : _currentPlayerUrl;
+            if (string.IsNullOrEmpty(activeUrl)) return;
+            var src = Routes.FindSource(activeUrl);
+            var title = Routes.CleanTitle(_currentPlayerTitle, src);
+            await _party.AddToQueueAsync(_party.Code, title, activeUrl, src?.Id);
+        }
+
+        private async void NextQueue_Click(object sender, RoutedEventArgs e) => await _party.AdvanceQueueAsync(_party.CurrentQueueItemId);
+
+        private async void DeleteActiveRoom_Click(object sender, RoutedEventArgs e)
+        {
+            if (string.IsNullOrEmpty(_party.Code)) return;
+            var res = MessageBox.Show(
+                $"Delete \"{_party.RoomName}\"? This removes the room and its queue for everyone.",
+                "Delete Watch Party Room",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (res == MessageBoxResult.Yes)
+            {
+                await _party.DeleteRoomAsync(_party.Code);
+            }
+        }
 
         private async void CopyPartyCode_Click(object sender, RoutedEventArgs e)
         {

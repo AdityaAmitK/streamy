@@ -87,6 +87,21 @@ CREATE TABLE IF NOT EXISTS watch_party_messages (
  created_at INTEGER GENERATED ALWAYS AS (json_extract(data,'$.createdAt')) VIRTUAL
 );
 CREATE INDEX IF NOT EXISTS watch_party_messages_party ON watch_party_messages(party_id,created_at);
+CREATE TABLE IF NOT EXISTS watch_party_saved_rooms (
+ subject TEXT NOT NULL,
+ party_id TEXT NOT NULL REFERENCES watch_parties(id) ON DELETE CASCADE,
+ joined_at INTEGER NOT NULL,
+ last_visited_at INTEGER NOT NULL,
+ PRIMARY KEY(subject, party_id)
+);
+CREATE INDEX IF NOT EXISTS watch_party_saved_rooms_subject ON watch_party_saved_rooms(subject, last_visited_at DESC);
+CREATE TABLE IF NOT EXISTS watch_party_queue (
+ id TEXT PRIMARY KEY,
+ party_id TEXT NOT NULL REFERENCES watch_parties(id) ON DELETE CASCADE,
+ position INTEGER NOT NULL,
+ data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS watch_party_queue_party ON watch_party_queue(party_id, position);
 `
 
 func Open(path string) (*Store, error) {
@@ -182,7 +197,7 @@ func signalTopic(code, peerID string) string { return partyTopic("signals", code
 
 func SubscriptionTopic(fn, subject string, raw json.RawMessage) (string, error) {
 	switch fn {
-	case "sync:changes", "devices:list", "play:pending":
+	case "sync:changes", "devices:list", "play:pending", "watchParty:myRooms":
 		return accountTopic(fn, subject), nil
 	case "watchParty:preview", "watchParty:state", "watchParty:messages", "watchParty:signals":
 		var args struct{ Code, PeerID string }

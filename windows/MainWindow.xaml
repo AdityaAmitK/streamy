@@ -273,113 +273,62 @@
                 </DockPanel>
 
                 <!-- Lobby (not in a party) -->
-                <StackPanel x:Name="PartyLobbyPanel" DockPanel.Dock="Top">
-                    <Border Width="52" Height="52" CornerRadius="26" Background="{StaticResource AccentSoft}" HorizontalAlignment="Left" Margin="0,4,0,14">
-                        <TextBlock Text="&#xE716;" Style="{StaticResource Glyph}" FontSize="22" Foreground="{StaticResource AccentText}" />
-                    </Border>
-                    <TextBlock Text="Watch together" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,4" />
-                    <TextBlock Text="Playback stays in sync for everyone, with chat and voice. Works across Mac, iPhone, web, and Windows."
-                               Foreground="{StaticResource TextSecondary}" FontSize="12.5" LineHeight="18" TextWrapping="Wrap" Margin="0,0,0,16" />
-                    <Button Style="{StaticResource PrimaryButton}" HorizontalAlignment="Stretch" MinHeight="36" Click="CreateParty_Click">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="&#xE768;" Style="{StaticResource Glyph}" FontSize="12" Margin="0,0,8,0" />
-                            <TextBlock Text="Start a party with this video" VerticalAlignment="Center" />
+                <ScrollViewer x:Name="PartyLobbyPanel" VerticalScrollBarVisibility="Auto" Focusable="False">
+                    <StackPanel>
+                        <StackPanel x:Name="PartySavedRoomsSection" Visibility="Collapsed" Margin="0,0,0,16">
+                            <TextBlock Text="YOUR ROOMS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextTertiary}" Margin="2,0,0,8" />
+                            <StackPanel x:Name="PartySavedRoomsPanel" />
                         </StackPanel>
-                    </Button>
-                    <Grid Margin="0,20,0,12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Border Grid.Column="0" Height="1" Background="{StaticResource BorderSubtle}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1" Text="or join with a code" FontSize="11.5" Foreground="{StaticResource TextTertiary}" Margin="10,0" />
-                        <Border Grid.Column="2" Height="1" Background="{StaticResource BorderSubtle}" VerticalAlignment="Center" />
-                    </Grid>
-                    <DockPanel LastChildFill="True">
-                        <Button DockPanel.Dock="Right" Content="Join" Style="{StaticResource SecondaryButton}" MinHeight="36" Margin="8,0,0,0" Click="JoinParty_Click" />
-                        <Grid>
-                            <TextBox x:Name="JoinCodeBox" Style="{StaticResource InputBox}" MinHeight="36" FontSize="14" FontFamily="Cascadia Mono, Consolas" CharacterCasing="Upper" AutomationProperties.Name="Room code" />
-                            <TextBlock Text="Room code" Foreground="{StaticResource TextTertiary}" FontSize="13" IsHitTestVisible="False" VerticalAlignment="Center" Margin="13,0,8,0" TextTrimming="CharacterEllipsis">
-                                <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
-                                        <Setter Property="Visibility" Value="Collapsed" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding Text, ElementName=JoinCodeBox}" Value="">
-                                                <Setter Property="Visibility" Value="Visible" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </TextBlock.Style>
-                            </TextBlock>
+
+                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Create a persistent room" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                <TextBlock Text="Stays saved across sessions. Anyone can queue videos from Netflix, Prime, Hotstar, YouTube, or any URL."
+                                           Foreground="{StaticResource TextSecondary}" FontSize="11.5" LineHeight="16" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                <Grid Margin="0,0,0,8">
+                                    <TextBox x:Name="CreateRoomNameBox" Style="{StaticResource InputBox}" MinHeight="34" FontSize="13" AutomationProperties.Name="Room name" />
+                                    <TextBlock Text="Room name (e.g. Friday Movie Night)" Foreground="{StaticResource TextTertiary}" FontSize="12.5" IsHitTestVisible="False" VerticalAlignment="Center" Margin="13,0,8,0" TextTrimming="CharacterEllipsis">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Text, ElementName=CreateRoomNameBox}" Value="">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Grid>
+                                <Button Style="{StaticResource PrimaryButton}" HorizontalAlignment="Stretch" MinHeight="34" Click="CreateParty_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="&#xE710;" Style="{StaticResource Glyph}" FontSize="12" Margin="0,0,8,0" />
+                                        <TextBlock x:Name="CreatePartyButtonText" Text="Create room" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+
+                        <Grid Margin="0,4,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Height="1" Background="{StaticResource BorderSubtle}" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" Text="or join with a code" FontSize="11" Foreground="{StaticResource TextTertiary}" Margin="10,0" />
+                            <Border Grid.Column="2" Height="1" Background="{StaticResource BorderSubtle}" VerticalAlignment="Center" />
                         </Grid>
-                    </DockPanel>
-                    <TextBlock x:Name="PartyErrorText" Foreground="{StaticResource DangerBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0" />
-                </StackPanel>
-
-                <!-- Active room -->
-                <DockPanel x:Name="PartyRoomPanel" Visibility="Collapsed" LastChildFill="True">
-                    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-                        <!-- Room code card -->
-                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="14,12" Margin="0,0,0,10">
-                            <StackPanel>
-                                <DockPanel LastChildFill="True">
-                                    <Button x:Name="CopyPartyLinkButton" DockPanel.Dock="Right" Content="Copy link" Style="{StaticResource SecondaryButton}" MinHeight="28" Padding="10,0" FontSize="12" VerticalAlignment="Center" Click="CopyPartyCode_Click" />
-                                    <StackPanel>
-                                        <TextBlock Text="Room code" FontSize="11" Foreground="{StaticResource TextTertiary}" />
-                                        <TextBlock x:Name="RoomCodeText" FontFamily="Cascadia Mono, Consolas" FontSize="20" FontWeight="Bold" Foreground="{StaticResource TextPrimary}" Margin="0,1,0,0" />
-                                    </StackPanel>
-                                </DockPanel>
-                                <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,10" />
-                                <StackPanel Orientation="Horizontal">
-                                    <Ellipse Width="7" Height="7" Fill="{StaticResource SuccessBrush}" Margin="0,0,7,0" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="RoomTitleText" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis" MaxWidth="240" />
-                                </StackPanel>
-                                <TextBlock x:Name="RoomControlHintText" FontSize="11.5" Foreground="{StaticResource TextTertiary}" Margin="14,3,0,0" TextWrapping="Wrap" />
-                            </StackPanel>
-                        </Border>
-                        <TextBlock x:Name="RoomErrorText" Foreground="{StaticResource DangerBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed" />
-
-                        <!-- Voice -->
-                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,12">
-                            <StackPanel>
-                                <DockPanel LastChildFill="True">
-                                    <StackPanel x:Name="VoiceControlsRow" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button x:Name="VoiceJoinButton" Content="Join voice" Style="{StaticResource PrimaryButton}" MinHeight="28" Padding="12,0" FontSize="12" Click="VoiceJoin_Click" />
-                                        <Button x:Name="VoiceMuteButton" Content="Mute" Style="{StaticResource SecondaryButton}" MinHeight="28" Padding="10,0" FontSize="12" Margin="0,0,6,0" Visibility="Collapsed" Click="VoiceMute_Click" />
-                                        <Button x:Name="VoiceLeaveButton" Content="Leave" Style="{StaticResource DangerButton}" MinHeight="28" Padding="10,0" FontSize="12" Visibility="Collapsed" Click="VoiceLeave_Click" />
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <TextBlock Text="&#xE720;" Style="{StaticResource Glyph}" FontSize="14" Foreground="{StaticResource TextSecondary}" Margin="0,0,8,0" />
-                                        <TextBlock x:Name="VoiceStatusText" Text="Voice" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </DockPanel>
-                                <TextBlock x:Name="VoiceErrorText" Foreground="{StaticResource DangerBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed" />
-                            </StackPanel>
-                        </Border>
-
-                        <TextBlock Text="In the room" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextTertiary}" Margin="2,0,0,6" />
-                        <WrapPanel x:Name="RoomMembersPanel" Margin="0,0,0,8" />
-                        <Button Style="{StaticResource GhostButton}" HorizontalAlignment="Left" MinHeight="28" Padding="6,0" Foreground="{StaticResource DangerBrush}" Click="LeaveParty_Click">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="&#xE89B;" Style="{StaticResource Glyph}" FontSize="12" Margin="0,0,7,0" />
-                                <TextBlock Text="Leave party" VerticalAlignment="Center" FontSize="12.5" />
-                            </StackPanel>
-                        </Button>
-                    </StackPanel>
-
-                    <!-- Chat composer -->
-                    <Border DockPanel.Dock="Bottom" Background="{StaticResource BgInput}" Style="{StaticResource InputField}" CornerRadius="8" Padding="12,0,4,0" Margin="0,10,0,0" MinHeight="40">
                         <DockPanel LastChildFill="True">
-                            <Button DockPanel.Dock="Right" Content="&#xE724;" Style="{StaticResource IconButton}" Width="32" Height="32" Foreground="{StaticResource AccentText}" Click="SendChat_Click" ToolTip="Send (Enter)" AutomationProperties.Name="Send message" />
+                            <Button DockPanel.Dock="Right" Content="Join" Style="{StaticResource SecondaryButton}" MinHeight="36" Margin="8,0,0,0" Click="JoinParty_Click" />
                             <Grid>
-                                <TextBox x:Name="ChatInputBox" Style="{StaticResource BareInput}" FontSize="13" AutomationProperties.Name="Chat message" KeyDown="ChatInputBox_KeyDown" />
-                                <TextBlock Text="Message the room" Foreground="{StaticResource TextTertiary}" FontSize="13" IsHitTestVisible="False" VerticalAlignment="Center" Margin="2,0,0,0">
+                                <TextBox x:Name="JoinCodeBox" Style="{StaticResource InputBox}" MinHeight="36" FontSize="14" FontFamily="Cascadia Mono, Consolas" CharacterCasing="Upper" AutomationProperties.Name="Room code" />
+                                <TextBlock Text="Room code" Foreground="{StaticResource TextTertiary}" FontSize="13" IsHitTestVisible="False" VerticalAlignment="Center" Margin="13,0,8,0" TextTrimming="CharacterEllipsis">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Visibility" Value="Collapsed" />
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding Text, ElementName=ChatInputBox}" Value="">
+                                                <DataTrigger Binding="{Binding Text, ElementName=JoinCodeBox}" Value="">
                                                     <Setter Property="Visibility" Value="Visible" />
                                                 </DataTrigger>
                                             </Style.Triggers>
@@ -388,13 +337,138 @@
                                 </TextBlock>
                             </Grid>
                         </DockPanel>
-                    </Border>
+                        <TextBlock x:Name="PartyErrorText" Foreground="{StaticResource DangerBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0" />
+                    </StackPanel>
+                </ScrollViewer>
 
-                    <Border Background="#0E0F14" BorderBrush="{StaticResource Divider}" BorderThickness="1" CornerRadius="10">
-                        <ScrollViewer x:Name="ChatScrollView" VerticalScrollBarVisibility="Auto" Padding="10" Focusable="False">
-                            <StackPanel x:Name="ChatMessagesPanel" />
-                        </ScrollViewer>
-                    </Border>
+                <!-- Active room -->
+                <DockPanel x:Name="PartyRoomPanel" Visibility="Collapsed" LastChildFill="True">
+                    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                        <!-- Room card -->
+                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
+                            <StackPanel>
+                                <DockPanel LastChildFill="True">
+                                    <Button x:Name="CopyPartyLinkButton" DockPanel.Dock="Right" Content="Copy link" Style="{StaticResource SecondaryButton}" MinHeight="26" Padding="9,0" FontSize="11.5" VerticalAlignment="Center" Click="CopyPartyCode_Click" />
+                                    <StackPanel>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock x:Name="RoomNameText" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis" MaxWidth="155" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="RoomCodeText" FontFamily="Cascadia Mono, Consolas" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextTertiary}" Margin="6,0,0,0" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <TextBlock x:Name="RoomControlHintText" FontSize="11" Foreground="{StaticResource TextTertiary}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </DockPanel>
+                                <Border Height="1" Background="{StaticResource BorderSubtle}" Margin="0,8" />
+                                <DockPanel LastChildFill="True">
+                                    <Button x:Name="NextQueueButton" DockPanel.Dock="Right" Content="Next" Style="{StaticResource SecondaryButton}" MinHeight="24" Padding="8,0" FontSize="11" Margin="6,0,0,0" Visibility="Collapsed" Click="NextQueue_Click" ToolTip="Play next video in queue" />
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="7" Height="7" Fill="{StaticResource SuccessBrush}" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="RoomTitleText" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis" MaxWidth="200" />
+                                    </StackPanel>
+                                </DockPanel>
+                            </StackPanel>
+                        </Border>
+                        <TextBlock x:Name="RoomErrorText" Foreground="{StaticResource DangerBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed" />
+
+                        <!-- Voice -->
+                        <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" CornerRadius="10" Padding="12,8" Margin="0,0,0,10">
+                            <StackPanel>
+                                <DockPanel LastChildFill="True">
+                                    <StackPanel x:Name="VoiceControlsRow" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="VoiceJoinButton" Content="Join voice" Style="{StaticResource PrimaryButton}" MinHeight="26" Padding="10,0" FontSize="11.5" Click="VoiceJoin_Click" />
+                                        <Button x:Name="VoiceMuteButton" Content="Mute" Style="{StaticResource SecondaryButton}" MinHeight="26" Padding="9,0" FontSize="11.5" Margin="0,0,6,0" Visibility="Collapsed" Click="VoiceMute_Click" />
+                                        <Button x:Name="VoiceLeaveButton" Content="Leave" Style="{StaticResource DangerButton}" MinHeight="26" Padding="9,0" FontSize="11.5" Visibility="Collapsed" Click="VoiceLeave_Click" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="&#xE720;" Style="{StaticResource Glyph}" FontSize="13" Foreground="{StaticResource TextSecondary}" Margin="0,0,7,0" />
+                                        <TextBlock x:Name="VoiceStatusText" Text="Voice" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </DockPanel>
+                                <TextBlock x:Name="VoiceErrorText" Foreground="{StaticResource DangerBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Border>
+
+                        <WrapPanel x:Name="RoomMembersPanel" Margin="0,0,0,6" />
+                        <DockPanel Margin="0,0,0,8">
+                            <Button x:Name="DeleteRoomButton" DockPanel.Dock="Right" Content="Delete room" Style="{StaticResource GhostButton}" MinHeight="26" Padding="6,0" FontSize="11.5" Foreground="{StaticResource DangerBrush}" Visibility="Collapsed" Click="DeleteActiveRoom_Click" />
+                            <Button Style="{StaticResource GhostButton}" HorizontalAlignment="Left" MinHeight="26" Padding="6,0" Foreground="{StaticResource TextSecondary}" Click="LeaveParty_Click" ToolTip="Leave live session (room stays saved)">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE89B;" Style="{StaticResource Glyph}" FontSize="11.5" Margin="0,0,6,0" />
+                                    <TextBlock Text="Leave room" VerticalAlignment="Center" FontSize="12" />
+                                </StackPanel>
+                            </Button>
+                        </DockPanel>
+
+                        <!-- Queue / Chat tab switcher -->
+                        <Grid Margin="0,2,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="6" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="PartyTabQueueButton" Grid.Column="0" Content="Queue (0)" Style="{StaticResource PrimaryButton}" MinHeight="30" FontSize="12" Click="PartyTabQueue_Click" />
+                            <Button x:Name="PartyTabChatButton" Grid.Column="2" Content="Chat" Style="{StaticResource SecondaryButton}" MinHeight="30" FontSize="12" Click="PartyTabChat_Click" />
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- Queue tab -->
+                    <DockPanel x:Name="PartyQueuePanel" LastChildFill="True">
+                        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                            <DockPanel LastChildFill="True">
+                                <Button DockPanel.Dock="Right" Content="Add" Style="{StaticResource PrimaryButton}" MinHeight="32" Padding="12,0" FontSize="12" Margin="6,0,0,0" Click="AddToQueue_Click" />
+                                <Grid>
+                                    <TextBox x:Name="QueueUrlBox" Style="{StaticResource InputBox}" MinHeight="32" FontSize="12" AutomationProperties.Name="Video URL" KeyDown="QueueUrlBox_KeyDown" />
+                                    <TextBlock Text="Paste video URL from any platform" Foreground="{StaticResource TextTertiary}" FontSize="11.5" IsHitTestVisible="False" VerticalAlignment="Center" Margin="11,0,6,0" TextTrimming="CharacterEllipsis">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Text, ElementName=QueueUrlBox}" Value="">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Grid>
+                            </DockPanel>
+                            <Button x:Name="AddCurrentPageToQueueButton" Content="+ Add current page to queue" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Stretch" MinHeight="28" FontSize="11.5" Margin="0,6,0,0" Visibility="Collapsed" Click="AddCurrentPageToQueue_Click" />
+                        </StackPanel>
+                        <Border Background="#0E0F14" BorderBrush="{StaticResource Divider}" BorderThickness="1" CornerRadius="10">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8" Focusable="False">
+                                <StackPanel x:Name="QueueItemsPanel" />
+                            </ScrollViewer>
+                        </Border>
+                    </DockPanel>
+
+                    <!-- Chat tab -->
+                    <DockPanel x:Name="PartyChatPanel" Visibility="Collapsed" LastChildFill="True">
+                        <Border DockPanel.Dock="Bottom" Background="{StaticResource BgInput}" Style="{StaticResource InputField}" CornerRadius="8" Padding="12,0,4,0" Margin="0,10,0,0" MinHeight="40">
+                            <DockPanel LastChildFill="True">
+                                <Button DockPanel.Dock="Right" Content="&#xE724;" Style="{StaticResource IconButton}" Width="32" Height="32" Foreground="{StaticResource AccentText}" Click="SendChat_Click" ToolTip="Send (Enter)" AutomationProperties.Name="Send message" />
+                                <Grid>
+                                    <TextBox x:Name="ChatInputBox" Style="{StaticResource BareInput}" FontSize="13" AutomationProperties.Name="Chat message" KeyDown="ChatInputBox_KeyDown" />
+                                    <TextBlock Text="Message the room" Foreground="{StaticResource TextTertiary}" FontSize="13" IsHitTestVisible="False" VerticalAlignment="Center" Margin="2,0,0,0">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Text, ElementName=ChatInputBox}" Value="">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Grid>
+                            </DockPanel>
+                        </Border>
+
+                        <Border Background="#0E0F14" BorderBrush="{StaticResource Divider}" BorderThickness="1" CornerRadius="10">
+                            <ScrollViewer x:Name="ChatScrollView" VerticalScrollBarVisibility="Auto" Padding="10" Focusable="False">
+                                <StackPanel x:Name="ChatMessagesPanel" />
+                            </ScrollViewer>
+                        </Border>
+                    </DockPanel>
                 </DockPanel>
             </DockPanel>
         </Border>
