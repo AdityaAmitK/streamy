@@ -1,4 +1,4 @@
-import { Apple, Code2, Download as DownloadIcon, Monitor, Smartphone } from "lucide-react";
+import { Code2, Download as DownloadIcon, Monitor } from "lucide-react";
 import { useTitle } from "../lib/hooks";
 
 const isWindows = typeof navigator !== "undefined" && /Win/i.test(navigator.platform || navigator.userAgent);
@@ -46,28 +46,6 @@ export function Download() {
     </section>
   );
 
-  const iosCard = (
-    <section className="download-card" aria-labelledby="ios-title" key="ios">
-      <span className="icon" style={{ display: "grid", placeItems: "center", background: "var(--surface-2)" }}>
-        <Smartphone size={34} />
-      </span>
-      <h2 id="ios-title">iPhone &amp; iPad</h2>
-      <p>Shares the same library and opens each title straight in the service’s own app. It’s an invite-only beta on TestFlight for now.</p>
-      <ul>
-        <li>Ask Aditya for a TestFlight invite.</li>
-        <li>Install TestFlight from the App Store, then accept the invite.</li>
-        <li>Sign in with the same Google account to sync.</li>
-      </ul>
-      <div className="row wrap">
-        <a className="btn lg" href="https://apps.apple.com/app/testflight/id899247664" target="_blank" rel="noopener noreferrer">
-          <Apple />
-          Get TestFlight
-        </a>
-      </div>
-      <p className="fine">iOS and iPadOS 18 or later</p>
-    </section>
-  );
-
   return (
     <>
       <div className="page-head">
@@ -77,7 +55,7 @@ export function Download() {
         </div>
       </div>
       <div className="download-hero">
-        {isWindows ? [windowsCard, macCard, iosCard] : [macCard, windowsCard, iosCard]}
+        {isWindows ? [windowsCard, macCard] : [macCard, windowsCard]}
       </div>
       <section className="download-card" style={{ marginTop: 20, maxWidth: 680 }} aria-labelledby="oss-title">
         <span className="icon" style={{ display: "grid", placeItems: "center", background: "var(--surface-2)" }}>
