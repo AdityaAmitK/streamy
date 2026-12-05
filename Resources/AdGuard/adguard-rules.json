@@ -1,118 +1,1371 @@
 [
-  {
-    "trigger": {
-      "url-filter": "^https?://imasdk\\.googleapis\\.com/js/sdkloader/ima3\\.js([?].*)?$",
-      "resource-type": ["script"],
-      "if-domain": ["*sonyliv.com", "*zee5.com", "*fancode.com"]
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://imasdk\\.googleapis\\.com/js/sdkloader/ima3\\.js([?].*)?$",
+                        "resource-type":  [
+                                              "script"
+                                          ],
+                        "if-domain":  [
+                                          "*sonyliv.com",
+                                          "*zee5.com",
+                                          "*fancode.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
     },
-    "action": { "type": "block" }
-  },
-  {
-    "trigger": {
-      "url-filter": "^https?://imasdk\\.googleapis\\.com/js/core/",
-      "if-domain": ["*sonyliv.com", "*zee5.com", "*fancode.com"]
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://imasdk\\.googleapis\\.com/js/core/",
+                        "if-domain":  [
+                                          "*sonyliv.com",
+                                          "*zee5.com",
+                                          "*fancode.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
     },
-    "action": { "type": "block" }
-  },
-  {
-    "trigger": {
-      "url-filter": "^https?://([a-z0-9-]+\\.)?(pubads\\.g\\.doubleclick\\.net|securepubads\\.g\\.doubleclick\\.net|g\\.doubleclick\\.net|ad\\.doubleclick\\.net|pagead2\\.googlesyndication\\.com|tpc\\.googlesyndication\\.com|videoplaza\\.tv)(/|$)"
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?pubads\\.g\\.doubleclick\\.net[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
     },
-    "action": { "type": "block" }
-  },
-  {
-    "trigger": {
-      "url-filter": "^https?://([a-z0-9-]+\\.)?(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google\\.[a-z.]+|2mdn\\.net|fwmrm\\.net|innovid\\.com|adnxs\\.com|adnxs-simple\\.com|pubmatic\\.com|rubiconproject\\.com|openx\\.net|casalemedia\\.com|criteo\\.com|criteo\\.net|taboola\\.com|outbrain\\.com|moatads\\.com|adsrvr\\.org|advertising\\.com|adform\\.net|smartadserver\\.com|serving-sys\\.com|sizmek\\.com|spotxchange\\.com|spotx\\.tv|springserve\\.com|teads\\.tv|yieldmo\\.com|indexww\\.com|33across\\.com|sharethrough\\.com|triplelift\\.com|lijit\\.com|sonobi\\.com|gumgum\\.com|vungle\\.com|applovin\\.com|chartboost\\.com|inmobi\\.com|ironsrc\\.com|flurry\\.com|vidoomy\\.com|vidazoo\\.com|primis\\.tech|aniview\\.com|connatix\\.com|mgid\\.com|revcontent\\.com|zedo\\.com|adroll\\.com|bidswitch\\.net|rlcdn\\.com|krxd\\.net|bluekai\\.com|exelator\\.com|agkn\\.com|tapad\\.com|quantserve\\.com|scorecardresearch\\.com|adcolony\\.com|amazon-adsystem\\.com|adsystem\\.com|ad-delivery\\.net|adsafeprotected\\.com|doubleverify\\.com|iasds01\\.com|integralads\\.com|jwpltx\\.com)(/|$)",
-      "load-type": ["third-party"]
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?securepubads\\.g\\.doubleclick\\.net[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
     },
-    "action": { "type": "block" }
-  },
-  {
-    "trigger": {
-      "url-filter": "^https?://([a-z0-9-]+\\.)?youtube\\.com/(api/stats/ads|pagead/|ptracking|get_midroll_info|youtubei/v1/log_event)",
-      "if-domain": ["*youtube.com"]
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?g\\.doubleclick\\.net[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
     },
-    "action": { "type": "block" }
-  },
-  {
-    "trigger": {
-      "url-filter": "^https?://([a-z0-9-]+\\.)?googlevideo\\.com/.*(&ctier=L|&oad=|&adformat=)",
-      "if-domain": ["*youtube.com"]
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?ad\\.doubleclick\\.net[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
     },
-    "action": { "type": "block" }
-  },
-  {
-    "trigger": {
-      "url-filter": "^https?://(ads|ad|adserver|adsapi|videoads)\\.(zee5|fancode|hotstar|jiohotstar)\\.com(/|$)"
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?pagead2\\.googlesyndication\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
     },
-    "action": { "type": "block" }
-  },
-  {
-    "trigger": {
-      "url-filter": "^https?://([a-z0-9-]+\\.)?akamaized\\.net/zee5/ads/"
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?tpc\\.googlesyndication\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
     },
-    "action": { "type": "block" }
-  },
-  {
-    "trigger": {
-      "url-filter": "^https?://([a-z0-9-]+\\.)?zee5\\.com/(.*/)?(v1/ads|ads/|adconfig|vast|vmap)([/?].*)?$",
-      "if-domain": ["*zee5.com"]
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?videoplaza\\.tv[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
     },
-    "action": { "type": "block" }
-  },
-  {
-    "trigger": {
-      "url-filter": "^https?://([a-z0-9-]+\\.)?(hotstar|jiohotstar)\\.com/.*/(preroll|midroll)([/?].*)?$"
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?doubleclick\\.net[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
     },
-    "action": { "type": "block" }
-  },
-  {
-    "trigger": {
-      "url-filter": "^https?://([a-z0-9-]+\\.)?fancode\\.com/.*/(ads|vast|vmap)([/?].*)?$",
-      "if-domain": ["*fancode.com"]
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?googlesyndication\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
     },
-    "action": { "type": "block" }
-  },
-  {
-    "trigger": {
-      "url-filter": ".*",
-      "if-domain": ["*youtube.com"]
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?googleadservices\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
     },
-    "action": {
-      "type": "css-display-none",
-      "selector": "ytd-ad-slot-renderer, ytd-banner-promo-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-sparkles-web-renderer, ytd-promoted-video-renderer, ytd-display-ad-renderer, ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytd-player-legacy-desktop-watch-ads-renderer, ytd-merch-shelf-renderer, ytd-mealbar-promo-renderer, ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer, #masthead-ad, #player-ads, .ytp-ad-overlay-container, .ytp-ad-text-overlay, .ytp-ad-image-overlay, .ytp-ad-progress-list, .ytp-ad-player-overlay-layout"
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?2mdn\\.net[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?fwmrm\\.net[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?innovid\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?adnxs\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?adnxs-simple\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?pubmatic\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?rubiconproject\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?openx\\.net[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?casalemedia\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?criteo\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?criteo\\.net[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?taboola\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?outbrain\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?moatads\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?adsrvr\\.org[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?advertising\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?adform\\.net[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?smartadserver\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?serving-sys\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?sizmek\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?spotxchange\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?spotx\\.tv[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?springserve\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?teads\\.tv[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?yieldmo\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?indexww\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?33across\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?sharethrough\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?triplelift\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?lijit\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?sonobi\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?gumgum\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?vungle\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?applovin\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?chartboost\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?inmobi\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?ironsrc\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?flurry\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?vidoomy\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?vidazoo\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?primis\\.tech[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?aniview\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?connatix\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?mgid\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?revcontent\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?zedo\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?adroll\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?bidswitch\\.net[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?rlcdn\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?krxd\\.net[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?bluekai\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?exelator\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?agkn\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?tapad\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?quantserve\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?scorecardresearch\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?adcolony\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?amazon-adsystem\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?adsystem\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?ad-delivery\\.net[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?adsafeprotected\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?doubleverify\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?iasds01\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?integralads\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?jwpltx\\.com[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?adservice\\.google\\.[a-z.]+[:/?#]",
+                        "load-type":  [
+                                          "third-party"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?youtube\\.com/api/stats/ads",
+                        "if-domain":  [
+                                          "*youtube.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?youtube\\.com/pagead/",
+                        "if-domain":  [
+                                          "*youtube.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?youtube\\.com/ptracking",
+                        "if-domain":  [
+                                          "*youtube.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?youtube\\.com/get_midroll_info",
+                        "if-domain":  [
+                                          "*youtube.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?youtube\\.com/youtubei/v1/log_event",
+                        "if-domain":  [
+                                          "*youtube.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?googlevideo\\.com/.*\u0026ctier=L",
+                        "if-domain":  [
+                                          "*youtube.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?googlevideo\\.com/.*\u0026oad=",
+                        "if-domain":  [
+                                          "*youtube.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?googlevideo\\.com/.*\u0026adformat=",
+                        "if-domain":  [
+                                          "*youtube.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://ads\\.zee5\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://ads\\.fancode\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://ads\\.hotstar\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://ads\\.jiohotstar\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://ad\\.zee5\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://ad\\.fancode\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://ad\\.hotstar\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://ad\\.jiohotstar\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://adserver\\.zee5\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://adserver\\.fancode\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://adserver\\.hotstar\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://adserver\\.jiohotstar\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://adsapi\\.zee5\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://adsapi\\.fancode\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://adsapi\\.hotstar\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://adsapi\\.jiohotstar\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://videoads\\.zee5\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://videoads\\.fancode\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://videoads\\.hotstar\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://videoads\\.jiohotstar\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?akamaized\\.net/zee5/ads/"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?zee5\\.com/(.*/)?v1/ads([/?].*)?$",
+                        "if-domain":  [
+                                          "*zee5.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?zee5\\.com/(.*/)?ads/([/?].*)?$",
+                        "if-domain":  [
+                                          "*zee5.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?zee5\\.com/(.*/)?adconfig([/?].*)?$",
+                        "if-domain":  [
+                                          "*zee5.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?zee5\\.com/(.*/)?vast([/?].*)?$",
+                        "if-domain":  [
+                                          "*zee5.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?zee5\\.com/(.*/)?vmap([/?].*)?$",
+                        "if-domain":  [
+                                          "*zee5.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?hotstar\\.com/.*/preroll([/?].*)?$"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?hotstar\\.com/.*/midroll([/?].*)?$"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?jiohotstar\\.com/.*/preroll([/?].*)?$"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?jiohotstar\\.com/.*/midroll([/?].*)?$"
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?fancode\\.com/.*/ads([/?].*)?$",
+                        "if-domain":  [
+                                          "*fancode.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?fancode\\.com/.*/vast([/?].*)?$",
+                        "if-domain":  [
+                                          "*fancode.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?fancode\\.com/.*/vmap([/?].*)?$",
+                        "if-domain":  [
+                                          "*fancode.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "block"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  ".*",
+                        "if-domain":  [
+                                          "*youtube.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "css-display-none",
+                       "selector":  "ytd-ad-slot-renderer, ytd-banner-promo-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-sparkles-web-renderer, ytd-promoted-video-renderer, ytd-display-ad-renderer, ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytd-player-legacy-desktop-watch-ads-renderer, ytd-merch-shelf-renderer, ytd-mealbar-promo-renderer, ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer, #masthead-ad, #player-ads, .ytp-ad-overlay-container, .ytp-ad-text-overlay, .ytp-ad-image-overlay, .ytp-ad-progress-list, .ytp-ad-player-overlay-layout"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  ".*",
+                        "if-domain":  [
+                                          "*zee5.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "css-display-none",
+                       "selector":  "div[playeradtag=\"ad\"], [class*=\"adContainer\"], [class*=\"ad-container\"], [class*=\"ima-ad\"], [class*=\"adOverlay\"], [class*=\"ad-overlay\"], .ads-container, .banner-ad"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  ".*",
+                        "if-domain":  [
+                                          "*hotstar.com",
+                                          "*jiohotstar.com"
+                                      ]
+                    },
+        "action":  {
+                       "type":  "css-display-none",
+                       "selector":  "div[data-testid^=\"ad-\"], div[data-testid=\"bbtype-video\"]"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?nflxvideo\\.net[:/?#]"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?nflxso\\.net[:/?#]"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?nflxext\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?aiv-cdn\\.net[:/?#]"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?aiv-delivery\\.net[:/?#]"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?accounts\\.google\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?sonypictures\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?wzrkt\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?clevertap\\.com[:/?#]"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://([^:/]+\\.)?recaptcha\\.net[:/?#]"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://(www\\.)?google\\.com/recaptcha"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://(www\\.)?gstatic\\.com/recaptcha"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://d2r1yp2w7bby2u\\.cloudfront\\.net/js/a\\.js"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
+    },
+    {
+        "trigger":  {
+                        "url-filter":  "^https?://player\\.sonyliv\\.com/assets/"
+                    },
+        "action":  {
+                       "type":  "ignore-previous-rules"
+                   }
     }
-  },
-  {
-    "trigger": {
-      "url-filter": ".*",
-      "if-domain": ["*zee5.com"]
-    },
-    "action": {
-      "type": "css-display-none",
-      "selector": "div[playeradtag=\"ad\"], [class*=\"adContainer\"], [class*=\"ad-container\"], [class*=\"ima-ad\"], [class*=\"adOverlay\"], [class*=\"ad-overlay\"], .ads-container, .banner-ad"
-    }
-  },
-  {
-    "trigger": {
-      "url-filter": ".*",
-      "if-domain": ["*hotstar.com", "*jiohotstar.com"]
-    },
-    "action": {
-      "type": "css-display-none",
-      "selector": "div[data-testid^=\"ad-\"], div[data-testid=\"bbtype-video\"]"
-    }
-  },
-  {
-    "trigger": {
-      "url-filter": "^https?://([a-z0-9-]+\\.)?(nflxvideo\\.net|nflxso\\.net|nflxext\\.com|aiv-cdn\\.net|aiv-delivery\\.net|accounts\\.google\\.com|sonypictures\\.com|wzrkt\\.com|clevertap\\.com|recaptcha\\.net)(/|$)"
-    },
-    "action": { "type": "ignore-previous-rules" }
-  },
-  {
-    "trigger": {
-      "url-filter": "^https?://(www\\.)?(google\\.com/recaptcha|gstatic\\.com/recaptcha|d2r1yp2w7bby2u\\.cloudfront\\.net/js/a\\.js|player\\.sonyliv\\.com/assets/)"
-    },
-    "action": { "type": "ignore-previous-rules" }
-  }
 ]

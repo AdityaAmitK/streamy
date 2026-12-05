@@ -57,9 +57,9 @@ namespace Streamy
         }
 
         // Matches simple domain-only rules produced by the backend bundle:
-        // ^https?://([a-z0-9-]+\.)?example\.com(/|$)
+        // ^https?://([^:/]+\.)?example\.com[:/?#] (WebKit-safe) or legacy (/|$)
         private static readonly Regex SimpleDomainRuleRegex = new Regex(
-            @"^\^https\?://\(\[a-z0-9-\]\+\\\.\)\?([a-z0-9\\.-]+)\(/\|\$\)$",
+            @"^\^https\?://\(\[\^:/\]\+\\\.\)\?([a-z0-9\\.-]+)\[:/\?#\]$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly HttpClient Http = new HttpClient(new HttpClientHandler
