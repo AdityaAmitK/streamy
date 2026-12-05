@@ -19,8 +19,8 @@ final class AdGuardBlocker {
     private static let lastUpdatedKey = "adguard.lastUpdated"
     private static let ruleCountKey = "adguard.ruleCount"
     private static let rulesVersionKey = "adguard.rulesVersion"
-    private static let currentRulesVersion = 3
-    private static let ruleListIdentifier = "streamy-adguard-rules-v3"
+    private static let currentRulesVersion = 4
+    private static let ruleListIdentifier = "streamy-adguard-rules-v4"
     private static let refreshInterval: TimeInterval = 24 * 60 * 60
     private nonisolated static let maxDynamicDomainRules = 25_000
 
@@ -457,7 +457,6 @@ final class AdGuardBlocker {
           }
 
           const IMA_RE = /^https?:\\/\\/imasdk\\.googleapis\\.com\\/js\\/sdkloader\\/ima3\\.js(\\?.*)?$/i;
-          const DAI_RE = /^https?:\\/\\/imasdk\\.googleapis\\.com\\/js\\/sdkloader\\/ima3_dai\\.js(\\?.*)?$/i;
           const GPT_RE = /^https?:\\/\\/(securepubads\\.g\\.doubleclick\\.net|www\\.googletagservices\\.com)\\/tag\\/js\\/gpt\\.js(\\?.*)?$/i;
 
           function interceptScriptNode(node) {
@@ -465,9 +464,8 @@ final class AdGuardBlocker {
             const src = node.getAttribute?.('src') || node.src || '';
             if (!src) return false;
             const isIma = IMA_RE.test(src);
-            const isDai = !isIma && DAI_RE.test(src);
-            const isGpt = !isIma && !isDai && GPT_RE.test(src);
-            if (!isIma && !isDai && !isGpt) return false;
+            const isGpt = !isIma && GPT_RE.test(src);
+            if (!isIma && !isGpt) return false;
 
             try { node.removeAttribute('src'); } catch (_) {}
             node.setAttribute('data-streamy-redirected', src);

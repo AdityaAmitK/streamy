@@ -1,7 +1,7 @@
 [
   {
     "trigger": {
-      "url-filter": "^https?://imasdk\\.googleapis\\.com/js/sdkloader/ima3(_dai)?\\.js([?].*)?$",
+      "url-filter": "^https?://imasdk\\.googleapis\\.com/js/sdkloader/ima3\\.js([?].*)?$",
       "resource-type": ["script"],
       "if-domain": ["*sonyliv.com", "*zee5.com", "*fancode.com"]
     },

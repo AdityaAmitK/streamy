@@ -36,10 +36,6 @@ namespace Streamy
             @"^https?://imasdk\.googleapis\.com/js/sdkloader/ima3\.js([?].*)?$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        private static readonly Regex Ima3DaiScriptRegex = new Regex(
-            @"^https?://imasdk\.googleapis\.com/js/sdkloader/ima3_dai\.js([?].*)?$",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
         private static readonly Regex GptScriptRegex = new Regex(
             @"^https?://(securepubads\.g\.doubleclick\.net|www\.googletagservices\.com)/tag/js/gpt\.js([?].*)?$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -63,8 +59,6 @@ namespace Streamy
 
         private const string AdsByGoogleStubJs =
             "(()=>{const a=window.adsbygoogle=window.adsbygoogle||[];a.loaded=true;a.push=()=>0;})();";
-
-        private const string NoopJs = "/* streamy-adguard noop */";
 
         private const string EmptyVastXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><VAST version=\"3.0\"/>";
 
@@ -203,24 +197,13 @@ namespace Streamy
             var pageHost = ExtractHost(pageUrl);
             bool isImaHost = pageHost != null && MatchesAnyDomain(pageHost, ImaStubHosts);
 
-            if (isImaHost)
+            if (isImaHost && !string.IsNullOrEmpty(ImaStub) && Ima3ScriptRegex.IsMatch(url))
             {
-                if (!string.IsNullOrEmpty(ImaStub) && Ima3ScriptRegex.IsMatch(url))
+                return new AdGuardRedirect
                 {
-                    return new AdGuardRedirect
-                    {
-                        ContentType = "application/javascript; charset=utf-8",
-                        Body = ImaStub,
-                    };
-                }
-                if (Ima3DaiScriptRegex.IsMatch(url))
-                {
-                    return new AdGuardRedirect
-                    {
-                        ContentType = "application/javascript; charset=utf-8",
-                        Body = NoopJs,
-                    };
-                }
+                    ContentType = "application/javascript; charset=utf-8",
+                    Body = ImaStub,
+                };
             }
 
             if (GptScriptRegex.IsMatch(url))
