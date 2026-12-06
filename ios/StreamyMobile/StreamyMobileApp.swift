@@ -17,9 +17,12 @@ final class MobileWorkspace {
     init() {
         AccountSync.shared.configure(sources: [favorites, history, followed, settingsSync])
         StreamyAccount.shared.beforeSignOut = { await AccountSync.shared.prepareForSignOut() }
+        // Deleting the account stops sync first, so nothing is sent to an account that is going away.
+        StreamyAccount.shared.syncWhileDeleting = { resume in
+            await AccountSync.shared.follow(account: resume ? StreamyAccount.shared.user?.id : nil)
+        }
         PlayRequests.open = { NativePlayback.open($0) }
         PlayRequests.startListening()
-        AdGuardBlocker.shared.warmUp()
     }
 
     /// Follows the signed-in account: its data syncs live, and this device is listed as a "Play On" target.
@@ -29,12 +32,10 @@ final class MobileWorkspace {
     func refresh() async { await AccountSync.shared.syncNow() }
 }
 
-/// Opens a title in the streaming app installed on this device. Links the app claims (universal links) open it on the
-/// title; anything else opens in Safari.
+/// Opens a title in the streaming service's own app. Links the app claims (universal links) open it on the title;
+/// without the app installed they open in Safari. Streamy never plays a service's video itself on iPhone and iPad.
 @MainActor enum NativePlayback {
     static func open(_ url: URL) {
-        // Services set to play in Streamy open in the in-app player; everything else goes to the service's app.
-        if InAppPlayer.shared.open(url) { return }
         UIApplication.shared.open(url, options: [.universalLinksOnly: true]) { opened in
             if !opened { UIApplication.shared.open(url) }
         }

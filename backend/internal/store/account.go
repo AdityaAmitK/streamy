@@ -300,3 +300,34 @@ func (s *Store) ClaimPush(ctx context.Context) (string, error) {
 		ORDER BY created_at,rowid LIMIT 1) RETURNING id`, nowMS()-playLifetime.Milliseconds()).Scan(&id)
 	return id, err
 }
+
+// DeleteAccount removes everything Streamy stores for an account: its synced library and settings, devices, pending
+// "Play On" requests, Watch Party rooms it created, and its messages, memberships and queue entries in other rooms.
+func (s *Store) DeleteAccount(ctx context.Context, subject string) error {
+	if subject == "" {
+		return InputError("Missing account.")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	statements := []string{
+		// Rooms it created go entirely; their members, messages, queue and saved entries cascade.
+		"DELETE FROM watch_parties WHERE json_extract(data,'$.creatorSubject')=?",
+		"DELETE FROM watch_party_messages WHERE json_extract(data,'$.subject')=?",
+		"DELETE FROM watch_party_members WHERE json_extract(data,'$.subject')=?",
+		"DELETE FROM watch_party_queue WHERE json_extract(data,'$.addedBySubject')=?",
+		"DELETE FROM watch_party_saved_rooms WHERE subject=?",
+		"DELETE FROM play_requests WHERE subject=?",
+		"DELETE FROM devices WHERE subject=?",
+		"DELETE FROM sync_items WHERE subject=?",
+		"DELETE FROM users WHERE subject=?",
+	}
+	for _, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement, subject); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
