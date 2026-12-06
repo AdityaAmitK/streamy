@@ -248,11 +248,13 @@ struct TitleDetailScreen: View {
                 Button {
                     Task { await checkStreamingLinks(refresh: destinationResult != nil) }
                 } label: {
-                    Label(destinationResult == nil ? "Get Direct Links to This Title" : "Refresh Direct Links", systemImage: "link")
+                    Label(StreamyAccount.shared.user == nil ? "Sign In to Get Direct Links"
+                          : destinationResult == nil ? "Get Direct Links to This Title" : "Refresh Direct Links", systemImage: "link")
                         .font(.subheadline.weight(.medium))
                 }
-                .disabled(linksLoading)
-                .accessibilityHint("Looks up direct links to this title, using one request to the links service")
+                .disabled(linksLoading || StreamyAccount.shared.isSigningIn)
+                .accessibilityHint(StreamyAccount.shared.user == nil ? "Direct links need a Streamy account. Opens Google sign-in."
+                                   : "Looks up direct links to this title, using one request to the links service")
             }
             if let link = availability?.link {
                 Button { NativePlayback.open(link) } label: {
@@ -436,6 +438,11 @@ struct TitleDetailScreen: View {
     /// Only called from the explicit Get Direct Links button, never a view lifecycle task.
     private func checkStreamingLinks(refresh: Bool) async {
         guard !linksLoading else { return }
+        // Direct links come from Movie of the Night through Streamy's backend, which needs an account (as on the web).
+        if StreamyAccount.shared.user == nil {
+            await StreamyAccount.shared.signIn()
+            guard StreamyAccount.shared.user != nil else { return }
+        }
         let id = UUID(); linksID = id
         let requestedCountry = country
         linksLoading = true; linksError = nil

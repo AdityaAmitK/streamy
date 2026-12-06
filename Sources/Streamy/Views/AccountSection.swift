@@ -20,7 +20,9 @@ struct AccountSection: View {
         } header: {
             Text("Streamy Account")
         } footer: {
-            Text("Your account keeps your library and settings with you on every device. Signing out returns to the sign-in screen.")
+            Text(account.user == nil
+                 ? "Sign in to keep your library and settings on every device and to get direct links to titles. Until then, they stay on this device."
+                 : "Your account keeps your library and settings with you on every device. Signing out returns to the sign-in screen.")
         }
     }
 }

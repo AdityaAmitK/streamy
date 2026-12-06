@@ -9,11 +9,17 @@ import Foundation
 enum Onboarding {
     static let completedKey = "onboardingCompleted"
     static let accountsKey = "onboardedAccounts"
+    /// The person chose "Sign Up Later" on the welcome screen, so setup and the app run without an account until they
+    /// sign in. Kept on this device only (not a synced setting), like the web app's `streamy.signInDeferred`.
+    static let signInDeferredKey = "signInDeferred"
+    /// "Retake Onboarding" in Settings: shows setup again even where it would count as done. Device-only.
+    static let requestedKey = "onboardingRequested"
     /// Any of these written means someone already chose services or a region, here or on another device.
     private static let configuredKeys = ["visibleServices", "serviceOrder", "catalogCountry"]
 
     /// Without an account (no Streamy backend), any configured services or region count as set up.
     static func isComplete(account: String?, _ defaults: UserDefaults = .standard) -> Bool {
+        if defaults.bool(forKey: requestedKey) { return false }
         guard let account else { return defaults.bool(forKey: completedKey) || configuredKeys.contains { defaults.object(forKey: $0) != nil } }
         return onboardedAccounts(defaults).contains(account)
     }
@@ -76,6 +82,7 @@ enum Onboarding {
             if !accounts.contains(account) { defaults.set((accounts + [account]).joined(separator: ","), forKey: accountsKey) }
         }
         defaults.set(true, forKey: completedKey)
+        defaults.set(false, forKey: requestedKey)
     }
 
     /// Re-opens first-run onboarding for the active account so setup choices can be reviewed or tested.
@@ -85,5 +92,6 @@ enum Onboarding {
             defaults.set(remaining.joined(separator: ","), forKey: accountsKey)
         }
         defaults.set(false, forKey: completedKey)
+        defaults.set(true, forKey: requestedKey)
     }
 }
