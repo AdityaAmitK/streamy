@@ -1,21 +1,16 @@
 import SwiftUI
 import UIKit
-import WebKit
 
-/// Sync status, Home and Search preferences, YouTube sign-in, catalog keys and synced devices.
-/// Preferences are shared through the Streamy account (`SyncedSettings`); keys and YouTube sign-in stay per device.
+/// Sync status, Home and Search preferences, catalog keys and synced devices.
+/// Preferences are shared through the Streamy account (`SyncedSettings`); keys stay per device.
 struct SettingsScreen: View {
     let workspace: MobileWorkspace
     @AppStorage("catalogCountry") private var country = "IN"
     @AppStorage("catalogLanguages") private var languageSelection = "en,hi,mr"
-    @AppStorage("homeShowsSubscriptions") private var showsSubscriptions = true
     @AppStorage(LiveSportsStore.enabledKey) private var showsLiveSports = true
     @AppStorage(LiveSportsStore.favoriteTeamsKey) private var favoriteTeamsRaw = ""
     @AppStorage("visibleServices") private var visible = ServiceSelection.defaultVisible
     @AppStorage("serviceOrder") private var serviceOrder = ""
-    @State private var showsYouTubeSignIn = false
-    @State private var youTubeSignedIn: Bool?
-    @State private var pendingYouTubeSignOut = false
 
     private var catalog: CatalogStore { workspace.catalog }
     private var sync: AccountSync { AccountSync.shared }
@@ -28,19 +23,11 @@ struct SettingsScreen: View {
                 syncSection
                 homeSection
                 sportsSection
-                youtubeSection
                 devicesSection
                 setupSection
                 creditsSection
             }
             .navigationTitle("Settings")
-            .task { await checkYouTube() }
-            .sheet(isPresented: $showsYouTubeSignIn, onDismiss: { Task { await checkYouTube(); await workspace.subscriptions.refresh(force: true) } }) {
-                YouTubeSignInSheet { Task { await workspace.subscriptions.refresh(force: true) } }
-            }
-            .confirmationDialog("Sign out of YouTube on this device?", isPresented: $pendingYouTubeSignOut, titleVisibility: .visible) {
-                Button("Sign Out", role: .destructive) { signOutOfYouTube() }
-            } message: { Text("Your YouTube subscriptions stop appearing on Home until you sign in again.") }
         }
     }
 
@@ -93,7 +80,6 @@ struct SettingsScreen: View {
             } label: {
                 LabeledContent("Services", value: "\(visibleCount) shown")
             }
-            Toggle("YouTube Subscriptions on Home", isOn: $showsSubscriptions)
         }
     }
 
@@ -136,38 +122,6 @@ struct SettingsScreen: View {
         } footer: {
             Text("Re-runs the first-run setup flow for your streaming services, region, and favorite teams.")
         }
-    }
-
-    private var youtubeSection: some View {
-        Section {
-            HStack(spacing: 12) {
-                ServiceBadge(service: .youtube, size: 30)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("YouTube").font(.body.weight(.medium))
-                    Text(youTubeStatus).font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-            .accessibilityElement(children: .combine)
-            if youTubeSignedIn == true {
-                Button("Refresh Subscriptions") { Task { await workspace.subscriptions.refresh(force: true) } }
-                Button("Sign Out of YouTube", role: .destructive) { pendingYouTubeSignOut = true }
-            } else {
-                Button("Sign In to YouTube") { showsYouTubeSignIn = true }
-            }
-        } header: {
-            Text("Subscriptions")
-        } footer: {
-            Text("Signing in here only reads your subscriptions feed for Home. Videos open in the YouTube app.")
-        }
-    }
-
-    private var youTubeStatus: String {
-        guard let youTubeSignedIn else { return "Checking…" }
-        guard youTubeSignedIn else { return "Not signed in on this device" }
-        let feed = workspace.subscriptions
-        if case .failed(let message) = feed.status { return message }
-        if let updated = feed.updatedAt { return "Signed in · \(feed.videos.count) new videos · updated \(updated.formatted(.relative(presentation: .named)))" }
-        return "Signed in"
     }
 
     private var devicesSection: some View {
@@ -216,24 +170,6 @@ struct SettingsScreen: View {
 
     private func regionName(_ code: String) -> String { Locale.current.localizedString(forRegionCode: code) ?? code }
 
-    private func checkYouTube() async {
-        let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
-        youTubeSignedIn = cookies.contains { $0.domain.hasSuffix("youtube.com") && YouTubeSignInSheet.sessionCookies.contains($0.name) }
-    }
-
-    private func signOutOfYouTube() {
-        let store = WKWebsiteDataStore.default()
-        let suffixes = ["youtube.com", "google.com", "accounts.google.com"]
-        store.fetchDataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes()) { records in
-            let targets = records.filter { record in suffixes.contains { record.displayName == $0 || record.displayName.hasSuffix("." + $0) } }
-            store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: targets) {
-                Task { @MainActor in
-                    workspace.subscriptions.reset()
-                    await checkYouTube()
-                }
-            }
-        }
-    }
 }
 
 /// Which services appear on Home and Search, and in what order. Same settings as the Mac's source list.
@@ -269,74 +205,5 @@ private struct SourcesScreen: View {
         }
         .environment(\.editMode, .constant(.active))
         .navigationTitle("Services")
-    }
-}
-
-/// Google's own sign-in page in a web view that shares WebKit's default cookie store, which is where
-/// `YouTubeSubscriptions` reads the session from.
-struct YouTubeSignInSheet: View {
-    static let sessionCookies: Set<String> = ["SAPISID", "__Secure-3PAPISID", "LOGIN_INFO"]
-    private static let signInURL = URL(string: "https://accounts.google.com/ServiceLogin?service=youtube&continue=https://www.youtube.com/")!
-    let onSignedIn: () -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var loading = true
-
-    var body: some View {
-        NavigationStack {
-            SignInWebView(url: Self.signInURL, loading: $loading) {
-                onSignedIn()
-                dismiss()
-            }
-            .ignoresSafeArea(edges: .bottom)
-            .navigationTitle("Sign In to YouTube")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) { if loading { ProgressView() } }
-            }
-        }
-    }
-}
-
-private struct SignInWebView: UIViewRepresentable {
-    let url: URL
-    @Binding var loading: Bool
-    let onSignedIn: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
-
-    func makeUIView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
-        let view = WKWebView(frame: .zero, configuration: configuration)
-        view.customUserAgent = ServiceWebController.userAgent
-        view.navigationDelegate = context.coordinator
-        view.allowsBackForwardNavigationGestures = true
-        view.load(URLRequest(url: url))
-        return view
-    }
-
-    func updateUIView(_ view: WKWebView, context: Context) { context.coordinator.parent = self }
-
-    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
-        var parent: SignInWebView
-        private var finished = false
-        init(parent: SignInWebView) { self.parent = parent }
-
-        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { parent.loading = true }
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { parent.loading = false }
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { parent.loading = false }
-
-        /// Once Google hands back to youtube.com with a session cookie, sign-in is done.
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            parent.loading = false
-            guard !finished, let host = webView.url?.host, host.hasSuffix("youtube.com") else { return }
-            Task {
-                let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
-                guard !finished, cookies.contains(where: { $0.domain.hasSuffix("youtube.com") && YouTubeSignInSheet.sessionCookies.contains($0.name) }) else { return }
-                finished = true
-                parent.onSignedIn()
-            }
-        }
     }
 }

@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UserNotifications
+import WebKit
 
 /// Library data shared by every screen. The same model files as the Mac app, synced through the Streamy account.
 @MainActor @Observable
@@ -9,7 +10,6 @@ final class MobileWorkspace {
     let history = PlaybackHistory()
     let followed = FollowedSeriesStore()
     let destinations = StreamingDestinationsStore()
-    let subscriptions = YouTubeSubscriptions()
     let devices = DeviceDirectory.shared
     let settingsSync = SyncedSettings()
     @ObservationIgnored lazy var catalog = CatalogStore(destinations: destinations, followed: followed)
@@ -23,6 +23,22 @@ final class MobileWorkspace {
         }
         PlayRequests.open = { NativePlayback.open($0) }
         PlayRequests.startListening()
+        Self.removeYouTubeSession()
+    }
+
+    /// Earlier builds could sign in to YouTube inside the app to read subscriptions. That sign-in is gone, so the
+    /// Google and YouTube session it left in WebKit's cookie store is removed once.
+    private static func removeYouTubeSession() {
+        let key = "removedYouTubeSession"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        let store = WKWebsiteDataStore.default()
+        let domains = ["youtube.com", "google.com"]
+        store.fetchDataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes()) { records in
+            let targets = records.filter { record in domains.contains { record.displayName == $0 || record.displayName.hasSuffix("." + $0) } }
+            store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: targets) {
+                UserDefaults.standard.set(true, forKey: key)
+            }
+        }
     }
 
     /// Follows the signed-in account: its data syncs live, and this device is listed as a "Play On" target.
