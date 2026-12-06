@@ -393,12 +393,17 @@ namespace Streamy
         public async Task<List<WatchProviderLink>> FetchWatchLinksAsync(string mediaType, int tmdbId, string region)
         {
             var links = new List<WatchProviderLink>();
+            if (!IsSignedIn) return links;
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try
             {
+                var token = await GetValidAccessTokenAsync();
+                if (string.IsNullOrEmpty(token)) return links;
                 var motnType = mediaType == "tv" ? "tv" : "movie";
                 var url = Routes.ApiBaseUrl + "/motn/shows/" + motnType + "/" + tmdbId + "?country=" + Uri.EscapeDataString((region ?? "in").ToLowerInvariant());
-                var resp = await Http.GetAsync(url);
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                using var resp = await Http.SendAsync(req);
                 if (resp.IsSuccessStatusCode)
                 {
                     var json = await resp.Content.ReadAsStringAsync();

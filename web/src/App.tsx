@@ -4,6 +4,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { PhoneVerificationGate } from "./components/PhoneVerification";
 import { PlayRequests } from "./components/PlayRequests";
 import { Shell } from "./components/Shell";
+import { WelcomeFlow, useOnboardingStage } from "./components/WelcomeFlow";
 import { Empty, Toasts } from "./components/ui";
 import { trackEvent } from "./lib/analytics";
 import { Link, ParamsProvider, match, useLocation } from "./lib/router";
@@ -57,6 +58,7 @@ function NotFound() {
 export function App() {
   const { path } = useLocation();
   const nativeBridge = path === "/auth/native";
+  const stage = useOnboardingStage(path);
   useEffect(() => (nativeBridge ? undefined : startSync()), [nativeBridge]);
   useEffect(() => {
     if (!nativeBridge && path !== "/admin" && !path.startsWith("/auth/")) {
@@ -69,6 +71,17 @@ export function App() {
     return (
       <>
         <NativeAuth />
+        <Toasts />
+      </>
+    );
+  }
+
+  // First run: sign in (or sign up later), then choose services and region, as in the Mac and iOS apps.
+  if (stage !== "app") {
+    return (
+      <>
+        <WelcomeFlow stage={stage} />
+        {stage !== "welcome" && <PhoneVerificationGate />}
         <Toasts />
       </>
     );

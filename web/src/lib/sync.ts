@@ -1,7 +1,8 @@
 import { currentSessionEpoch, session } from "./auth";
 import { api, client, errorMessage, whileAuthenticated, type SyncChange } from "./client";
+import { country, favoriteTeams, liveSportsEnabled, onboardedAccounts, onboardingCompleted, parseServiceIds, serviceOrder, signInDeferred, visibleServices } from "./prefs";
 import { Store } from "./store";
-import { readJSON, uuid, writeJSON } from "./storage";
+import { readJSON, uuid, writeJSON, writeString } from "./storage";
 
 /** Matches `FavoriteItem` in the Mac and iOS apps (ISO 8601 dates without fractional seconds). */
 export interface WatchlistItem {
@@ -29,6 +30,9 @@ export interface HistoryItem {
 
 const WATCHLIST = "WatchlistItem";
 const HISTORY = "HistoryItem";
+/** The account's synced settings, one row in the format of `SyncedSettings.swift`. */
+const SETTINGS = "Settings";
+const SETTINGS_ID = "settings";
 const SEP = "\u001f";
 const SWIFT_EPOCH = 978_307_200;
 
@@ -144,6 +148,7 @@ function load(nextOwner: string) {
   deletedTimes = readJSON<Record<string, number>>(deletedTimesKey(), {});
   cursor = owner === "anon" ? 0 : readJSON<number>(cursorKey(), 0);
   publish(owner === "anon" ? "local" : "loading");
+  if (owner !== "anon") applySettings(rows[key(SETTINGS, SETTINGS_ID)]);
 }
 
 // MARK: Pulling
@@ -151,7 +156,7 @@ function load(nextOwner: string) {
 function apply(page: SyncChange[]) {
   const superseded = new Map<string, number>();
   for (const change of page) {
-    if (change.type !== WATCHLIST && change.type !== HISTORY) {
+    if (change.type !== WATCHLIST && change.type !== HISTORY && !(change.type === SETTINGS && change.itemId === SETTINGS_ID)) {
       cursor = Math.max(cursor, change.seq);
       continue;
     }
@@ -182,7 +187,11 @@ function apply(page: SyncChange[]) {
     cursor = Math.max(cursor, change.seq);
   }
   persist(superseded);
-  publish(page.length < 200 ? "synced" : "loading");
+  const settingsKey = key(SETTINGS, SETTINGS_ID);
+  if (superseded.has(settingsKey)) applySettings(rows[settingsKey]);
+  const done = page.length < 200;
+  publish(done ? "synced" : "loading");
+  if (done) adoptLocalOnboardingIfNeeded();
 }
 
 let stopFeed: (() => void) | null = null;
@@ -201,6 +210,7 @@ function subscribe() {
       if (stale()) return;
       if (!page.length) {
         publish("synced");
+        adoptLocalOnboardingIfNeeded();
         return;
       }
       apply(page);
@@ -344,6 +354,94 @@ export function recordHistory(entry: { service: string; url: string; title: stri
   edit(HISTORY, id, item);
 }
 
+// MARK: Settings
+
+/** Matches `SyncedSettings.Snapshot`: keys this client doesn't know (languages, sports, filters) ride along untouched. */
+interface SettingsSnapshot {
+  strings?: Record<string, string>;
+  bools?: Record<string, boolean>;
+}
+
+let applyingSettings = false;
+let settingsQueued = false;
+
+const sortedRecord = <T>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+
+/** Brings the account's settings into this browser. Settings are never deleted, so a missing row changes nothing. */
+function applySettings(row: Row | undefined) {
+  const snapshot = row ? parse<SettingsSnapshot>(row.data) : null;
+  if (!snapshot) return;
+  const strings = snapshot.strings ?? {};
+  const bools = snapshot.bools ?? {};
+  applyingSettings = true;
+  try {
+    const code = strings.catalogCountry?.trim().toUpperCase();
+    if (code && /^[A-Z]{2}$/.test(code)) {
+      country.set(code);
+      writeString("streamy.country", code);
+    }
+    visibleServices.set(strings.visibleServices != null ? parseServiceIds(strings.visibleServices) : null);
+    serviceOrder.set(strings.serviceOrder != null ? parseServiceIds(strings.serviceOrder) : null);
+    onboardedAccounts.set((strings.onboardedAccounts ?? "").split(",").filter(Boolean));
+    onboardingCompleted.set(bools.onboardingCompleted ?? false);
+    if (bools.homeShowsLiveSports != null) liveSportsEnabled.set(bools.homeShowsLiveSports);
+    if (strings.favoriteSportsTeams != null) favoriteTeams.set(strings.favoriteSportsTeams.split(",").filter(Boolean));
+  } finally {
+    applyingSettings = false;
+  }
+}
+
+/**
+ * If the user completed onboarding while signed out ("Sign up later") and later signs in to a brand-new account
+ * that hasn't been onboarded on another device, adopt their localStorage preferences directly and sync them.
+ */
+function adoptLocalOnboardingIfNeeded() {
+  if (owner === "anon") return;
+  if (onboardedAccounts.get().includes(owner)) return;
+  const visible = visibleServices.get();
+  if (!onboardingCompleted.get() || !visible || !visible.length) return;
+  onboardedAccounts.set((prev) => (prev.includes(owner) ? prev : [...prev, owner]));
+  signInDeferred.set(false);
+  pushSettings();
+}
+
+/** Uploads this browser's settings on top of the last known account snapshot, so other devices' keys survive. */
+function pushSettings() {
+  settingsQueued = false;
+  if (owner === "anon") return;
+  const k = key(SETTINGS, SETTINGS_ID);
+  // Until the account's own settings arrive, an upload would replace them; try again once the first page lands.
+  if (!rows[k] && library.get().status === "loading") {
+    settingsQueued = true;
+    setTimeout(pushSettings, 1500);
+    return;
+  }
+  const base = (rows[k] && parse<SettingsSnapshot>(rows[k].data)) || {};
+  const strings: Record<string, string> = { ...(base.strings ?? {}) };
+  const bools: Record<string, boolean> = { ...(base.bools ?? {}) };
+  strings.catalogCountry = country.get();
+  const visible = visibleServices.get();
+  const order = serviceOrder.get();
+  if (visible) strings.visibleServices = visible.join(",");
+  else delete strings.visibleServices;
+  if (order) strings.serviceOrder = order.join(",");
+  else delete strings.serviceOrder;
+  strings.onboardedAccounts = onboardedAccounts.get().join(",");
+  strings.favoriteSportsTeams = favoriteTeams.get().join(",");
+  bools.onboardingCompleted = onboardingCompleted.get();
+  bools.homeShowsLiveSports = liveSportsEnabled.get();
+  const next = { bools: sortedRecord(bools), strings: sortedRecord(strings) };
+  if (rows[k] && JSON.stringify(next) === rows[k].data) return;
+  edit(SETTINGS, SETTINGS_ID, next);
+}
+
+/** A local settings change (not one that just arrived from the account) uploads once, after related edits settle. */
+function noteSettingsChange() {
+  if (applyingSettings || settingsQueued) return;
+  settingsQueued = true;
+  queueMicrotask(pushSettings);
+}
+
 // MARK: Owner switching
 
 function switchOwner() {
@@ -373,6 +471,8 @@ export function startSync(): () => void {
   load(session.get()?.user.id ?? "anon");
   switchOwner();
   const unsubscribeSession = session.subscribe(switchOwner);
+  const settingsStores = [country, visibleServices, serviceOrder, onboardedAccounts, onboardingCompleted, liveSportsEnabled, favoriteTeams];
+  const unsubscribeSettings = settingsStores.map((store) => store.subscribe(noteSettingsChange));
   const stop = whileAuthenticated(() => {
     subscribe();
     schedulePush(0);
@@ -418,6 +518,7 @@ export function startSync(): () => void {
   window.addEventListener("storage", onStorage);
   return () => {
     unsubscribeSession();
+    for (const unsubscribe of unsubscribeSettings) unsubscribe();
     stop();
     window.removeEventListener("online", onOnline);
     window.removeEventListener("storage", onStorage);

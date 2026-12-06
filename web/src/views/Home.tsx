@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Globe, History as HistoryIcon, ListFilter, Search } from "lucide-react";
 import { cleanTitle } from "../components/LibraryCards";
 import { openPalette } from "../components/CommandPalette";
+import { LiveSportsTray } from "../components/LiveSportsTray";
 import { modKey } from "../components/Shell";
 import { Notice, PosterCard, PosterSkeletons, ServiceBadge, Shelf, serviceName } from "../components/ui";
 import { openExternal } from "../lib/actions";
@@ -55,6 +56,8 @@ export function Home() {
           <kbd>{modKey}K</kbd>
         </button>
       </header>
+
+      <LiveSportsTray />
 
       {upNext.length > 0 && (
         <section className="section" aria-labelledby="watchlist-title">

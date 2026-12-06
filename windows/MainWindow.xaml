@@ -484,5 +484,44 @@
                 </ScrollViewer>
             </Border>
         </Border>
+
+        <!-- First-run onboarding: sign in, then services and region. Covers the sidebar, canvas and Watch Party column;
+             stages are built in MainWindow.Onboarding.cs. Declared after DetailOverlay so it draws above it. -->
+        <Grid x:Name="OnboardingOverlay" Grid.Column="0" Grid.ColumnSpan="3" Panel.ZIndex="100" Visibility="Collapsed" Background="{StaticResource BgCanvas}" KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Contained" AutomationProperties.Name="Welcome to Streamy">
+            <!-- A faint, static wash of the providers' own colours in the corners (ServiceWash on Mac and iPhone) -->
+            <Rectangle IsHitTestVisible="False">
+                <Rectangle.Fill>
+                    <RadialGradientBrush Center="0,0" GradientOrigin="0,0" RadiusX="0.8" RadiusY="0.9">
+                        <GradientStop Color="#38FF453A" Offset="0" />
+                        <GradientStop Color="#00FF453A" Offset="1" />
+                    </RadialGradientBrush>
+                </Rectangle.Fill>
+            </Rectangle>
+            <Rectangle IsHitTestVisible="False">
+                <Rectangle.Fill>
+                    <RadialGradientBrush Center="1,0" GradientOrigin="1,0" RadiusX="0.8" RadiusY="0.9">
+                        <GradientStop Color="#385E5CE6" Offset="0" />
+                        <GradientStop Color="#005E5CE6" Offset="1" />
+                    </RadialGradientBrush>
+                </Rectangle.Fill>
+            </Rectangle>
+            <Rectangle IsHitTestVisible="False">
+                <Rectangle.Fill>
+                    <RadialGradientBrush Center="0,1" GradientOrigin="0,1" RadiusX="0.75" RadiusY="0.85">
+                        <GradientStop Color="#27FF9F0A" Offset="0" />
+                        <GradientStop Color="#00FF9F0A" Offset="1" />
+                    </RadialGradientBrush>
+                </Rectangle.Fill>
+            </Rectangle>
+            <Rectangle IsHitTestVisible="False">
+                <Rectangle.Fill>
+                    <RadialGradientBrush Center="1,1" GradientOrigin="1,1" RadiusX="0.75" RadiusY="0.85">
+                        <GradientStop Color="#2D64D2FF" Offset="0" />
+                        <GradientStop Color="#0064D2FF" Offset="1" />
+                    </RadialGradientBrush>
+                </Rectangle.Fill>
+            </Rectangle>
+            <Grid x:Name="OnboardingContent" />
+        </Grid>
     </Grid>
 </Window>

@@ -13,14 +13,9 @@ struct SettingsScreen: View {
     @AppStorage(LiveSportsStore.favoriteTeamsKey) private var favoriteTeamsRaw = ""
     @AppStorage("visibleServices") private var visible = ServiceSelection.defaultVisible
     @AppStorage("serviceOrder") private var serviceOrder = ""
-    @AppStorage("destinationMonthlyCap") private var destinationCap = StreamingDestinationsStore.defaultMonthlyCap
-    @State private var token = ""
-    @State private var destinationKey = ""
-    @State private var cricketKey = ""
-    @State private var hasCricketKey = LiveSportsStore.shared.hasCricketAPIKey
     @State private var showsYouTubeSignIn = false
     @State private var youTubeSignedIn: Bool?
-    @State private var pendingRemoval: CredentialRemoval?
+    @State private var pendingYouTubeSignOut = false
 
     private var catalog: CatalogStore { workspace.catalog }
     private var sync: AccountSync { AccountSync.shared }
@@ -35,11 +30,6 @@ struct SettingsScreen: View {
                 sportsSection
                 playbackSection
                 youtubeSection
-                // With Streamy's catalog service, personal keys are not used.
-                if StreamyRelay.baseURL == nil {
-                    catalogSection
-                    linksSection
-                }
                 devicesSection
                 setupSection
                 creditsSection
@@ -49,16 +39,9 @@ struct SettingsScreen: View {
             .sheet(isPresented: $showsYouTubeSignIn, onDismiss: { Task { await checkYouTube(); await workspace.subscriptions.refresh(force: true) } }) {
                 YouTubeSignInSheet { Task { await workspace.subscriptions.refresh(force: true) } }
             }
-            .confirmationDialog(pendingRemoval?.title ?? "", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
-                                titleVisibility: .visible, presenting: pendingRemoval) { removal in
-                Button(removal.action, role: .destructive) {
-                    switch removal {
-                    case .token: catalog.removeToken()
-                    case .destinationKey: catalog.destinations.removeKey()
-                    case .youtube: signOutOfYouTube()
-                    }
-                }
-            } message: { Text($0.message) }
+            .confirmationDialog("Sign out of YouTube on this device?", isPresented: $pendingYouTubeSignOut, titleVisibility: .visible) {
+                Button("Sign Out", role: .destructive) { signOutOfYouTube() }
+            } message: { Text("Your YouTube subscriptions stop appearing on Home until you sign in again.") }
         }
     }
 
@@ -137,29 +120,10 @@ struct SettingsScreen: View {
             } label: {
                 LabeledContent("Favorite Teams", value: count == 0 ? "None" : "\(count) selected")
             }
-            if hasCricketKey {
-                LabeledContent("CricketData.org Key", value: "Saved")
-                Button("Remove Cricket Key", role: .destructive) {
-                    LiveSportsStore.shared.removeCricketAPIKey()
-                    hasCricketKey = false
-                }
-            } else {
-                SecureField("Optional CricketData.org API key", text: $cricketKey)
-                    .textContentType(.password).autocorrectionDisabled().textInputAutocapitalization(.never)
-                if !cricketKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Button("Save Cricket Key") {
-                        if LiveSportsStore.shared.saveCricketAPIKey(cricketKey) {
-                            cricketKey = ""
-                            hasCricketKey = true
-                            Task { await LiveSportsStore.shared.refresh(force: true) }
-                        }
-                    }
-                }
-            }
         } header: {
             Text("Live Sports")
         } footer: {
-            Text("Optional. Football scores work automatically via ESPN; add a free CricketData.org key for live cricket scores. Favorite teams sync across your devices.")
+            Text("Optional. Shows live Football & Cricket scores for your favorite teams on Home. Favorite teams sync across your devices.")
         }
     }
 
@@ -229,7 +193,7 @@ struct SettingsScreen: View {
             .accessibilityElement(children: .combine)
             if youTubeSignedIn == true {
                 Button("Refresh Subscriptions") { Task { await workspace.subscriptions.refresh(force: true) } }
-                Button("Sign Out of YouTube", role: .destructive) { pendingRemoval = .youtube }
+                Button("Sign Out of YouTube", role: .destructive) { pendingYouTubeSignOut = true }
             } else {
                 Button("Sign In to YouTube") { showsYouTubeSignIn = true }
             }
@@ -247,62 +211,6 @@ struct SettingsScreen: View {
         if case .failed(let message) = feed.status { return message }
         if let updated = feed.updatedAt { return "Signed in · \(feed.videos.count) new videos · updated \(updated.formatted(.relative(presentation: .named)))" }
         return "Signed in"
-    }
-
-    private var catalogSection: some View {
-        Section {
-            credentialStatus(configured: catalog.configured, name: "Catalog token")
-            if !catalog.configured || !token.isEmpty {
-                SecureField("Paste a TMDB access token", text: $token)
-                    .textContentType(.password).autocorrectionDisabled().textInputAutocapitalization(.never)
-                Button(catalog.configured ? "Replace Token" : "Save Token") { if catalog.saveToken(token) { token = "" } }
-                    .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Link("Get a Token", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
-            }
-            if catalog.configured { Button("Remove Token…", role: .destructive) { pendingRemoval = .token } }
-            if let error = catalog.error { Text(error).font(.footnote).foregroundStyle(.red) }
-        } header: {
-            Text("Catalog")
-        } footer: {
-            Text("Powers discovery, posters, availability and episode dates. Saving it here also adds it to your Mac.")
-        }
-    }
-
-    private var linksSection: some View {
-        let links = catalog.destinations
-        return Section {
-            credentialStatus(configured: links.configured, name: "Movie of the Night key")
-            if !links.configured || !destinationKey.isEmpty {
-                SecureField("Paste a developer-portal key", text: $destinationKey)
-                    .textContentType(.password).autocorrectionDisabled().textInputAutocapitalization(.never)
-                Button(links.configured ? "Replace Key" : "Save Key") { if links.saveKey(destinationKey) { destinationKey = "" } }
-                    .disabled(destinationKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Link("Developer Portal", destination: URL(string: "https://developers.movieofthenight.com")!)
-            }
-            if links.configured {
-                Stepper("Monthly cap on this device: \(destinationCap)", value: $destinationCap, in: 1...1000, step: 50)
-                LabeledContent("Usage", value: links.usageLabel)
-                LabeledContent("Cached titles", value: "\(links.cachedTitles)")
-                Button("Remove Key…", role: .destructive) { pendingRemoval = .destinationKey }
-            }
-            if let error = links.settingsError { Text(error).font(.footnote).foregroundStyle(.red) }
-        } header: {
-            Text("Direct Links to Titles")
-        } footer: {
-            Text("Links are looked up only when you tap Get Direct Links or save a title, then reused for seven days. Your Mac and this device count requests separately, so keep their caps under 1,000 together.")
-        }
-    }
-
-    private func credentialStatus(configured: Bool, name: String) -> some View {
-        Label {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name)
-                Text(configured ? "Saved · shared with your Mac" : "Not set").font(.footnote).foregroundStyle(.secondary)
-            }
-        } icon: {
-            Image(systemName: configured ? "key.fill" : "key").foregroundStyle(configured ? Color.accentColor : .secondary)
-        }
-        .accessibilityElement(children: .combine)
     }
 
     private var devicesSection: some View {
@@ -367,27 +275,6 @@ struct SettingsScreen: View {
                     await checkYouTube()
                 }
             }
-        }
-    }
-}
-
-private enum CredentialRemoval {
-    case token, destinationKey, youtube
-    var title: String {
-        switch self {
-        case .token: "Remove the catalog token?"
-        case .destinationKey: "Remove the developer-portal key?"
-        case .youtube: "Sign out of YouTube on this device?"
-        }
-    }
-    var action: String {
-        switch self { case .token: "Remove Token"; case .destinationKey: "Remove Key"; case .youtube: "Sign Out" }
-    }
-    var message: String {
-        switch self {
-        case .token: "Discovery, posters and availability turn off on every device that syncs with this one."
-        case .destinationKey: "Direct links stop on every synced device. Cached links and this month’s usage are kept."
-        case .youtube: "Home stops showing new videos from your subscriptions. The YouTube app is not affected."
         }
     }
 }

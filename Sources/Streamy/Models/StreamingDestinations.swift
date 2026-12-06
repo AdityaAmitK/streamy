@@ -190,7 +190,17 @@ final class StreamingDestinationsStore {
         guard let escaped = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
               let url = URL(string: relay.map { "\($0.absoluteString)/motn/shows/\(escaped)" }
                 ?? "https://api.movieofthenight.com/v4/shows/\(escaped)?series_granularity=show") else { throw DestinationError(message: "Invalid title identifier.") }
+        let bearerToken: String?
+        if relay != nil {
+            guard let token = await StreamyAccount.shared.validAccessToken() else {
+                throw DestinationError(message: "Sign in to your Streamy account to get direct links.")
+            }
+            bearerToken = token
+        } else {
+            bearerToken = nil
+        }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        if let bearerToken { request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization") }
         if let key { request.setValue(key, forHTTPHeaderField: "X-API-Key") }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         // Reserve and persist every attempt before sending, including failures and timeouts.
@@ -203,6 +213,10 @@ final class StreamingDestinationsStore {
         switch http.statusCode {
         case 200: break
         case 404: return Entry(fetchedAt: Date(), notFound: true, countries: [:])
+        case 401 where relay != nil:
+            throw DestinationError(message: "Sign in to your Streamy account to get direct links.")
+        case 403 where relay != nil:
+            throw DestinationError(message: "Verify your phone number to get direct links.")
         case 401 where relay == nil, 403 where relay == nil:
             state.keyRejected = true; try? persist()
             throw DestinationError(message: "The API rejected the key or its permissions. Check the developer-portal subscription and update the key in Settings.")

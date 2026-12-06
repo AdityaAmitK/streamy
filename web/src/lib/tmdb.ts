@@ -1,3 +1,4 @@
+import { accessToken, requirePhoneVerification } from "./auth";
 import { API_URL, TMDB_IMAGE } from "./config";
 
 export type MediaType = "movie" | "tv";
@@ -159,9 +160,26 @@ export async function watchProviders(mediaType: MediaType, id: number, country: 
   return { link: entry.link, providers };
 }
 
-/** Exact links from Movie of the Night. Each lookup is paid, so call only on an explicit action. */
+/** Exact links from Movie of the Night. Each lookup is paid and requires sign-in, so call only on an explicit action. */
 export async function exactLinks(mediaType: MediaType, id: number, country: string): Promise<MotnOption[]> {
-  const response = await fetch(`${API_URL}/motn/shows/${encodeURIComponent(`${mediaType}/${id}`)}`);
+  let token = await accessToken();
+  if (!token) throw new Error("Sign in to get direct links to this title.");
+  const url = `${API_URL}/motn/shows/${encodeURIComponent(`${mediaType}/${id}`)}`;
+  let response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  if (response.status === 401) {
+    token = await accessToken(true);
+    if (!token) throw new Error("Sign in to get direct links to this title.");
+    response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  }
+  if (response.status === 401) throw new Error("Sign in to get direct links to this title.");
+  if (response.status === 403) {
+    const body = (await response.json().catch(() => ({}))) as { code?: string; error?: string };
+    if (body.code === "phone_verification_required") {
+      requirePhoneVerification();
+      throw new Error("Verify your phone number to get direct links.");
+    }
+    throw new Error(body.error ?? "Direct link lookups aren’t available for this account.");
+  }
   if (response.status === 404) return [];
   if (response.status === 429) throw new Error("Direct link lookups are used up for this month. Service search still works.");
   if (!response.ok) throw new Error(`Link lookup failed (${response.status}).`);

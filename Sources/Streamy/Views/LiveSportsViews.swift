@@ -288,11 +288,6 @@ struct LiveSportsTray: View {
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 header
-                if followsCricket && !sports.hasCricketAPIKey {
-                    Label("Add a free CricketData.org key in Settings for live cricket scores.", systemImage: "info.circle")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 12) {
                         if sports.matches.isEmpty {

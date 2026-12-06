@@ -71,7 +71,7 @@ namespace Streamy
         public MainWindow(string[] startupArgs)
         {
             InitializeComponent();
-            LoadAdGuardPref();
+            LoadPrefs();
             _ = RefreshAdGuardBundleAsync();
             _ = CheckForUpdatesAsync(userInitiated: false);
             App.EnableDarkTitleBar(this);
@@ -86,19 +86,25 @@ namespace Streamy
                 UpdateAccountFooter();
                 if (_backend.IsSignedIn)
                 {
-                    _ = _library.SyncNowAsync();
-                    _ = _party.RefreshSavedRoomsAsync();
-                    if (!string.IsNullOrEmpty(_pendingPartyCode))
+                    // A different account: its settings come from the account, not from the previous one's snapshot.
+                    var accountId = CurrentAccountId;
+                    if (accountId != null && !string.Equals(accountId, _settingsAccountId, StringComparison.Ordinal))
                     {
-                        var pending = _pendingPartyCode;
-                        _pendingPartyCode = null;
-                        OpenPartyDrawer();
-                        JoinCodeBox.Text = pending;
-                        _ = _party.JoinPartyAsync(pending);
+                        _library.ResetSyncedSettings();
+                        _settingsAccountId = accountId;
+                        SavePrefs();
                     }
+                    _ = SyncAccountAsync();
+                    _ = _party.RefreshSavedRoomsAsync();
+                    // Waits behind onboarding when the account still needs setup; HideOnboarding joins it after.
+                    TryJoinPendingParty();
                 }
+                UpdateOnboardingGate();
+                UpdateLiveSports();
                 if (_activeSection == "settings") RenderSettings();
             });
+
+            _library.SettingsSynced += (snapshot) => Dispatcher.Invoke(() => ApplySyncedSettings(snapshot));
 
             _library.LibraryChanged += () => Dispatcher.Invoke(() =>
             {
@@ -121,7 +127,20 @@ namespace Streamy
 
             Loaded += async (s, e) =>
             {
-                if (_backend.IsSignedIn) _ = _library.SyncNowAsync();
+                if (_backend.IsSignedIn)
+                {
+                    // Sessions from before settings sync: adopt the signed-in account without resetting its settings.
+                    if (_settingsAccountId == null && CurrentAccountId != null)
+                    {
+                        _settingsAccountId = CurrentAccountId;
+                        SavePrefs();
+                    }
+                    _ = SyncAccountAsync();
+                }
+                else
+                {
+                    UpdateOnboardingGate();
+                }
                 HandleIncomingArgs(startupArgs);
                 await LoadDiscoverAsync();
             };
@@ -180,7 +199,7 @@ namespace Streamy
                         code = code.Trim().ToUpperInvariant();
                         OpenPartyDrawer();
                         JoinCodeBox.Text = code;
-                        if (_backend.IsSignedIn)
+                        if (_backend.IsSignedIn && !OnboardingActive)
                         {
                             _pendingPartyCode = null;
                             _ = _party.JoinPartyAsync(code);
@@ -469,22 +488,23 @@ namespace Streamy
         private void BuildSourcesSidebar()
         {
             SourcesNavList.Children.Clear();
-            for (int i = 0; i < Routes.BuiltInSources.Length; i++)
+            var sources = VisibleSources();
+            for (int i = 0; i < sources.Count; i++)
             {
-                var src = Routes.BuiltInSources[i];
+                var src = sources[i];
                 var idx = i + 1;
                 var btn = new Button
                 {
                     Style = (Style)FindResource("SidebarNavButton"),
                     CommandParameter = src.Id,
-                    ToolTip = "Open " + src.Name + " (Ctrl+" + idx + ")",
+                    ToolTip = idx <= 9 ? "Open " + src.Name + " (Ctrl+" + idx + ")" : "Open " + src.Name,
                 };
                 AutomationProperties.SetName(btn, src.Name);
 
                 var dock = new DockPanel { LastChildFill = true };
                 var hint = new TextBlock
                 {
-                    Text = "Ctrl " + idx,
+                    Text = idx <= 9 ? "Ctrl " + idx : string.Empty,
                     FontSize = 10.5,
                     Foreground = Res("TextTertiary"),
                     VerticalAlignment = VerticalAlignment.Center,
@@ -629,6 +649,9 @@ namespace Streamy
         {
             var offset = LibraryScrollView.VerticalOffset;
             LibraryContent.Children.Clear();
+
+            // Live Sports: only for signed-in accounts with it turned on and favorite teams picked.
+            AddLiveSportsTray();
 
             if (_catalogLoaded)
             {
@@ -1095,7 +1118,7 @@ namespace Streamy
                 var inBtn = new Button { Content = "Sign in with Google", Style = (Style)FindResource("PrimaryButton") };
                 inBtn.Click += async (s, e) =>
                 {
-                    var err = await _backend.SignInAsync();
+                    var err = await StartSignInAsync();
                     if (!string.IsNullOrEmpty(err)) MessageBox.Show(err, "Streamy Sign-In", MessageBoxButton.OK, MessageBoxImage.Warning);
                 };
                 accountRow = MakeSettingsRow("", "Not signed in",
@@ -1113,7 +1136,9 @@ namespace Streamy
 
             // Discovery
             var regionRow = new WrapPanel();
-            foreach (var r in new[] { "IN", "US", "GB", "CA" })
+            var regionCodes = RegionNames.Keys.ToList();
+            if (!regionCodes.Contains(_region)) regionCodes.Add(_region);
+            foreach (var r in regionCodes)
             {
                 var code = r;
                 var rb = new Button
@@ -1123,13 +1148,63 @@ namespace Streamy
                     Tag = _region == code ? "active" : null,
                     Margin = new Thickness(0, 3, 6, 3),
                     Padding = new Thickness(12, 0, 12, 0),
-                    ToolTip = RegionNames.TryGetValue(code, out var full) ? "Show what's streaming in " + full : null,
+                    ToolTip = "Show what's streaming in " + (RegionNames.TryGetValue(code, out var full) ? full : RegionDisplayName(code)),
                 };
-                rb.Click += async (s, e) => { _region = code; RenderSettings(); await LoadDiscoverAsync(); };
+                AutomationProperties.SetName(rb, RegionDisplayName(code));
+                rb.Click += (s, e) => { SetRegion(code); RenderSettings(); };
                 regionRow.Children.Add(rb);
             }
-            page.Children.Add(MakeSettingsGroup("Discovery",
-                MakeSettingsRow("", "Streaming region", "Popular titles and where-to-watch links follow this region.", regionRow)));
+
+            // Streaming services: which ones appear in the sidebar and on Ctrl+1…N. At least one stays on.
+            var visibleIds = new HashSet<string>(VisibleSources().Select(v => v.Id), StringComparer.OrdinalIgnoreCase);
+            var servicesRow = new WrapPanel();
+            foreach (var source in OrderedSources())
+            {
+                var src = source;
+                var on = visibleIds.Contains(src.Id);
+                var chipContent = new StackPanel { Orientation = Orientation.Horizontal };
+                var chipIcon = LoadServiceIcon(src);
+                if (chipIcon != null)
+                {
+                    var chipIconHost = new Border
+                    {
+                        Width = 16,
+                        Height = 16,
+                        CornerRadius = new CornerRadius(4),
+                        Margin = new Thickness(0, 0, 7, 0),
+                        Background = new ImageBrush(chipIcon) { Stretch = Stretch.UniformToFill },
+                    };
+                    RenderOptions.SetBitmapScalingMode(chipIconHost, BitmapScalingMode.HighQuality);
+                    chipContent.Children.Add(chipIconHost);
+                }
+                chipContent.Children.Add(new TextBlock { Text = src.Name, VerticalAlignment = VerticalAlignment.Center });
+                var chip = new Button
+                {
+                    Content = chipContent,
+                    Style = (Style)FindResource("ChipButton"),
+                    Tag = on ? "active" : null,
+                    Margin = new Thickness(0, 3, 6, 3),
+                    Padding = new Thickness(chipIcon != null ? 8 : 12, 0, 12, 0),
+                    ToolTip = on ? (visibleIds.Count <= 1 ? "Keep at least one service" : "Hide " + src.Name + " from the sidebar") : "Show " + src.Name + " in the sidebar",
+                };
+                AutomationProperties.SetName(chip, src.Name);
+                AutomationProperties.SetItemStatus(chip, on ? "Shown" : "Hidden");
+                chip.Click += (s, e) => { ToggleVisibleService(src.Id); RenderSettings(); };
+                servicesRow.Children.Add(chip);
+            }
+
+            var retakeBtn = new Button { Content = "Retake Onboarding…", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(14, 7, 14, 7) };
+            retakeBtn.Click += (s, e) => RetakeOnboarding();
+
+            var discoveryRows = new List<FrameworkElement>
+            {
+                MakeSettingsRow("\uE909", "Streaming region", "Popular titles and where-to-watch links follow this region.", regionRow),
+                MakeSettingsRow("\uE7F4", "Streaming services", "Choose the services shown in the sidebar. Streamy searches across the ones you pick.", servicesRow),
+            };
+            // Live sports scores are an account feature, like on the web.
+            if (_backend.IsSignedIn) discoveryRows.Add(MakeLiveSportsSettingsRow());
+            discoveryRows.Add(MakeSettingsRow("\uE72C", "Onboarding", "Choose your services and country again, step by step.", retakeBtn));
+            page.Children.Add(MakeSettingsGroup("Discovery", discoveryRows.ToArray()));
 
             // Updates
             var currentVer = AppUpdater.CurrentVersionString;
@@ -1174,7 +1249,7 @@ namespace Streamy
             page.Children.Add(MakeSettingsGroup("Keyboard shortcuts",
                 MakeShortcutRow("Search", "Ctrl+K"),
                 MakeShortcutRow("Show or hide the sidebar", "Ctrl+S", "Ctrl+\\"),
-                MakeShortcutRow("Open a service", "Ctrl+1…7"),
+                MakeShortcutRow("Open a service", VisibleSources().Count > 1 ? "Ctrl+1…" + Math.Min(9, VisibleSources().Count) : "Ctrl+1"),
                 MakeShortcutRow("Play or pause", "Ctrl+Alt+P"),
                 MakeShortcutRow("Skip back or forward 10 seconds", "Ctrl+Alt+←", "Ctrl+Alt+→"),
                 MakeShortcutRow("Exit full screen or close a sheet", "Esc")));
@@ -1509,8 +1584,11 @@ namespace Streamy
             if (e.OriginalSource == DetailOverlay) CloseDetailOverlay();
         }
 
+        private CatalogItem _detailItem;
+
         private async Task ShowTitleDetailAsync(CatalogItem item)
         {
+            _detailItem = item;
             DetailOverlayContent.Children.Clear();
             ShowDetailOverlay();
 
@@ -1602,6 +1680,15 @@ namespace Streamy
 
             body.Children.Add(new TextBlock { Text = "Where to watch", FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Res("TextPrimary"), Margin = new Thickness(0, 0, 0, 10) });
             var providersPanel = new WrapPanel();
+
+            // Direct streaming links come from the signed-in backend, so signed out there is nothing to check.
+            if (!_backend.IsSignedIn)
+            {
+                body.Children.Add(MakeSignInForLinks(item));
+                DetailOverlayContent.Children.Add(body);
+                return;
+            }
+
             var checking = new StackPanel { Orientation = Orientation.Horizontal };
             checking.Children.Add(Glyph("", 13, Res("TextTertiary")));
             checking.Children.Add(new TextBlock { Text = "Checking your services in " + (RegionNames.TryGetValue(_region, out var rn) ? rn : _region) + "…", Foreground = Res("TextTertiary"), FontSize = 12.5, Margin = new Thickness(8, 0, 0, 0) });
@@ -1671,6 +1758,64 @@ namespace Streamy
                 };
                 providersPanel.Children.Add(wlBtn);
             }
+        }
+
+        private FrameworkElement MakeSignInForLinks(CatalogItem item)
+        {
+            var card = new Border
+            {
+                Background = Res("BgControl"),
+                BorderBrush = Res("BorderSubtle"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 12, 12, 12),
+            };
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            grid.Children.Add(new TextBlock
+            {
+                Text = "Sign in to get direct streaming links for this title.",
+                Foreground = Res("TextSecondary"),
+                FontSize = 12.5,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 12, 0),
+            });
+
+            var error = new TextBlock { Foreground = Res("DangerBrush"), FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
+            Grid.SetRow(error, 1);
+            Grid.SetColumnSpan(error, 2);
+            grid.Children.Add(error);
+
+            var signIn = new Button { Content = "Sign in", Style = (Style)FindResource("PrimaryButton"), MinHeight = 34, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(signIn, 1);
+            signIn.Click += async (s, e) =>
+            {
+                signIn.IsEnabled = false;
+                signIn.Content = "Waiting for Sign-In…";
+                error.Visibility = Visibility.Collapsed;
+                var err = await StartSignInAsync();
+                if (_backend.IsSignedIn)
+                {
+                    // Reload the sheet with links if it is still showing this title.
+                    if (DetailOverlay.Visibility == Visibility.Visible && ReferenceEquals(_detailItem, item)) await ShowTitleDetailAsync(item);
+                    return;
+                }
+                signIn.IsEnabled = true;
+                signIn.Content = "Sign in";
+                if (!string.IsNullOrEmpty(err))
+                {
+                    error.Text = err;
+                    error.Visibility = Visibility.Visible;
+                }
+            };
+            grid.Children.Add(signIn);
+            card.Child = grid;
+            return card;
         }
 
         // ============================================================
@@ -1773,28 +1918,79 @@ namespace Streamy
             }
         }
 
-        private void LoadAdGuardPref()
+        // prefs.json holds per-PC preferences plus this PC's copy of the onboarding choices (services, order, region,
+        // live sports and favorite teams), which also travel with the account's synced settings when signed in.
+        private void LoadPrefs()
         {
             try
             {
                 if (!File.Exists(_prefsPath)) return;
                 using var doc = JsonDocument.Parse(File.ReadAllText(_prefsPath));
-                if (doc.RootElement.TryGetProperty("adGuardEnabled", out var prop)
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) return;
+                if (root.TryGetProperty("adGuardEnabled", out var prop)
                     && (prop.ValueKind == JsonValueKind.True || prop.ValueKind == JsonValueKind.False))
                 {
                     _adGuardEnabled = prop.GetBoolean();
                 }
+                if (root.TryGetProperty("region", out var region) && region.ValueKind == JsonValueKind.String)
+                {
+                    var code = NormalizeRegion(region.GetString());
+                    if (code != null)
+                    {
+                        _region = code;
+                        _regionConfigured = true;
+                    }
+                }
+                _visibleServices = ReadIdList(root, "visibleServices");
+                _serviceOrder = ReadIdList(root, "serviceOrder");
+                _onboardedAccounts = ReadIdList(root, "onboardedAccounts");
+                if (root.TryGetProperty("onboardingCompleted", out var completed) && completed.ValueKind == JsonValueKind.True)
+                    _onboardingCompleted = true;
+                if (root.TryGetProperty("syncedSettingsAccount", out var account) && account.ValueKind == JsonValueKind.String)
+                    _settingsAccountId = account.GetString();
+                if (root.TryGetProperty("homeShowsLiveSports", out var liveSports)
+                    && (liveSports.ValueKind == JsonValueKind.True || liveSports.ValueKind == JsonValueKind.False))
+                    _homeShowsLiveSports = liveSports.GetBoolean();
+                if (root.TryGetProperty("favoriteSportsTeams", out _))
+                    _favoriteSportsTeams = ReadIdList(root, "favoriteSportsTeams");
+                if (root.TryGetProperty("localOnboardingPending", out var pending) && pending.ValueKind == JsonValueKind.True)
+                    _localOnboardingPending = true;
             }
             catch { }
         }
 
-        private void SaveAdGuardPref()
+        // Accepts both a JSON array and the Mac's comma-joined string.
+        private static List<string> ReadIdList(JsonElement root, string key)
+        {
+            if (!root.TryGetProperty(key, out var el)) return new List<string>();
+            if (el.ValueKind == JsonValueKind.String) return SplitIds(el.GetString());
+            if (el.ValueKind != JsonValueKind.Array) return new List<string>();
+            return SplitIds(string.Join(",", el.EnumerateArray()
+                .Where(x => x.ValueKind == JsonValueKind.String)
+                .Select(x => x.GetString())));
+        }
+
+        private void SavePrefs()
         {
             try
             {
                 var dir = Path.GetDirectoryName(_prefsPath);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllText(_prefsPath, JsonSerializer.Serialize(new { adGuardEnabled = _adGuardEnabled }));
+                var prefs = new Dictionary<string, object>
+                {
+                    { "adGuardEnabled", _adGuardEnabled },
+                    { "visibleServices", _visibleServices.ToArray() },
+                    { "serviceOrder", _serviceOrder.ToArray() },
+                    { "onboardingCompleted", _onboardingCompleted },
+                    { "onboardedAccounts", _onboardedAccounts.ToArray() },
+                };
+                if (_regionConfigured) prefs["region"] = _region;
+                if (!string.IsNullOrEmpty(_settingsAccountId)) prefs["syncedSettingsAccount"] = _settingsAccountId;
+                if (_homeShowsLiveSports.HasValue) prefs["homeShowsLiveSports"] = _homeShowsLiveSports.Value;
+                if (_favoriteSportsTeams != null) prefs["favoriteSportsTeams"] = _favoriteSportsTeams.ToArray();
+                if (_localOnboardingPending) prefs["localOnboardingPending"] = true;
+                File.WriteAllText(_prefsPath, JsonSerializer.Serialize(prefs));
             }
             catch { }
         }
@@ -1882,7 +2078,7 @@ namespace Streamy
         {
             if (_adGuardEnabled == enabled) return;
             _adGuardEnabled = enabled;
-            SaveAdGuardPref();
+            SavePrefs();
 
             var core = PlayerWebView?.CoreWebView2;
             if (core == null) return;
@@ -2684,6 +2880,8 @@ namespace Streamy
 
         private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
         {
+            // Onboarding owns the window: app shortcuts would act on views hidden behind it.
+            if (OnboardingActive) return;
             if (Keyboard.Modifiers == ModifierKeys.Control)
             {
                 if (e.Key == Key.K)
@@ -2698,12 +2896,13 @@ namespace Streamy
                     ToggleSidebar();
                     e.Handled = true;
                 }
-                else if (e.Key >= Key.D1 && e.Key <= Key.D7)
+                else if (e.Key >= Key.D1 && e.Key <= Key.D9)
                 {
                     int idx = e.Key - Key.D1;
-                    if (idx >= 0 && idx < Routes.BuiltInSources.Length)
+                    var sources = VisibleSources();
+                    if (idx >= 0 && idx < sources.Count)
                     {
-                        OpenSource(Routes.BuiltInSources[idx]);
+                        OpenSource(sources[idx]);
                         e.Handled = true;
                     }
                 }
@@ -2773,7 +2972,7 @@ namespace Streamy
             }
             else
             {
-                var err = await _backend.SignInAsync();
+                var err = await StartSignInAsync();
                 if (!string.IsNullOrEmpty(err)) MessageBox.Show(err, "Streamy Sign-In", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }

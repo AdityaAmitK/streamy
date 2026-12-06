@@ -3,6 +3,7 @@ import { Bookmark, BookmarkCheck, ChevronLeft, Sparkles, Star, Users } from "luc
 import { PlayOnButton } from "../components/PlayOn";
 import { Empty, Modal, Notice, ServiceBadge } from "../components/ui";
 import { openExternal, startPartyWith } from "../lib/actions";
+import { session, signIn } from "../lib/auth";
 import { useAsync, useTitle } from "../lib/hooks";
 import { country, countryName } from "../lib/prefs";
 import { navigate, useParams } from "../lib/router";
@@ -27,6 +28,7 @@ export function Title() {
   const id = Number(params.id);
   const region = useStore(country);
   const lib = useStore(library);
+  const user = useStore(session)?.user;
   const detail = useAsync(() => titleDetail(mediaType, id), [mediaType, id]);
   const providers = useAsync(() => watchProviders(mediaType, id, region), [mediaType, id, region]);
   const [links, setLinks] = useState<{ loading: boolean; options?: MotnOption[]; error?: string }>({ loading: false });
@@ -41,7 +43,7 @@ export function Title() {
   const destinations = useMemo<Destination[]>(() => {
     if (!title) return [];
     const result = new Map<string, Destination>();
-    for (const option of links.options ?? []) {
+    for (const option of (user ? links.options : undefined) ?? []) {
       const service = serviceForMotnId(option.service.id) ?? serviceForProvider(option.service.name);
       if (!service || result.has(service.id)) continue;
       const kind = option.type === "subscription" ? "Subscription" : option.type === "free" ? "Free" : option.type === "addon" ? `Add-on${option.addon ? `: ${option.addon.name}` : ""}` : option.type.charAt(0).toUpperCase() + option.type.slice(1);
@@ -53,7 +55,7 @@ export function Title() {
       result.set(service.id, { service, url: searchURL(service, title.title), exact: false, label: KIND_LABEL[provider.kind] });
     }
     return [...result.values()];
-  }, [title, links.options, providers.data]);
+  }, [title, links.options, providers.data, user]);
 
   const others = (providers.data?.providers ?? []).filter((p) => !serviceForProvider(p.name));
   const best = destinations[0];
@@ -75,6 +77,11 @@ export function Title() {
   };
 
   const findLinks = async () => {
+    // Direct links come from Movie of the Night, which needs a Streamy account.
+    if (!user) {
+      void signIn();
+      return;
+    }
     setLinks({ loading: true, options: links.options });
     try {
       const options = await exactLinks(mediaType, id, region);
@@ -149,7 +156,9 @@ export function Title() {
                   {best && <PlayOnButton title={title.title} url={best.url} />}
                 </div>
                 {best && !best.exact && (
-                  <p className="detail-caption">Find opens {best.service.name} and searches for this title. Get direct links below to open it exactly.</p>
+                  <p className="detail-caption">
+                    Find opens {best.service.name} and searches for this title. {user ? "Get direct links below to open it exactly." : "Sign in below for direct links."}
+                  </p>
                 )}
               </>
             ) : (
@@ -234,9 +243,9 @@ export function Title() {
                 All Providers…
               </a>
             )}
-            <button onClick={findLinks} disabled={links.loading} title="Looks up exact links to this title on each service">
+            <button onClick={findLinks} disabled={links.loading} title={user ? "Looks up exact links to this title on each service" : "Sign in to look up exact links to this title on each service"}>
               {links.loading && <span className="spinner" />}
-              {links.options ? "Refresh Direct Links" : "Get Direct Links to This Title"}
+              {!user ? "Sign in for Direct Links" : links.options ? "Refresh Direct Links" : "Get Direct Links to This Title"}
             </button>
           </div>
           <p className="attribution">Availability from TMDB and JustWatch. Direct links from Movie of the Night.</p>

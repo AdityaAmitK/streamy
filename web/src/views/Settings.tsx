@@ -1,11 +1,12 @@
-import { useState } from "react";
-import { LogIn, LogOut, Moon, Sun, Trash2, UserRound } from "lucide-react";
-import { Avatar, Notice, PlatformIcon, Switch, platformLabel } from "../components/ui";
+import { useState, type CSSProperties } from "react";
+import { Check, LogIn, LogOut, Moon, RotateCcw, Sun, Trash2, UserRound } from "lucide-react";
+import { Avatar, Notice, PlatformIcon, ServiceBadge, Switch, platformLabel } from "../components/ui";
 import { session, signIn, signOut } from "../lib/auth";
 import { api, client, deviceId, errorMessage, type Device } from "../lib/client";
 import { useLiveQuery, useTitle } from "../lib/hooks";
 import { relativeTime } from "../lib/media";
-import { COUNTRIES, country, countryName, displayName, theme } from "../lib/prefs";
+import { COUNTRIES, country, countryName, displayName, favoriteTeams, liveSportsEnabled, orderedServices, resetOnboarding, serviceOrder, theme, visibleServices } from "../lib/prefs";
+import type { ServiceId } from "../lib/services";
 import { useStore } from "../lib/store";
 import { library } from "../lib/sync";
 import { toast } from "../lib/toast";
@@ -16,9 +17,23 @@ export function Settings() {
   const lib = useStore(library);
   const region = useStore(country);
   const mode = useStore(theme);
+  const sportsOn = useStore(liveSportsEnabled);
+  const teamCount = useStore(favoriteTeams).length;
   const name = useStore(displayName);
   const devices = useLiveQuery(api.devices.list, user ? {} : null, true);
   const [busy, setBusy] = useState(false);
+  const services = orderedServices(useStore(serviceOrder));
+  const visible = useStore(visibleServices);
+  const shown = new Set<ServiceId>(visible?.length ? visible : services.map((s) => s.id));
+
+  // Keeps at least one service, in sidebar order.
+  const toggleService = (id: ServiceId) => {
+    const next = new Set(shown);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    if (!next.size) return;
+    visibleServices.set(services.map((s) => s.id).filter((s) => next.has(s)));
+  };
 
   const removeDevice = async (device: Device) => {
     try {
@@ -102,6 +117,34 @@ export function Settings() {
               ))}
             </select>
           </div>
+          <div className="setting" style={{ paddingBottom: 0 }}>
+            <div className="label">
+              <b>Streaming services</b>
+              <span>Shown in the sidebar, in this order. Choose at least one.</span>
+            </div>
+          </div>
+          <div className="service-chips" role="group" aria-label="Streaming services" style={{ borderTop: 0 }}>
+            {services.map((service) => {
+              const on = shown.has(service.id);
+              const last = on && shown.size === 1;
+              return (
+                <button
+                  key={service.id}
+                  type="button"
+                  className="service-chip"
+                  aria-pressed={on}
+                  disabled={last}
+                  title={last ? "Keep at least one service" : on ? `Hide ${service.name}` : `Show ${service.name}`}
+                  style={{ "--tint": service.tint } as CSSProperties}
+                  onClick={() => toggleService(service.id)}
+                >
+                  <ServiceBadge service={service.id} size={20} />
+                  {service.name}
+                  {on && <Check aria-hidden="true" />}
+                </button>
+              );
+            })}
+          </div>
           <div className="setting">
             <div className="label">
               <b>Watch party name</b>
@@ -118,6 +161,29 @@ export function Settings() {
               {mode === "dark" ? <Moon size={16} className="muted" /> : <Sun size={16} className="muted" />}
               <Switch checked={mode === "dark"} onChange={(dark) => theme.set(dark ? "dark" : "light")} label="Dark mode" />
             </div>
+          </div>
+          {user && (
+            <div className="setting">
+              <div className="label">
+                <b>Live sports on Home</b>
+                <span>
+                  {teamCount
+                    ? `Scores and where to watch for your ${teamCount === 1 ? "team" : `${teamCount} teams`}.`
+                    : "Pick favorite teams in onboarding to see their matches."}
+                </span>
+              </div>
+              <Switch checked={sportsOn} onChange={(on) => liveSportsEnabled.set(on)} label="Live sports on Home" />
+            </div>
+          )}
+          <div className="setting">
+            <div className="label">
+              <b>Setup</b>
+              <span>Choose your services and country again, as on first run.</span>
+            </div>
+            <button className="btn" onClick={() => resetOnboarding(user?.id)}>
+              <RotateCcw />
+              Retake Onboarding…
+            </button>
           </div>
         </section>
 

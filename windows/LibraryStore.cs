@@ -38,8 +38,27 @@ namespace Streamy
         public bool IsInProgress => !Completed && Position > 5 && Duration > 0 && Duration <= 24 * 3600 && !(Progress >= 0.85 && Duration - Position < 120);
     }
 
+    /// The account-wide settings shared with the Mac, iPhone and web apps, in SyncedSettings.swift's format.
+    internal sealed class SyncedSettingsSnapshot
+    {
+        public Dictionary<string, string> Strings { get; set; } = new Dictionary<string, string>();
+        public Dictionary<string, bool> Bools { get; set; } = new Dictionary<string, bool>();
+
+        public string GetString(string key) => Strings != null && Strings.TryGetValue(key, out var v) ? v : null;
+        public bool? GetBool(string key) => Bools != null && Bools.TryGetValue(key, out var v) ? v : (bool?)null;
+
+        public SyncedSettingsSnapshot Clone() => new SyncedSettingsSnapshot
+        {
+            Strings = new Dictionary<string, string>(Strings ?? new Dictionary<string, string>()),
+            Bools = new Dictionary<string, bool>(Bools ?? new Dictionary<string, bool>()),
+        };
+    }
+
     internal sealed class LibraryStore
     {
+        private const string SettingsType = "Settings";
+        private const string SettingsId = "settings";
+
         private static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true,
@@ -51,13 +70,29 @@ namespace Streamy
         private readonly string _watchlistPath;
         private readonly string _historyPath;
         private readonly string _cursorPath;
+        private readonly string _settingsPath;
         private double _cursor;
+        // Last settings snapshot seen from (or pushed to) the account. Keys this app doesn't use, such as languages or
+        // subscriptions, stay in it so a push from Windows never erases them on other devices.
+        private SyncedSettingsSnapshot _settings = new SyncedSettingsSnapshot();
+        private DateTime _settingsModified = DateTime.MinValue;
+        // False until one sync has run from the start of the account's change feed. Earlier versions skipped the
+        // "Settings" row, so the cursor may already be past it; one full pass picks it up.
+        private bool _settingsBaseline;
+        private int _syncDepth;
 
         public List<WatchlistItem> Watchlist { get; } = new List<WatchlistItem>();
         public List<HistoryItem> History { get; } = new List<HistoryItem>();
         public string SyncStatus { get; private set; } = "Signed out";
 
+        public bool IsSyncing => _syncDepth > 0;
+        /// True once a complete sync of the signed-in account has run, so its settings (or their absence) are known.
+        public bool HasSettingsBaseline => _settingsBaseline;
+        public SyncedSettingsSnapshot SyncedSettings => _settings.Clone();
+
         public event Action LibraryChanged;
+        /// Raised (on the caller's thread) when the account's settings arrive from another device.
+        public event Action<SyncedSettingsSnapshot> SettingsSynced;
 
         public LibraryStore(BackendClient backend)
         {
@@ -67,6 +102,7 @@ namespace Streamy
             _watchlistPath = Path.Combine(dir, "watchlist.json");
             _historyPath = Path.Combine(dir, "history.json");
             _cursorPath = Path.Combine(dir, "sync-cursor.txt");
+            _settingsPath = Path.Combine(dir, "synced-settings.json");
             LoadLocal();
         }
 
@@ -96,6 +132,92 @@ namespace Streamy
             {
                 if (File.Exists(_cursorPath) && double.TryParse(File.ReadAllText(_cursorPath).Trim(), out var c))
                     _cursor = c;
+            }
+            catch { }
+
+            try
+            {
+                if (File.Exists(_settingsPath))
+                {
+                    var stored = JsonSerializer.Deserialize<StoredSettings>(File.ReadAllText(_settingsPath), JsonOpts);
+                    if (stored?.Snapshot != null)
+                    {
+                        _settings = Normalize(stored.Snapshot);
+                        _settingsModified = stored.Modified;
+                    }
+                    _settingsBaseline = stored != null && stored.Baseline;
+                }
+            }
+            catch { }
+        }
+
+        private sealed class StoredSettings
+        {
+            public SyncedSettingsSnapshot Snapshot { get; set; }
+            public DateTime Modified { get; set; }
+            public bool Baseline { get; set; }
+        }
+
+        private static SyncedSettingsSnapshot Normalize(SyncedSettingsSnapshot s)
+        {
+            if (s.Strings == null) s.Strings = new Dictionary<string, string>();
+            if (s.Bools == null) s.Bools = new Dictionary<string, bool>();
+            return s;
+        }
+
+        private void SaveSettingsLocal()
+        {
+            try
+            {
+                File.WriteAllText(_settingsPath, JsonSerializer.Serialize(new StoredSettings { Snapshot = _settings, Modified = _settingsModified, Baseline = _settingsBaseline }, JsonOpts));
+            }
+            catch { }
+        }
+
+        /// Account switch: the next account's settings come from the account, not from the previous one's snapshot.
+        public void ResetSyncedSettings()
+        {
+            _settings = new SyncedSettingsSnapshot();
+            _settingsModified = DateTime.MinValue;
+            _settingsBaseline = false;
+            SaveSettingsLocal();
+        }
+
+        /// Merges the given values into the last synced snapshot (keeping every key Windows doesn't manage) and
+        /// uploads it as the account's single "Settings" row, exactly as SyncedSettings.swift encodes it.
+        public async Task PushSettingsAsync(IDictionary<string, string> strings, IDictionary<string, bool> bools)
+        {
+            var next = _settings.Clone();
+            if (strings != null)
+                foreach (var kv in strings)
+                {
+                    if (kv.Value == null) next.Strings.Remove(kv.Key);
+                    else next.Strings[kv.Key] = kv.Value;
+                }
+            if (bools != null)
+                foreach (var kv in bools) next.Bools[kv.Key] = kv.Value;
+
+            var now = DateTime.UtcNow;
+            _settings = next;
+            _settingsModified = now;
+            SaveSettingsLocal();
+
+            if (!_backend.IsSignedIn) return;
+            try
+            {
+                // Sorted keys, like the Swift encoder, so identical settings always encode to identical bytes.
+                var payload = JsonSerializer.Serialize(new SortedDictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "bools", new SortedDictionary<string, bool>(next.Bools, StringComparer.Ordinal) },
+                    { "strings", new SortedDictionary<string, string>(next.Strings, StringComparer.Ordinal) },
+                });
+                await _backend.RpcAsync("sync:push", new
+                {
+                    items = new[]
+                    {
+                        new { type = SettingsType, itemId = SettingsId, data = payload, deleted = false, modified = new DateTimeOffset(now).ToUnixTimeMilliseconds() }
+                    }
+                });
             }
             catch { }
         }
@@ -209,9 +331,12 @@ namespace Streamy
                 return;
             }
 
-            if (resetCursor) _cursor = 0;
+            var fullPass = resetCursor || !_settingsBaseline;
+            if (fullPass) _cursor = 0;
             SyncStatus = "Syncing…";
+            _syncDepth++;
             LibraryChanged?.Invoke();
+            SyncedSettingsSnapshot arrivedSettings = null;
 
             try
             {
@@ -233,7 +358,15 @@ namespace Streamy
                         if (seq > _cursor) _cursor = seq;
 
                         var remoteTime = DateTimeOffset.FromUnixTimeMilliseconds((long)modifiedMs).UtcDateTime;
-                        ApplyChange(type, itemId, data, deleted, remoteTime);
+                        if (type == SettingsType)
+                        {
+                            var applied = ApplySettingsChange(itemId, data, deleted, remoteTime);
+                            if (applied != null) arrivedSettings = applied;
+                        }
+                        else
+                        {
+                            ApplyChange(type, itemId, data, deleted, remoteTime);
+                        }
                     }
                     if (count < 200) break;
                 }
@@ -241,13 +374,40 @@ namespace Streamy
                 Watchlist.Sort((a, b) => b.DateAdded.CompareTo(a.DateAdded));
                 History.Sort((a, b) => b.UpdatedAt.CompareTo(a.UpdatedAt));
                 SaveLocal();
+                if (fullPass && !_settingsBaseline)
+                {
+                    _settingsBaseline = true;
+                    SaveSettingsLocal();
+                }
                 SyncStatus = "Synced";
             }
             catch (Exception ex)
             {
                 SyncStatus = "Sync error: " + ex.Message;
             }
+            finally
+            {
+                _syncDepth = Math.Max(0, _syncDepth - 1);
+            }
+            if (arrivedSettings != null) SettingsSynced?.Invoke(arrivedSettings.Clone());
             LibraryChanged?.Invoke();
+        }
+
+        // Settings are never deleted remotely; a missing row just means nothing has synced yet.
+        private SyncedSettingsSnapshot ApplySettingsChange(string itemId, string data, bool deleted, DateTime remoteTime)
+        {
+            if (deleted || itemId != SettingsId || string.IsNullOrEmpty(data)) return null;
+            if (_settingsModified > remoteTime.AddSeconds(1)) return null;
+            try
+            {
+                var remote = JsonSerializer.Deserialize<SyncedSettingsSnapshot>(data, JsonOpts);
+                if (remote == null) return null;
+                _settings = Normalize(remote);
+                _settingsModified = remoteTime;
+                SaveSettingsLocal();
+                return _settings;
+            }
+            catch { return null; }
         }
 
         private void ApplyChange(string type, string itemId, string data, bool deleted, DateTime remoteTime)

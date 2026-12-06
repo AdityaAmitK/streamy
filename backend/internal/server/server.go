@@ -51,7 +51,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/ws", s.hub)
 	mux.HandleFunc("GET /v1/adguard/bundle", s.adguard.ServeBundle)
 	mux.HandleFunc("GET /tmdb/3/", proxy.TMDB)
-	mux.HandleFunc("GET /motn/shows/", proxy.MOTN)
+	mux.HandleFunc("GET /motn/shows/", s.requireAuth(proxy.MOTN))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Origin")
 		origin := r.Header.Get("Origin")
@@ -181,6 +181,30 @@ func (s *Server) track(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token := strings.Fields(r.Header.Get("Authorization"))
+		if len(token) != 2 || !strings.EqualFold(token[0], "Bearer") {
+			fail(w, http.StatusUnauthorized, auth.ErrUnauthenticated)
+			return
+		}
+		identity, err := s.auth.VerifyToken(r.Context(), token[1], false)
+		if err != nil {
+			fail(w, http.StatusUnauthorized, err)
+			return
+		}
+		if identity.Subject == "" || !time.Now().Before(identity.ExpiresAt) {
+			fail(w, http.StatusUnauthorized, auth.ErrUnauthenticated)
+			return
+		}
+		if err := s.auth.RequireVerifiedPhone(identity); err != nil {
+			fail(w, http.StatusForbidden, err)
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {

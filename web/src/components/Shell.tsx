@@ -1,9 +1,9 @@
 import { useEffect, type ReactNode } from "react";
 import { Bookmark, Download, History, House, LibraryBig, LogIn, Moon, Search, Settings, Sun, Users } from "lucide-react";
 import { session, signIn } from "../lib/auth";
-import { theme } from "../lib/prefs";
+import { theme, useShownServices } from "../lib/prefs";
 import { Link, useLocation } from "../lib/router";
-import { SERVICES } from "../lib/services";
+import type { StreamingService } from "../lib/services";
 import { useStore } from "../lib/store";
 import { library } from "../lib/sync";
 import { toast } from "../lib/toast";
@@ -21,8 +21,7 @@ function current(path: string, prefix: string) {
   return prefix === "/" ? path === "/" : path === prefix || path.startsWith(prefix + "/");
 }
 
-function openService(index: number) {
-  const service = SERVICES[index];
+function openService(service: StreamingService | undefined) {
   if (service) window.open(service.home, "_blank", "noopener,noreferrer");
 }
 
@@ -31,22 +30,23 @@ export function Shell({ children }: { children: ReactNode }) {
   const user = useStore(session)?.user;
   const lib = useStore(library);
   const mode = useStore(theme);
+  const sources = useShownServices();
   const isDesktopApp = isDesktopShell;
   const partyCode = /^\/party\/([^/]+)/.exec(path)?.[1]?.toUpperCase();
   const unwatched = lib.watchlist.filter((item) => !item.watchedAt).length;
 
-  // ⌘1…⌘7 open the sources, as in the Mac sidebar (where the browser lets the page see the shortcut).
+  // ⌘1…⌘N open the shown sources in sidebar order, as in the Mac sidebar (where the browser lets the page see the shortcut).
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!(isMac ? event.metaKey : event.ctrlKey) || event.shiftKey || event.altKey) return;
       const index = Number(event.key) - 1;
-      if (!Number.isInteger(index) || index < 0 || index >= SERVICES.length) return;
+      if (!Number.isInteger(index) || index < 0 || index >= sources.length) return;
       event.preventDefault();
-      openService(index);
+      openService(sources[index]);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [sources]);
 
   const nav = (to: string, label: string, icon: ReactNode, extra?: ReactNode) => (
     <Link to={to} className="nav-item" aria-current={current(path, to) ? "page" : undefined}>
@@ -83,14 +83,16 @@ export function Shell({ children }: { children: ReactNode }) {
         <nav aria-label="Sources">
           <div className="side-head">Sources</div>
           <div className="side-group">
-            {SERVICES.map((service, index) => (
+            {sources.map((service, index) => (
               <a key={service.id} className="nav-item" href={service.home} target="_blank" rel="noopener noreferrer" title={`Open ${service.name} in a new tab`}>
                 <ServiceBadge service={service.id} size={24} />
                 <span className="label">{service.name}</span>
-                <span className="hint" aria-hidden="true">
-                  {modKey}
-                  {index + 1}
-                </span>
+                {index < 9 && (
+                  <span className="hint" aria-hidden="true">
+                    {modKey}
+                    {index + 1}
+                  </span>
+                )}
               </a>
             ))}
           </div>
