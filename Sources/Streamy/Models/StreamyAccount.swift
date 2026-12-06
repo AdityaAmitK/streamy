@@ -26,6 +26,8 @@ final class StreamyAccount {
     private(set) var user: User?
     private(set) var isSigningIn = false
     private(set) var isDeleting = false
+    /// A one-off message for the welcome screen, such as confirming the account was deleted.
+    private(set) var notice: String?
     private(set) var error: String?
 
     @ObservationIgnored private var accessToken: String?
@@ -45,6 +47,7 @@ final class StreamyAccount {
         guard !isSigningIn else { return }
         isSigningIn = true
         error = nil
+        notice = nil
         defer { isSigningIn = false }
         do {
             save(try await googleSession())
@@ -62,8 +65,9 @@ final class StreamyAccount {
         let firebase: Firebase?
     }
 
-    /// Signs in through the web bridge (Google) and returns the session without keeping it.
-    private func googleSession() async throws -> StoredSession {
+    /// Signs in through the web bridge (Google) and returns the session without keeping it. `fresh` opens a private
+    /// browser session, so Google asks for the account again instead of reusing the browser's earlier sign-in.
+    private func googleSession(fresh: Bool = false) async throws -> StoredSession {
         guard let base = StreamyRelay.baseURL else { throw AccountError("Sign-in isn’t available right now.") }
         let config: AuthConfig = try await get(base.appendingPathComponent("v1/auth/config"))
         let verifier = Self.randomString()
@@ -76,7 +80,7 @@ final class StreamyAccount {
             URLQueryItem(name: "challenge", value: Self.challenge(for: verifier)),
         ]
         guard let authURL = components.url else { throw AccountError("Sign-in isn’t available right now.") }
-        let callback = try await authenticate(at: authURL)
+        let callback = try await authenticate(at: authURL, ephemeral: fresh)
         let returned = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func value(_ name: String) -> String? { returned.first { $0.name == name }?.value }
         if let failure = value("error") { throw AccountError(value("error_description") ?? failure) }
@@ -102,6 +106,7 @@ final class StreamyAccount {
         guard !isSigningIn else { return }
         isSigningIn = true
         error = nil
+        notice = nil
         defer { isSigningIn = false }
         do {
             save(try await appleSession(from: result.get()).session)
@@ -121,12 +126,21 @@ final class StreamyAccount {
               let nonce = appleNonce else { throw AccountError("Sign in with Apple didn’t finish. Try again.") }
         appleNonce = nil
         let key = try await firebaseAPIKey()
-        struct IdpReply: Decodable { let idToken: String; let refreshToken: String; let localId: String; let email: String?; let displayName: String? }
+        struct IdpReply: Decodable {
+            let idToken: String?, refreshToken: String?, localId: String?, email: String?, displayName: String?
+            let needConfirmation: Bool?
+        }
         let reply: IdpReply = try await identityToolkit("v1/accounts:signInWithIdp", key: key, body: [
             "postBody": "id_token=\(identityToken)&providerId=apple.com&nonce=\(nonce)",
             "requestUri": "http://localhost", "returnSecureToken": true, "returnIdpCredential": true,
         ])
-        var accessToken = reply.idToken, refreshToken = reply.refreshToken, name = reply.displayName
+        guard let idToken = reply.idToken, let firebaseRefresh = reply.refreshToken, let localId = reply.localId else {
+            // One account per email: this Apple ID's email already belongs to an account that signs in with Google.
+            throw AccountError(reply.needConfirmation == true
+                ? "Your Apple Account’s email already has a Streamy account. Continue with Google instead."
+                : "Sign in with Apple didn’t finish. Try again.")
+        }
+        var accessToken = idToken, refreshToken = firebaseRefresh, name = reply.displayName
         // Apple shares the name only on the first sign-in; keep it on the Firebase account so every device shows it.
         let given = [credential.fullName?.givenName, credential.fullName?.familyName].compactMap { $0 }.joined(separator: " ")
         if name?.isEmpty != false, !given.isEmpty {
@@ -138,7 +152,7 @@ final class StreamyAccount {
                 name = given
             }
         }
-        let user = User(id: reply.localId, email: reply.email ?? credential.email ?? "", name: name)
+        let user = User(id: localId, email: reply.email ?? credential.email ?? "", name: name)
         let code = credential.authorizationCode.flatMap { String(data: $0, encoding: .utf8) }
         return (StoredSession(accessToken: accessToken, refreshToken: refreshToken, user: user), code)
     }
@@ -198,10 +212,10 @@ final class StreamyAccount {
                 let authorization = try await AppleAuthorizer.authorize { prepareAppleRequest($0) }
                 (session, appleCode) = try await appleSession(from: authorization)
             } else {
-                session = try await googleSession()
+                session = try await googleSession(fresh: true)
             }
             #else
-            session = try await googleSession()
+            session = try await googleSession(fresh: true)
             #endif
             guard session.user.id == current.id else {
                 throw AccountError("That’s a different account. Sign in as \(current.displayName) to delete it.")
@@ -220,6 +234,7 @@ final class StreamyAccount {
                 throw AccountError((try? JSONDecoder().decode(ErrorReply.self, from: data))?.error ?? "Your account couldn’t be deleted. Try again.")
             }
             clearSession()
+            notice = "Your Streamy account and everything synced to it were deleted."
             return true
         } catch let failure as ASWebAuthenticationSessionError where failure.code == .canceledLogin {
         } catch let failure as ASAuthorizationError where failure.code == .canceled {
@@ -307,9 +322,10 @@ final class StreamyAccount {
 
     // MARK: Browser
 
-    private func authenticate(at url: URL) async throws -> URL {
+    private func authenticate(at url: URL, ephemeral: Bool = false) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             let session = Self.makeSession(url: url) { result in continuation.resume(with: result) }
+            session.prefersEphemeralWebBrowserSession = ephemeral
             session.presentationContextProvider = presenter
             self.session = session
             if !session.start() { continuation.resume(throwing: AccountError("The sign-in window couldn't open.")) }

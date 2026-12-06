@@ -191,6 +191,12 @@ struct WelcomeView: View {
                 .disabled(account.isSigningIn)
                 .accessibilityHint("Sets up Streamy on this device without an account. You can sign in from Settings any time.")
 
+            if let notice = account.notice, account.error == nil {
+                Label(notice, systemImage: "checkmark.circle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
             if let error = account.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)

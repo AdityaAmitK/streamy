@@ -6,7 +6,6 @@ struct AccountSection: View {
     var account = StreamyAccount.shared
     @Environment(\.colorScheme) private var colorScheme
     @State private var confirmingDelete = false
-    @State private var deleted = false
 
     var body: some View {
         Section {
@@ -44,16 +43,11 @@ struct AccountSection: View {
         }
         .confirmationDialog("Delete your Streamy account?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete Account", role: .destructive) {
-                Task { deleted = await account.deleteAccount() }
+                Task { await account.deleteAccount() }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This permanently deletes your account and everything synced to it: your watchlist, history, settings, devices and Watch Party rooms. You’ll sign in once more to confirm. This can’t be undone.")
-        }
-        .alert("Your account was deleted", isPresented: $deleted) {
-            Button("OK") {}
-        } message: {
-            Text("Everything synced to your Streamy account has been removed.")
+            Text("This permanently deletes your account and everything synced to it: your watchlist, history, settings, devices and Watch Party rooms. You’ll sign in once more to confirm (with Google, enter your account again). This can’t be undone.")
         }
     }
 }

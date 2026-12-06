@@ -39,6 +39,8 @@ type Identity struct {
 	PhoneNumber   string    `json:"phoneNumber,omitempty"`
 	EmailVerified bool      `json:"emailVerified,omitempty"`
 	ExpiresAt     time.Time `json:"-"`
+	// When the person last actually signed in (refreshing tokens keeps it).
+	AuthTime time.Time `json:"-"`
 }
 
 type SessionReply struct {
@@ -138,6 +140,7 @@ func (v *Verifier) VerifyToken(ctx context.Context, rawToken string, requirePhon
 		Iss           string `json:"iss"`
 		Exp           int64  `json:"exp"`
 		Iat           int64  `json:"iat"`
+		AuthTime      int64  `json:"auth_time"`
 		Email         string `json:"email"`
 		EmailVerified bool   `json:"email_verified"`
 		Name          string `json:"name"`
@@ -163,6 +166,7 @@ func (v *Verifier) VerifyToken(ctx context.Context, rawToken string, requirePhon
 		PhoneNumber:   claims.PhoneNumber,
 		EmailVerified: claims.EmailVerified,
 		ExpiresAt:     time.Unix(claims.Exp, 0),
+		AuthTime:      time.Unix(claims.AuthTime, 0),
 	}
 	if requirePhone {
 		return id, v.RequireVerifiedPhone(id)

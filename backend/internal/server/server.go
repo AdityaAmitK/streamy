@@ -172,9 +172,10 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, reply)
 }
 
-// deleteAccount permanently deletes the signed-in account: Sign in with Apple tokens are revoked (when the app sends
-// a fresh authorization code), the Firebase user is deleted, then everything Streamy stores for it. Firebase only
-// deletes recently signed-in accounts, so apps sign in again first.
+// deleteAccount permanently deletes the signed-in account. Firebase only deletes accounts signed in during the last
+// few minutes, so that is checked first, before anything is removed. Then Sign in with Apple tokens are revoked (when
+// the app sends a fresh authorization code), Streamy's data is deleted and the account is recorded as deleted, and
+// last the Firebase user goes. A request that fails part-way can be sent again: a deleted account may still call this.
 func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	token := strings.Fields(r.Header.Get("Authorization"))
 	if len(token) != 2 || !strings.EqualFold(token[0], "Bearer") {
@@ -192,24 +193,28 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, err)
 		return
 	}
+	if time.Since(identity.AuthTime) > 4*time.Minute {
+		fail(w, http.StatusForbidden, auth.ErrRecentSignInRequired)
+		return
+	}
 	if code := strings.TrimSpace(body.AppleAuthorizationCode); code != "" {
 		// Best effort: a revocation failure (for example a missing Apple key in Firebase) must not keep the account.
 		if err := s.auth.RevokeAppleToken(r.Context(), token[1], code); err != nil {
 			log.Printf("Account deletion: %v", err)
 		}
 	}
-	if err := s.auth.DeleteUser(r.Context(), token[1]); err != nil {
-		if errors.Is(err, auth.ErrRecentSignInRequired) {
-			fail(w, http.StatusForbidden, err)
-			return
-		}
-		log.Printf("Account deletion: %v", err)
-		fail(w, http.StatusBadGateway, errors.New("Your account couldn't be deleted. Try again."))
-		return
-	}
 	if err := s.db.DeleteAccount(r.Context(), identity.Subject); err != nil {
 		log.Printf("Account deletion for %s: %v", identity.Subject, err)
-		fail(w, http.StatusInternalServerError, errors.New("Your account was removed, but some data couldn't be deleted. Contact support."))
+		fail(w, http.StatusInternalServerError, errors.New("Your account couldn't be deleted. Try again."))
+		return
+	}
+	if err := s.auth.DeleteUser(r.Context(), token[1]); err != nil {
+		log.Printf("Account deletion for %s: %v", identity.Subject, err)
+		if errors.Is(err, auth.ErrRecentSignInRequired) {
+			fail(w, http.StatusForbidden, err)
+		} else {
+			fail(w, http.StatusBadGateway, errors.New("Your data was deleted, but the sign-in account couldn't be removed. Try again."))
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})

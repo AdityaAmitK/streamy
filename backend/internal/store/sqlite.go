@@ -109,6 +109,9 @@ CREATE TABLE IF NOT EXISTS analytics_daily (
  PRIMARY KEY(day, metric)
 );
 CREATE INDEX IF NOT EXISTS analytics_daily_day ON analytics_daily(day);
+CREATE TABLE IF NOT EXISTS deleted_accounts (
+ subject TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL
+);
 `
 
 func Open(path string) (*Store, error) {
@@ -173,6 +176,12 @@ func Decode(raw json.RawMessage, dst any, required ...string) error {
 
 func (s *Store) Call(ctx context.Context, id auth.Identity, fn string, raw json.RawMessage) (any, error) {
 	if id.Subject == "" {
+		return nil, auth.ErrUnauthenticated
+	}
+	// Other devices keep valid tokens for up to an hour after the account is deleted; they must not write it back.
+	if deleted, err := s.IsDeletedAccount(ctx, id.Subject); err != nil {
+		return nil, err
+	} else if deleted {
 		return nil, auth.ErrUnauthenticated
 	}
 	switch {
