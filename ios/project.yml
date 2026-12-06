@@ -22,12 +22,6 @@ targets:
       - path: ../Resources/ServiceIcons
         type: folder
         buildPhase: resources
-      - path: ../Resources/AdGuard
-        type: folder
-        buildPhase: resources
-      - path: ../Resources/SonyLIV
-        type: folder
-        buildPhase: resources
       - path: ../Sources/Streamy/Models
         includes:
           - CatalogMetadata.swift
@@ -54,15 +48,11 @@ targets:
           - WelcomeFlow.swift
           - PlayOnDeviceMenu.swift
           - LiveSportsViews.swift
-      # The page script that finds, reports and isolates the main video (video mode in the in-app player).
-      - path: ../Sources/Streamy/Web
-        includes:
-          - VideoScript.swift
-          - AdGuardBlocker.swift
     entitlements:
       path: StreamyMobile/StreamyMobile.entitlements
       properties:
         aps-environment: development
+        com.apple.developer.applesignin: [Default]
         # Shares the account session with the share extension.
         keychain-access-groups: [$(AppIdentifierPrefix)com.aditya.streamy.shared]
     info:
@@ -73,7 +63,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         UILaunchScreen: {}
-        UIBackgroundModes: [remote-notification, audio]
+        UIBackgroundModes: [remote-notification]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false

@@ -39,6 +39,8 @@ type Identity struct {
 	PhoneNumber   string    `json:"phoneNumber,omitempty"`
 	EmailVerified bool      `json:"emailVerified,omitempty"`
 	ExpiresAt     time.Time `json:"-"`
+	// When the person last actually signed in (refreshing tokens keeps it).
+	AuthTime time.Time `json:"-"`
 }
 
 type SessionReply struct {
@@ -138,6 +140,7 @@ func (v *Verifier) VerifyToken(ctx context.Context, rawToken string, requirePhon
 		Iss           string `json:"iss"`
 		Exp           int64  `json:"exp"`
 		Iat           int64  `json:"iat"`
+		AuthTime      int64  `json:"auth_time"`
 		Email         string `json:"email"`
 		EmailVerified bool   `json:"email_verified"`
 		Name          string `json:"name"`
@@ -163,6 +166,7 @@ func (v *Verifier) VerifyToken(ctx context.Context, rawToken string, requirePhon
 		PhoneNumber:   claims.PhoneNumber,
 		EmailVerified: claims.EmailVerified,
 		ExpiresAt:     time.Unix(claims.Exp, 0),
+		AuthTime:      time.Unix(claims.AuthTime, 0),
 	}
 	if requirePhone {
 		return id, v.RequireVerifiedPhone(id)
@@ -354,4 +358,75 @@ func (v *Verifier) Refresh(ctx context.Context, refreshToken string) (SessionRep
 		RefreshToken: raw.RefreshToken,
 		User:         identity,
 	}, http.StatusOK, nil
+}
+
+// ErrRecentSignInRequired means Firebase only deletes an account shortly after its owner signed in.
+var ErrRecentSignInRequired = errors.New("For your security, sign in again before deleting your account.")
+
+// identityToolkit posts to Firebase Auth's REST API with the project's web API key.
+func (v *Verifier) identityToolkit(ctx context.Context, path string, body map[string]any) ([]byte, int, error) {
+	if v.webAPIKey == "" {
+		return nil, 0, ErrAuthNotConfigured
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, 0, err
+	}
+	endpoint := "https://identitytoolkit.googleapis.com/" + path + "?key=" + url.QueryEscape(v.webAPIKey)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(payload)))
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := v.httpClient.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return data, resp.StatusCode, nil
+}
+
+// RevokeAppleToken revokes the Sign in with Apple tokens behind an authorization code, as Apple requires when an
+// account is deleted. Needs the Apple provider's Team ID, Key ID and private key set in the Firebase console.
+func (v *Verifier) RevokeAppleToken(ctx context.Context, idToken, authorizationCode string) error {
+	data, status, err := v.identityToolkit(ctx, "v2/accounts:revokeToken", map[string]any{
+		"providerId": "apple.com", "tokenType": "CODE", "token": authorizationCode, "idToken": idToken,
+	})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("apple token revocation failed (%d): %s", status, firebaseErrorMessage(data))
+	}
+	return nil
+}
+
+// DeleteUser deletes the Firebase account behind a fresh ID token.
+func (v *Verifier) DeleteUser(ctx context.Context, idToken string) error {
+	data, status, err := v.identityToolkit(ctx, "v1/accounts:delete", map[string]any{"idToken": idToken})
+	if err != nil {
+		return err
+	}
+	if status == http.StatusOK {
+		return nil
+	}
+	switch message := firebaseErrorMessage(data); {
+	case strings.HasPrefix(message, "CREDENTIAL_TOO_OLD_LOGIN_AGAIN"), strings.HasPrefix(message, "TOKEN_EXPIRED"):
+		return ErrRecentSignInRequired
+	case strings.HasPrefix(message, "USER_NOT_FOUND"):
+		return nil
+	default:
+		return fmt.Errorf("firebase account deletion failed (%d): %s", status, message)
+	}
+}
+
+func firebaseErrorMessage(data []byte) string {
+	var reply struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(data, &reply)
+	return reply.Error.Message
 }

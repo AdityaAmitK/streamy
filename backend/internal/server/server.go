@@ -47,6 +47,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/auth/token", s.token)
 	mux.HandleFunc("POST /v1/auth/refresh", s.refresh)
 	mux.HandleFunc("POST /v1/rpc", s.rpc)
+	mux.HandleFunc("POST /v1/account/delete", s.deleteAccount)
 	mux.HandleFunc("POST /v1/track", s.track)
 	mux.Handle("GET /v1/ws", s.hub)
 	mux.HandleFunc("GET /v1/adguard/bundle", s.adguard.ServeBundle)
@@ -82,6 +83,9 @@ func fail(w http.ResponseWriter, status int, err error) {
 		body["code"] = "phone_verification_required"
 	} else if errors.Is(err, auth.ErrUnauthenticated) {
 		status = http.StatusUnauthorized
+	} else if errors.Is(err, auth.ErrRecentSignInRequired) {
+		status = http.StatusForbidden
+		body["code"] = "recent_sign_in_required"
 	} else if errors.Is(err, auth.ErrAuthNotConfigured) {
 		status = http.StatusServiceUnavailable
 	}
@@ -166,6 +170,54 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, reply)
+}
+
+// deleteAccount permanently deletes the signed-in account. Firebase only deletes accounts signed in during the last
+// few minutes, so that is checked first, before anything is removed. Then Sign in with Apple tokens are revoked (when
+// the app sends a fresh authorization code), Streamy's data is deleted and the account is recorded as deleted, and
+// last the Firebase user goes. A request that fails part-way can be sent again: a deleted account may still call this.
+func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
+	token := strings.Fields(r.Header.Get("Authorization"))
+	if len(token) != 2 || !strings.EqualFold(token[0], "Bearer") {
+		fail(w, http.StatusUnauthorized, auth.ErrUnauthenticated)
+		return
+	}
+	var body struct {
+		AppleAuthorizationCode string `json:"appleAuthorizationCode"`
+	}
+	if !readBody(w, r, &body) {
+		return
+	}
+	identity, err := s.auth.VerifyToken(r.Context(), token[1], false)
+	if err != nil {
+		fail(w, http.StatusUnauthorized, err)
+		return
+	}
+	if time.Since(identity.AuthTime) > 4*time.Minute {
+		fail(w, http.StatusForbidden, auth.ErrRecentSignInRequired)
+		return
+	}
+	if code := strings.TrimSpace(body.AppleAuthorizationCode); code != "" {
+		// Best effort: a revocation failure (for example a missing Apple key in Firebase) must not keep the account.
+		if err := s.auth.RevokeAppleToken(r.Context(), token[1], code); err != nil {
+			log.Printf("Account deletion: %v", err)
+		}
+	}
+	if err := s.db.DeleteAccount(r.Context(), identity.Subject); err != nil {
+		log.Printf("Account deletion for %s: %v", identity.Subject, err)
+		fail(w, http.StatusInternalServerError, errors.New("Your account couldn't be deleted. Try again."))
+		return
+	}
+	if err := s.auth.DeleteUser(r.Context(), token[1]); err != nil {
+		log.Printf("Account deletion for %s: %v", identity.Subject, err)
+		if errors.Is(err, auth.ErrRecentSignInRequired) {
+			fail(w, http.StatusForbidden, err)
+		} else {
+			fail(w, http.StatusBadGateway, errors.New("Your data was deleted, but the sign-in account couldn't be removed. Try again."))
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
 func (s *Server) track(w http.ResponseWriter, r *http.Request) {

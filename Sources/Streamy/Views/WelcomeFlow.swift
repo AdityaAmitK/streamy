@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import AuthenticationServices
+#endif
 
 // Shared by the Mac and iOS apps (listed explicitly in ios/project.yml). `ServiceBadge` exists in both targets.
 
@@ -107,6 +110,7 @@ private struct LoadingAccountView: View {
 
 struct WelcomeView: View {
     private var account = StreamyAccount.shared
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(Onboarding.signInDeferredKey) private var signInDeferred = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
@@ -157,6 +161,15 @@ struct WelcomeView: View {
 
     private var signIn: some View {
         VStack(spacing: 16) {
+            #if os(iOS)
+            SignInWithAppleButton(.continue) { account.prepareAppleRequest($0) } onCompletion: { result in
+                Task { await account.completeAppleSignIn(result) }
+            }
+            .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+            .frame(maxWidth: roomy ? 300 : .infinity)
+            .frame(height: 50)
+            .disabled(account.isSigningIn)
+            #endif
             Button {
                 Task { await account.signIn() }
             } label: {
@@ -178,6 +191,12 @@ struct WelcomeView: View {
                 .disabled(account.isSigningIn)
                 .accessibilityHint("Sets up Streamy on this device without an account. You can sign in from Settings any time.")
 
+            if let notice = account.notice, account.error == nil {
+                Label(notice, systemImage: "checkmark.circle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
             if let error = account.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
@@ -186,13 +205,21 @@ struct WelcomeView: View {
                     .transition(.opacity)
             }
 
-            Text("Choose any of your Google accounts, or add another. Your watchlist, history and settings follow you to every device.")
+            Text(signInFootnote)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
         }
         .animation(reduceMotion ? nil : .default, value: account.error)
+    }
+
+    private var signInFootnote: String {
+        #if os(iOS)
+        "Sign in with your Apple Account or any Google account. Your watchlist, history and settings follow you to every device."
+        #else
+        "Choose any of your Google accounts, or add another. Your watchlist, history and settings follow you to every device."
+        #endif
     }
 }
 

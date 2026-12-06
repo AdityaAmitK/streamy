@@ -300,3 +300,53 @@ func (s *Store) ClaimPush(ctx context.Context) (string, error) {
 		ORDER BY created_at,rowid LIMIT 1) RETURNING id`, nowMS()-playLifetime.Milliseconds()).Scan(&id)
 	return id, err
 }
+
+// IsDeletedAccount reports whether an account was deleted. Its subject is never reused: Firebase gives a person who
+// signs up again a new one.
+func (s *Store) IsDeletedAccount(ctx context.Context, subject string) (bool, error) {
+	var one int
+	err := s.DB.QueryRowContext(ctx, "SELECT 1 FROM deleted_accounts WHERE subject=?", subject).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// DeleteAccount removes everything Streamy stores for an account: its synced library and settings, devices, pending
+// "Play On" requests, Watch Party rooms it created (or hosts, for rooms from before creators were recorded), and its
+// messages, memberships and queue entries in other rooms. The subject is recorded so later writes are refused. Safe
+// to run again.
+func (s *Store) DeleteAccount(ctx context.Context, subject string) error {
+	if subject == "" {
+		return InputError("Missing account.")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	statements := []string{
+		// Rooms it created go entirely; their members, messages, queue and saved entries cascade.
+		"DELETE FROM watch_parties WHERE json_extract(data,'$.creatorSubject')=?",
+		"DELETE FROM watch_parties WHERE coalesce(json_extract(data,'$.creatorSubject'),'')='' AND json_extract(data,'$.hostSubject')=?",
+		// Rooms created by someone else go back to their creator as host.
+		`UPDATE watch_parties SET data=json_set(data,'$.hostSubject',json_extract(data,'$.creatorSubject'),
+		   '$.hostName',coalesce((SELECT name FROM users WHERE subject=json_extract(watch_parties.data,'$.creatorSubject')),''),
+		   '$.hostPeerId','') WHERE json_extract(data,'$.hostSubject')=?`,
+		"DELETE FROM watch_party_messages WHERE json_extract(data,'$.subject')=?",
+		"DELETE FROM watch_party_members WHERE json_extract(data,'$.subject')=?",
+		"DELETE FROM watch_party_queue WHERE json_extract(data,'$.addedBySubject')=?",
+		"DELETE FROM watch_party_saved_rooms WHERE subject=?",
+		"DELETE FROM play_requests WHERE subject=?",
+		"DELETE FROM devices WHERE subject=?",
+		"DELETE FROM sync_items WHERE subject=?",
+		"DELETE FROM users WHERE subject=?",
+		"INSERT INTO deleted_accounts(subject,deleted_at) VALUES(?,strftime('%s','now')*1000) ON CONFLICT(subject) DO NOTHING",
+	}
+	for _, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement, subject); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
