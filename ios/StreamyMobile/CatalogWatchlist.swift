@@ -57,7 +57,7 @@ enum CatalogWatchlist {
         }
         guard added else { return CatalogNotice(text: favorites.lastError ?? "Already in your Watchlist", isConfirmation: favorites.lastError == nil) }
         let reason = lookupError ?? (links.available ? "No direct \(service.displayName) link is listed for this title."
-                                                      : "Add a Movie of the Night key in Settings for direct links.")
+                                                      : "Direct links aren’t available right now.")
         return CatalogNotice(text: "Saved with a \(service.displayName) search link. \(reason)", isConfirmation: false)
     }
 

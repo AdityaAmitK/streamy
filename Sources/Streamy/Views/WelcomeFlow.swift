@@ -2,12 +2,15 @@ import SwiftUI
 
 // Shared by the Mac and iOS apps (listed explicitly in ios/project.yml). `ServiceBadge` exists in both targets.
 
-/// Shows sign-in until there is a Streamy account, then first-run setup until services are chosen, then the app.
+/// Shows sign-in until there is a Streamy account (or the person chooses "Sign Up Later"), then first-run setup until
+/// services are chosen, then the app. Mirrors `useOnboardingStage` in web/src/components/WelcomeFlow.tsx.
 struct AccountGate<AppContent: View>: View {
     @ViewBuilder let content: () -> AppContent
     private var account = StreamyAccount.shared
     @AppStorage(Onboarding.completedKey) private var completed = false
     @AppStorage(Onboarding.accountsKey) private var accounts = ""
+    @AppStorage(Onboarding.signInDeferredKey) private var signInDeferred = false
+    @AppStorage(Onboarding.requestedKey) private var requested = false
     // Observed so settings arriving from another device (or an older install's settings) end setup on their own.
     @AppStorage("visibleServices") private var visible: String?
     @AppStorage("serviceOrder") private var order: String?
@@ -18,8 +21,9 @@ struct AccountGate<AppContent: View>: View {
 
     private enum Stage { case welcome, loading, setup, app }
     private var stage: Stage {
-        // Without Streamy's backend there is nothing to sign in to, so never lock the person out.
-        if account.user == nil, StreamyRelay.baseURL != nil { return .welcome }
+        // Without Streamy's backend there is nothing to sign in to, so never lock the person out. "Sign Up Later" (and
+        // "Retake Onboarding" while signed out) go on to setup and the app without an account.
+        if account.user == nil, StreamyRelay.baseURL != nil, !signInDeferred, !requested { return .welcome }
         // The account's settings decide whether setup is needed, so wait for them to arrive.
         if account.user != nil, AccountSync.shared.isLoading, !Onboarding.isComplete(account: account.user?.id) { return .loading }
         _ = (completed, accounts, visible, order, country)
@@ -36,6 +40,8 @@ struct AccountGate<AppContent: View>: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: stage)
+        // Signing in ends "Sign Up Later", so signing out again returns to the welcome screen.
+        .onChange(of: account.user?.id, initial: true) { _, id in if id != nil, signInDeferred { signInDeferred = false } }
     }
 }
 
@@ -101,6 +107,7 @@ private struct LoadingAccountView: View {
 
 struct WelcomeView: View {
     private var account = StreamyAccount.shared
+    @AppStorage(Onboarding.signInDeferredKey) private var signInDeferred = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -165,6 +172,12 @@ struct WelcomeView: View {
             .keyboardShortcut(.defaultAction)
             .accessibilityHint("Opens Google sign-in, where you can choose which account to use.")
 
+            Button("Sign Up Later") { signInDeferred = true }
+                .buttonStyle(.borderless)
+                .controlSize(.large)
+                .disabled(account.isSigningIn)
+                .accessibilityHint("Sets up Streamy on this device without an account. You can sign in from Settings any time.")
+
             if let error = account.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
@@ -217,6 +230,8 @@ struct SetupView: View {
     private enum Step: Int, CaseIterable { case services = 1, region = 2, liveSports = 3, teams = 4 }
 
     private var account = StreamyAccount.shared
+    @AppStorage(Onboarding.signInDeferredKey) private var signInDeferred = false
+    @AppStorage(Onboarding.requestedKey) private var requested = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -539,7 +554,13 @@ struct SetupView: View {
                 .frame(maxWidth: .infinity)
             } else {
                 HStack(spacing: 12) {
-                    if step != .services {
+                    if step == .services, account.user == nil, signInDeferred, !requested {
+                        // Came here from "Sign Up Later": go back to the welcome screen to sign in instead.
+                        Button("Back") { signInDeferred = false }
+                            .controlSize(.large)
+                            .keyboardShortcut(.cancelAction)
+                            .accessibilityHint("Returns to sign-in")
+                    } else if step != .services {
                         Button("Back") {
                             switch step {
                             case .region: go(to: .services)
