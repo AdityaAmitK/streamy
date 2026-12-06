@@ -1,8 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Home: new videos from YouTube subscriptions, the watchlist's next titles, then discovery on the user's services.
-/// Same sections and settings as the Mac's `LibraryHome`.
+/// Home: live matches, the watchlist's next titles, then discovery on the user's services.
 struct HomeScreen: View {
     let workspace: MobileWorkspace
     @Binding var tab: AppTab
@@ -11,16 +10,13 @@ struct HomeScreen: View {
     @AppStorage("catalogCountry") private var country = "IN"
     @AppStorage("discoveryFilter") private var discoveryFilter = ""
     @AppStorage("catalogLanguages") private var languageSelection = "en,hi,mr"
-    @AppStorage("homeShowsSubscriptions") private var showsSubscriptions = true
     @AppStorage(LiveSportsStore.enabledKey) private var showsLiveSports = true
     @AppStorage(LiveSportsStore.favoriteTeamsKey) private var favoriteTeamsRaw = ""
     @State private var notice: CatalogNotice?
 
     private var catalog: CatalogStore { workspace.catalog }
     private var favorites: FavoritesStore { workspace.favorites }
-    private var feed: YouTubeSubscriptions { workspace.subscriptions }
     private var services: [StreamingService] { ServiceSelection.services(order: serviceOrder, visible: visible) }
-    private var showsYouTubeFeed: Bool { showsSubscriptions && services.contains(.youtube) }
     private var upNext: [FavoriteItem] { Array(favorites.items.filter { !$0.isWatched }.prefix(12)) }
     private var filterService: StreamingService? { services.first { $0.rawValue == discoveryFilter } }
     private var languages: [String] { CatalogLanguage.selected(languageSelection).map(\.rawValue) }
@@ -33,7 +29,6 @@ struct HomeScreen: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                     LiveSportsTray(sports: LiveSportsStore.shared) { url, _ in NativePlayback.open(url) }
-                    if showsYouTubeFeed { subscriptions }
                     if !upNext.isEmpty { watchlist }
                     if catalog.available { discovery }
                     else if workspace.history.items.isEmpty && favorites.items.isEmpty { gettingStarted }
@@ -53,11 +48,9 @@ struct HomeScreen: View {
             }
             .refreshable {
                 await workspace.refresh()
-                async let feedRefresh: Void = showsYouTubeFeed ? feed.refresh(force: true) : ()
                 async let sportsRefresh: Void = (showsLiveSports && !favoriteTeamsRaw.isEmpty) ? LiveSportsStore.shared.refresh(force: true) : ()
                 await catalog.discover(country: country, sources: services, filter: filterService, languages: languages, force: true)
                 await catalog.refreshUpcoming()
-                await feedRefresh
                 await sportsRefresh
             }
             .libraryDestinations(workspace)
@@ -73,71 +66,10 @@ struct HomeScreen: View {
                 try? await Task.sleep(for: .seconds(interval))
             }
         }
-        .task(id: showsYouTubeFeed) {
-            // Cached videos show at once; the list refreshes in the background, then every ten minutes while Home is open.
-            guard showsYouTubeFeed else { return }
-            while !Task.isCancelled {
-                await feed.refresh()
-                try? await Task.sleep(for: .seconds(600))
-            }
-        }
     }
 
     private func titleMenu(_ title: CatalogTitle) -> CatalogTitleMenu {
         CatalogTitleMenu(title: title, catalog: catalog, favorites: favorites, country: country, services: services) { notice = $0 }
-    }
-
-    // MARK: YouTube
-
-    /// Only shown once the user has signed in to YouTube on this device (Settings → YouTube).
-    @ViewBuilder private var subscriptions: some View {
-        if !feed.videos.isEmpty {
-            let played = Dictionary(workspace.history.items.filter { $0.service == .youtube }.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
-            VStack(alignment: .leading, spacing: 12) {
-                SectionHeader(title: "New from Subscriptions") {
-                    if feed.isRefreshing { ProgressView().controlSize(.small).accessibilityLabel("Updating") }
-                }
-                Shelf {
-                    ForEach(feed.videos) { video in
-                        let entry = played[video.url]
-                        Button { NativePlayback.open(video.url) } label: {
-                            WideCard(title: video.title, subtitle: [video.channel, video.age].filter { !$0.isEmpty }.joined(separator: " · "),
-                                     artwork: video.artwork, service: .youtube,
-                                     progress: entry.flatMap { $0.isInProgress ? $0.progress : nil },
-                                     watched: entry.map { !$0.isInProgress && $0.position > 5 } ?? false,
-                                     badge: video.isLive ? "LIVE" : video.duration, badgeIsLive: video.isLive)
-                        }
-                        .buttonStyle(PressableButtonStyle())
-                        .contextMenu {
-                            Button("Play in YouTube", systemImage: "play.fill") { NativePlayback.open(video.url) }
-                            Button("Save to Watchlist", systemImage: "bookmark") {
-                                favorites.add(title: video.title, service: .youtube, url: video.url, artwork: video.artwork)
-                                notice = CatalogNotice(text: "Saved to Watchlist")
-                            }
-                            .disabled(favorites.contains(url: video.url))
-                            PlayOnDeviceMenu(title: video.title, url: video.url)
-                            ShareLink(item: video.url)
-                            Divider()
-                            Button("Refresh Subscriptions", systemImage: "arrow.clockwise") { Task { await feed.refresh(force: true) } }
-                        }
-                    }
-                }
-            }
-        } else if case .failed(let message) = feed.status {
-            NoticePanel {
-                HStack(spacing: 12) {
-                    ServiceBadge(service: .youtube, size: 28)
-                    Text(message).font(.subheadline).foregroundStyle(.secondary)
-                    Spacer(minLength: 8)
-                    Button("Try Again") { Task { await feed.refresh(force: true) } }
-                }
-            }
-        } else if feed.status == .loading {
-            VStack(alignment: .leading, spacing: 12) {
-                SectionHeader("New from Subscriptions")
-                ShelfPlaceholders(count: 3, wide: true)
-            }
-        }
     }
 
     // MARK: Watchlist

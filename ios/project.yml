@@ -41,7 +41,6 @@ targets:
           - StreamyRelay.swift
           - SyncedSettings.swift
           - YouTubeSearch.swift
-          - YouTubeSubscriptions.swift
           - Onboarding.swift
       - path: ../Sources/Streamy/Views
         includes:
