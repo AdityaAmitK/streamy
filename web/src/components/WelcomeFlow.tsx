@@ -187,7 +187,9 @@ function SetupView() {
   const stepCount = watchesLiveSports ? 4 : 3;
 
   // Each step starts at the top, like a new page.
-  useEffect(() => window.scrollTo({ top: 0 }), [step]);
+  useEffect(() => {
+    window.scrollTo({ top: 0 });
+  }, [step]);
 
   const go = (next: Step) => {
     setForward(next > step);
