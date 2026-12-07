@@ -70,6 +70,8 @@ type Verifier struct {
 
 	codeMu sync.Mutex
 	codes  map[string]nativeCodeEntry
+
+	admin admin
 }
 
 func NewVerifier(projectID, webAPIKey string, phoneVerificationEnabled bool) *Verifier {

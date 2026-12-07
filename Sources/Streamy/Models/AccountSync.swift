@@ -156,6 +156,16 @@ final class AccountSync {
         for action in onConnected { action() }
     }
 
+    /// Empties this device's copy of the library and synced settings once the account is deleted, so nothing from it
+    /// stays behind for the next person or a later "Sign Up Later".
+    func wipeLocalData() {
+        SyncChanges.handler = nil
+        for source in sources.values { source.resetSynced() }
+        SyncChanges.discardWaiting()
+        let defaults = UserDefaults.standard
+        for key in [Self.ownerKey, Self.cursorKey, Self.pendingKey] { defaults.removeObject(forKey: key) }
+    }
+
     /// Called just before signing out, while the account can still be reached.
     func prepareForSignOut() async {
         #if os(macOS)

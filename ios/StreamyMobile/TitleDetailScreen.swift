@@ -172,8 +172,9 @@ struct TitleDetailScreen: View {
     }
 
     private func watch(_ service: StreamingService) {
-        if let url = exactLink(for: service)?.url { NativePlayback.open(url) }
-        else { NativePlayback.open(service.searchURL(for: title.displayTitle)) }
+        let url = exactLink(for: service)?.url ?? service.searchURL(for: title.displayTitle)
+        workspace.history.recordOpened(service: service, url: url, title: title.displayTitle, artwork: title.artwork)
+        NativePlayback.open(url)
     }
 
     private var watchlistMenu: some View {
@@ -253,7 +254,7 @@ struct TitleDetailScreen: View {
                         .font(.subheadline.weight(.medium))
                 }
                 .disabled(linksLoading || StreamyAccount.shared.isSigningIn)
-                .accessibilityHint(StreamyAccount.shared.user == nil ? "Direct links need a Streamy account. Opens Google sign-in."
+                .accessibilityHint(StreamyAccount.shared.user == nil ? "Direct links need a Streamy account. Opens sign-in."
                                    : "Looks up direct links to this title, using one request to the links service")
             }
             if let link = availability?.link {

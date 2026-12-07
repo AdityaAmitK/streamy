@@ -58,6 +58,8 @@ targets:
       path: StreamyMobile/Info.plist
       properties:
         CFBundleDisplayName: Streamy
+        # System prompts (such as the web sign-in alert) name the app by CFBundleName.
+        CFBundleName: Streamy
         # Set per build: TestFlight uploads pass CURRENT_PROJECT_VERSION=<yyyymmddhh>.
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)

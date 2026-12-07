@@ -499,21 +499,30 @@ final class CatalogStore {
         var request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy)
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            try Task.checkCancellation()
-            if let error = error as? URLError, error.code == .timedOut {
-                throw CatalogError(message: "The catalog didn’t respond in time. Check your network, then try again.")
+        var data = Data()
+        var response: URLResponse?
+        // A brief server or network hiccup (often the first request after launch) is retried before it is shown.
+        for attempt in 0..<3 {
+            if attempt > 0 { try await Task.sleep(for: .milliseconds(400 * attempt)) }
+            do {
+                (data, response) = try await session.data(for: request)
+            } catch {
+                try Task.checkCancellation()
+                let transient: Set<URLError.Code> = [.timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed, .secureConnectionFailed]
+                if let error = error as? URLError, transient.contains(error.code), attempt < 2 { continue }
+                if let error = error as? URLError, error.code == .timedOut {
+                    throw CatalogError(message: "The catalog didn’t respond in time. Check your network, then try again.")
+                }
+                throw error
             }
-            throw error
+            if let status = (response as? HTTPURLResponse)?.statusCode, status >= 500, attempt < 2 { continue }
+            break
         }
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw CatalogError(message: status == 401 && relay == nil ? "TMDB rejected the token. Update it in Settings." : "Catalog request failed (\(status)). Try again later.")
+            throw CatalogError(message: status == 401 && relay == nil ? "TMDB rejected the token. Update it in Settings."
+                : status == 404 ? "This title isn’t in the catalog." : "Titles couldn’t load right now. Try again in a moment.")
         }
         guard data.count <= 2_000_000 else { throw CatalogError(message: "The catalog response was too large.") }
         return try JSONDecoder().decode(T.self, from: data)

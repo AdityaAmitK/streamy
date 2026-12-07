@@ -184,7 +184,7 @@ final class StreamingDestinationsStore {
         let key = relay == nil ? readKey() : nil
         guard relay != nil || key != nil else { throw DestinationError(message: "Add your Movie of the Night developer-portal key in Settings for exact provider links.") }
         guard relay != nil || !state.keyRejected else { throw DestinationError(message: "The API rejected the key. Replace it in Settings before trying again.") }
-        if let blocked = state.blockedUntil, blocked > Date() { throw DestinationError(message: "The API rate limit was reached. New lookups are paused; cached links still work.") }
+        if let blocked = state.blockedUntil, blocked > Date() { throw DestinationError(message: relay != nil ? "Direct links are busy right now. Try again later." : "The API rate limit was reached. New lookups are paused; cached links still work.") }
         refreshPeriod()
         guard state.attempts < monthlyCap else { throw DestinationError(message: "The local monthly request cap has been reached. Cached links still work.") }
         guard let escaped = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
@@ -223,8 +223,8 @@ final class StreamingDestinationsStore {
         case 429:
             let seconds = Double(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 86400
             state.blockedUntil = Date().addingTimeInterval(max(60, seconds)); try? persist()
-            throw DestinationError(message: "The API rate limit was reached. New lookups are paused; cached links still work.")
-        default: throw DestinationError(message: "Destination lookup failed (HTTP \(http.statusCode)). No automatic retry was made.")
+            throw DestinationError(message: relay != nil ? "Direct links are busy right now. Try again later." : "The API rate limit was reached. New lookups are paused; cached links still work.")
+        default: throw DestinationError(message: "Direct links couldn’t load right now. Try again in a moment.")
         }
         guard data.count <= 4_000_000 else { throw DestinationError(message: "The destination response was too large.") }
         let show: Show
