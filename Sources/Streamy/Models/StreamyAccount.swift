@@ -109,10 +109,17 @@ final class StreamyAccount {
         notice = nil
         defer { isSigningIn = false }
         do {
-            save(try await appleSession(from: result.get()).session)
+            let (session, code) = try await appleSession(from: result.get())
+            save(session)
             await registerUser()
+            await linkAppleToken(code: code)
         } catch let failure as ASAuthorizationError where failure.code == .canceled {
             // The person closed the Apple sheet.
+        } catch let failure as ASAuthorizationError {
+            // Apple's own errors read as codes; most often the device isn't signed in to an Apple Account.
+            self.error = failure.code == .unknown
+                ? "Sign in with Apple needs an Apple Account on this device. Sign in to one in Settings, then try again."
+                : "Sign in with Apple didn’t finish. Try again."
         } catch {
             self.error = error.localizedDescription
         }
@@ -194,55 +201,87 @@ final class StreamyAccount {
         return firebase["sign_in_provider"] as? String
     }
 
-    /// Permanently deletes the Streamy account and everything synced to it. The person signs in again first: Firebase
-    /// only deletes recently signed-in accounts, and Apple sign-ins hand over a fresh code to revoke their tokens.
-    /// Returns true once the account is gone; this device then returns to the welcome screen.
+    /// Runs once the account is deleted, to wipe this device's library, settings and setup so the app starts fresh.
+    @ObservationIgnored var afterDelete: (@MainActor () async -> Void)?
+
+    /// Permanently deletes the Streamy account and everything synced to it. Streamy's server removes the sign-in
+    /// account and revokes Sign in with Apple tokens itself, so no new sign-in is needed. Only a server that can't do
+    /// that asks for one (Firebase then needs a recent sign-in). Returns true once the account is gone; this device's
+    /// data is wiped and it returns to the welcome screen.
     @discardableResult
     func deleteAccount() async -> Bool {
-        guard !isDeleting, let api = StreamyRelay.apiURL, let current = user else { return false }
+        guard !isDeleting, StreamyRelay.apiURL != nil, let current = user else { return false }
         isDeleting = true
         error = nil
         defer { isDeleting = false }
-        var paused = false
+        await syncWhileDeleting?(false)
         do {
-            var session: StoredSession
-            var appleCode: String?
-            #if os(iOS) && !APP_EXTENSION
-            if signInProvider == "apple.com" {
-                let authorization = try await AppleAuthorizer.authorize { prepareAppleRequest($0) }
-                (session, appleCode) = try await appleSession(from: authorization)
-            } else {
+            guard let token = await validAccessToken() else {
+                throw AccountError("Streamy can’t reach your account. Check your connection and try again.")
+            }
+            var status = try await requestDeletion(token: token, appleCode: nil)
+            if status == .recentSignInRequired {
+                var session: StoredSession
+                var appleCode: String?
+                #if os(iOS) && !APP_EXTENSION
+                if signInProvider == "apple.com" {
+                    let authorization = try await AppleAuthorizer.authorize { prepareAppleRequest($0) }
+                    (session, appleCode) = try await appleSession(from: authorization)
+                } else {
+                    session = try await googleSession(fresh: true)
+                }
+                #else
                 session = try await googleSession(fresh: true)
+                #endif
+                guard session.user.id == current.id else {
+                    throw AccountError("That’s a different account. Sign in as \(current.displayName) to delete it.")
+                }
+                save(session)
+                status = try await requestDeletion(token: session.accessToken, appleCode: appleCode)
             }
-            #else
-            session = try await googleSession(fresh: true)
-            #endif
-            guard session.user.id == current.id else {
-                throw AccountError("That’s a different account. Sign in as \(current.displayName) to delete it.")
-            }
-            save(session)
-            await syncWhileDeleting?(false)
-            paused = true
-
-            var request = URLRequest(url: api.appendingPathComponent("v1/account/delete"))
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
-            request.httpBody = try JSONSerialization.data(withJSONObject: appleCode.map { ["appleAuthorizationCode": $0] } ?? [:])
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                throw AccountError((try? JSONDecoder().decode(ErrorReply.self, from: data))?.error ?? "Your account couldn’t be deleted. Try again.")
-            }
+            guard status == .deleted else { throw AccountError("Your account couldn’t be deleted. Try again.") }
             clearSession()
-            notice = "Your Streamy account and everything synced to it were deleted."
+            await afterDelete?()
+            notice = "Your Streamy account and everything in it were deleted."
             return true
         } catch let failure as ASWebAuthenticationSessionError where failure.code == .canceledLogin {
         } catch let failure as ASAuthorizationError where failure.code == .canceled {
         } catch {
             self.error = error.localizedDescription
         }
-        if paused { await syncWhileDeleting?(true) }
+        await syncWhileDeleting?(true)
         return false
+    }
+
+    private enum DeletionStatus { case deleted, recentSignInRequired }
+
+    private func requestDeletion(token: String, appleCode: String?) async throws -> DeletionStatus {
+        guard let api = StreamyRelay.apiURL else { throw AccountError("Your account couldn’t be deleted. Try again.") }
+        var request = URLRequest(url: api.appendingPathComponent("v1/account/delete"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: appleCode.map { ["appleAuthorizationCode": $0] } ?? [:])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        switch (response as? HTTPURLResponse)?.statusCode {
+        case 200: return .deleted
+        case 403: return .recentSignInRequired
+        default:
+            throw AccountError((try? JSONDecoder().decode(ErrorReply.self, from: data))?.error ?? "Your account couldn’t be deleted. Try again.")
+        }
+    }
+
+    /// Hands the one-time Sign in with Apple code to Streamy's server, which keeps a token to revoke if the account is
+    /// ever deleted. Best effort: sign-in works without it.
+    private func linkAppleToken(code: String?) async {
+        guard let code, let api = StreamyRelay.apiURL, let token = await validAccessToken() else { return }
+        var request = URLRequest(url: api.appendingPathComponent("v1/account/apple-token"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["authorizationCode": code])
+        _ = try? await URLSession.shared.data(for: request)
     }
 
     /// Runs before the session is cleared, while the account can still be reached (to take this device off it).

@@ -71,7 +71,7 @@ struct WatchlistScreen: View {
             ContentUnavailableView {
                 Label("Your Watchlist Is Empty", systemImage: "bookmark")
             } description: {
-                Text("Save films and series to watch later. Anything you save on your Mac appears here too.")
+                Text("Save films and series to watch later. Tap Save on any title to add it here.")
             } actions: {
                 Button("Browse Home") { tab = .home }.buttonStyle(.borderedProminent)
                 Button("Search Titles") { tab = .search }

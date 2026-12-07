@@ -16,8 +16,11 @@ type Config struct {
 	FirebaseWebAPIKey        string
 	FirebaseAuthDomain       string
 	FirebaseAppID            string
-	FirebaseServiceAccount   string // Optional JSON or file path for FCM HTTP v1
-	PhoneVerificationEnabled bool   // Disabled by default until enabled via env
+	FirebaseServiceAccount   string // Optional JSON or file path: FCM HTTP v1 and server-side account deletion
+	AppleSignInKey           string // Optional PEM or .p8 path: keeps and revokes Sign in with Apple tokens
+	AppleSignInKeyID         string
+	AppleClientID            string
+	PhoneVerificationEnabled bool // Disabled by default until enabled via env
 	TMDBToken                string
 	MOTNAPIKey               string
 	MOTNMonthlyCap           int
@@ -76,6 +79,9 @@ func Load() Config {
 		FirebaseAuthDomain:       strings.TrimSpace(os.Getenv("FIREBASE_AUTH_DOMAIN")),
 		FirebaseAppID:            strings.TrimSpace(os.Getenv("FIREBASE_APP_ID")),
 		FirebaseServiceAccount:   strings.TrimSpace(os.Getenv("FIREBASE_SERVICE_ACCOUNT")),
+		AppleSignInKey:           strings.TrimSpace(os.Getenv("APPLE_SIGNIN_KEY")),
+		AppleSignInKeyID:         strings.TrimSpace(os.Getenv("APPLE_SIGNIN_KEY_ID")),
+		AppleClientID:            envOr("APPLE_CLIENT_ID", "com.aditya.streamy.mobile"),
 		PhoneVerificationEnabled: envBool("PHONE_VERIFICATION_ENABLED", false),
 		TMDBToken:                strings.TrimSpace(os.Getenv("TMDB_TOKEN")),
 		MOTNAPIKey:               strings.TrimSpace(os.Getenv("MOTN_API_KEY")),

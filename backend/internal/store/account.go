@@ -341,6 +341,7 @@ func (s *Store) DeleteAccount(ctx context.Context, subject string) error {
 		"DELETE FROM devices WHERE subject=?",
 		"DELETE FROM sync_items WHERE subject=?",
 		"DELETE FROM users WHERE subject=?",
+		"DELETE FROM apple_tokens WHERE subject=?",
 		"INSERT INTO deleted_accounts(subject,deleted_at) VALUES(?,strftime('%s','now')*1000) ON CONFLICT(subject) DO NOTHING",
 	}
 	for _, statement := range statements {
@@ -349,4 +350,18 @@ func (s *Store) DeleteAccount(ctx context.Context, subject string) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// SaveAppleToken keeps the Sign in with Apple refresh token for an account, to revoke when it is deleted.
+func (s *Store) SaveAppleToken(ctx context.Context, subject, refreshToken string) error {
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO apple_tokens(subject,refresh_token,updated_at) VALUES(?,?,strftime('%s','now')*1000)
+		ON CONFLICT(subject) DO UPDATE SET refresh_token=excluded.refresh_token, updated_at=excluded.updated_at`, subject, refreshToken)
+	return err
+}
+
+// AppleToken returns the kept Sign in with Apple refresh token for an account, or "" when there is none.
+func (s *Store) AppleToken(ctx context.Context, subject string) string {
+	var token string
+	_ = s.DB.QueryRowContext(ctx, "SELECT refresh_token FROM apple_tokens WHERE subject=?", subject).Scan(&token)
+	return token
 }

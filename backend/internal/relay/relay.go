@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -157,6 +158,14 @@ func (r *Relay) fetch(ctx context.Context, address, header, value string) (respo
 	req.Header.Set(header, value)
 	req.Header.Set("Accept", "application/json")
 	resp, err := r.http.Do(req)
+	// TMDB and MOTN sometimes reset a fresh connection; a GET is safe to send again.
+	for attempt := 1; attempt < 3 && (err != nil || resp.StatusCode >= 500) && ctx.Err() == nil; attempt++ {
+		if err == nil {
+			resp.Body.Close()
+		}
+		time.Sleep(time.Duration(attempt) * 150 * time.Millisecond)
+		resp, err = r.http.Do(req)
+	}
 	if err != nil {
 		return response{}, "", err
 	}
@@ -207,6 +216,9 @@ func (r *Relay) TMDB(w http.ResponseWriter, req *http.Request) {
 	}
 	resp, _, err := r.fetch(req.Context(), upstream, "Authorization", "Bearer "+r.cfg.TMDBToken)
 	if err != nil {
+		if req.Context().Err() == nil {
+			log.Printf("TMDB %s: %v", path, err)
+		}
 		fail(w, 502, "Catalog request failed.")
 		return
 	}

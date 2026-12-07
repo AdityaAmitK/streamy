@@ -25,7 +25,8 @@ The default address is `127.0.0.1:8098` and the default database is `./data/stre
 | `TMDB_TOKEN` | TMDB read access token |
 | `MOTN_API_KEY`, `MOTN_MONTHLY_CAP` | Movie of the Night key and monthly request cap. Defaults to 900. |
 | `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID` | Optional APNs credentials. Set `APNS_KEY` to the contents of the Apple `.p8` key. |
-| `FIREBASE_SERVICE_ACCOUNT` | Optional Firebase service account JSON or path readable by the service for FCM HTTP v1 |
+| `FIREBASE_SERVICE_ACCOUNT` | Optional Firebase service account JSON or path readable by the service. Used for FCM HTTP v1 and to delete accounts server-side, so deleting an account needs no fresh sign-in. With `DynamicUser`, load the file with `LoadCredential=` and point this at `/run/credentials/streamy-api.service/<name>`. |
+| `APPLE_SIGNIN_KEY`, `APPLE_SIGNIN_KEY_ID`, `APPLE_CLIENT_ID` | Optional Sign in with Apple key (PEM or `.p8` path), its key ID, and the app's bundle ID (default `com.aditya.streamy.mobile`). Uses `APNS_TEAM_ID`. The server keeps each Apple sign-in's refresh token and revokes it when the account is deleted. |
 | `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` | Optional TURN credentials. Separate multiple URLs with commas. |
 | `ADGUARD_DIR` | Optional directory containing `adguard-rules.json`, `adguard-scriptlets.js`, and `google-ima3.js` to hot-override embedded AdGuard assets without rebuilding. |
 

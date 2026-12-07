@@ -20,11 +20,13 @@ struct SettingsScreen: View {
         NavigationStack {
             Form {
                 AccountSection()
-                syncSection
+                // Sync and Play On only work with an account, so they stay out of the way until someone signs in.
+                if StreamyAccount.shared.user != nil { syncSection }
                 homeSection
                 sportsSection
-                devicesSection
+                if StreamyAccount.shared.user != nil { devicesSection }
                 setupSection
+                aboutSection
                 creditsSection
             }
             .navigationTitle("Settings")
@@ -108,7 +110,7 @@ struct SettingsScreen: View {
         } header: {
             Text("Live Sports")
         } footer: {
-            Text("Optional. Shows live Football & Cricket scores for your favorite teams on Home. Favorite teams sync across your devices.")
+            Text("Optional. Shows live Football & Cricket scores for your favorite teams on Home.")
         }
     }
 
@@ -157,6 +159,14 @@ struct SettingsScreen: View {
         }
     }
 
+    private var aboutSection: some View {
+        Section("About") {
+            Link("Privacy Policy", destination: URL(string: "https://streamy.adityakinjawadekar.com/privacy")!)
+            Link("Terms of Use", destination: URL(string: "https://streamy.adityakinjawadekar.com/terms")!)
+            LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+        }
+    }
+
     private var creditsSection: some View {
         Section("Credits") {
             Link("TMDB", destination: URL(string: "https://www.themoviedb.org")!)
@@ -200,7 +210,7 @@ private struct SourcesScreen: View {
                     serviceOrder = order.map(\.rawValue).joined(separator: ",")
                 }
             } footer: {
-                Text("Drag to reorder. Hidden services are left out of Home discovery and Search. Changes sync with your Mac.")
+                Text("Drag to reorder. Hidden services are left out of Home discovery and Search.")
             }
         }
         .environment(\.editMode, .constant(.active))

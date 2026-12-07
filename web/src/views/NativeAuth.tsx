@@ -127,7 +127,7 @@ export function NativeAuth() {
   } else {
     body = (
       <div className="stack">
-        <p className="muted">Sign in to sync your library, watch parties and devices with Streamy on this device.</p>
+        <p className="muted">Sign in to keep your Streamy library and settings on all your devices.</p>
         <div className="modal-actions">
           <button className="btn ghost" disabled={busy} onClick={cancel}>
             Cancel

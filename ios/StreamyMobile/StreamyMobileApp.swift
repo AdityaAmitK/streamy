@@ -21,6 +21,7 @@ final class MobileWorkspace {
         StreamyAccount.shared.syncWhileDeleting = { resume in
             await AccountSync.shared.follow(account: resume ? StreamyAccount.shared.user?.id : nil)
         }
+        StreamyAccount.shared.afterDelete = { [weak self] in self?.eraseDevice() }
         PlayRequests.open = { NativePlayback.open($0) }
         PlayRequests.startListening()
         Self.removeYouTubeSession()
@@ -41,8 +42,22 @@ final class MobileWorkspace {
         }
     }
 
+    /// After the account is deleted this device starts over as a fresh install: the library, watchlist, history,
+    /// services, region, sports and setup are all removed, and the app returns to the welcome screen.
+    private func eraseDevice() {
+        AccountSync.shared.wipeLocalData()
+        let defaults = UserDefaults.standard
+        let removedYouTube = defaults.bool(forKey: "removedYouTubeSession")
+        if let domain = Bundle.main.bundleIdentifier { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(removedYouTube, forKey: "removedYouTubeSession")
+        URLCache.shared.removeAllCachedResponses()
+    }
+
     /// Follows the signed-in account: its data syncs live, and this device is listed as a "Play On" target.
-    func follow(account id: String?) async { await AccountSync.shared.follow(account: id) }
+    func follow(account id: String?) async {
+        if id != nil { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) }
+        await AccountSync.shared.follow(account: id)
+    }
 
     /// Pull to refresh: sends anything waiting and re-reads the account (it also updates live on its own).
     func refresh() async { await AccountSync.shared.syncNow() }
@@ -61,7 +76,8 @@ final class MobileWorkspace {
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        // The device token needs no permission; the alert permission is asked only once someone signs in, because only
+        // "Play On" (sending a title from another signed-in device) notifies.
         application.registerForRemoteNotifications()
         return true
     }

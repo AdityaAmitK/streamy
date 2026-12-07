@@ -26,9 +26,11 @@ struct AccountSection: View {
                     Task { await account.completeAppleSignIn(result) }
                 }
                 .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
-                .frame(height: 44)
+                .frame(height: SignInButtonMetrics.height)
+                .clipShape(RoundedRectangle(cornerRadius: SignInButtonMetrics.cornerRadius, style: .continuous))
                 .disabled(account.isSigningIn)
-                Button(account.isSigningIn ? "Signing In…" : "Continue with Google") {
+                .listRowSeparator(.hidden)
+                GoogleSignInButton(title: account.isSigningIn ? "Signing In…" : "Continue with Google", busy: account.isSigningIn) {
                     Task { await account.signIn() }
                 }
                 .disabled(account.isSigningIn)
@@ -47,7 +49,7 @@ struct AccountSection: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This permanently deletes your account and everything synced to it: your watchlist, history, settings, devices and Watch Party rooms. You’ll sign in once more to confirm (with Google, enter your account again). This can’t be undone.")
+            Text("This permanently deletes your account with its watchlist, history, settings and devices, and erases them from this device too. This can’t be undone.")
         }
     }
 }

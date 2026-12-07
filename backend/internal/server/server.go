@@ -28,6 +28,16 @@ type Server struct {
 
 func New(cfg config.Config, db *store.Store) *Server {
 	verifier := auth.NewVerifier(cfg.FirebaseProjectID, cfg.FirebaseWebAPIKey, cfg.PhoneVerificationEnabled)
+	if cfg.FirebaseServiceAccount != "" {
+		if err := verifier.ConfigureAdmin(cfg.FirebaseServiceAccount); err != nil {
+			log.Printf("Account deletion falls back to recent sign-in: %v", err)
+		}
+	}
+	if cfg.AppleSignInKey != "" && cfg.AppleSignInKeyID != "" && cfg.APNSTeamID != "" {
+		if err := verifier.ConfigureApple(cfg.APNSTeamID, cfg.AppleSignInKeyID, cfg.AppleClientID, cfg.AppleSignInKey); err != nil {
+			log.Printf("Sign in with Apple token revocation is off: %v", err)
+		}
+	}
 	s := &Server{cfg: cfg, auth: verifier, db: db, adguard: adguard.NewService(cfg.AdGuardDir)}
 	s.hub = realtime.New(db, verifier, cfg.CORSOrigins, s.callRPC)
 	db.Notify = s.hub.Publish
@@ -48,6 +58,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/auth/refresh", s.refresh)
 	mux.HandleFunc("POST /v1/rpc", s.rpc)
 	mux.HandleFunc("POST /v1/account/delete", s.deleteAccount)
+	mux.HandleFunc("POST /v1/account/apple-token", s.saveAppleToken)
 	mux.HandleFunc("POST /v1/track", s.track)
 	mux.Handle("GET /v1/ws", s.hub)
 	mux.HandleFunc("GET /v1/adguard/bundle", s.adguard.ServeBundle)
@@ -172,10 +183,55 @@ func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, reply)
 }
 
-// deleteAccount permanently deletes the signed-in account. Firebase only deletes accounts signed in during the last
-// few minutes, so that is checked first, before anything is removed. Then Sign in with Apple tokens are revoked (when
-// the app sends a fresh authorization code), Streamy's data is deleted and the account is recorded as deleted, and
-// last the Firebase user goes. A request that fails part-way can be sent again: a deleted account may still call this.
+// saveAppleToken exchanges the one-time Sign in with Apple authorization code from a sign-in for a refresh token and
+// keeps it, so deleting the account later can revoke the Apple tokens without asking the person to sign in again.
+func (s *Server) saveAppleToken(w http.ResponseWriter, r *http.Request) {
+	identity, ok := s.bearerIdentity(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		AuthorizationCode string `json:"authorizationCode"`
+	}
+	if !readBody(w, r, &body) {
+		return
+	}
+	code := strings.TrimSpace(body.AuthorizationCode)
+	if code == "" || !s.auth.AppleConfigured() {
+		writeJSON(w, http.StatusOK, map[string]bool{"saved": false})
+		return
+	}
+	refresh, err := s.auth.ExchangeAppleCode(r.Context(), code)
+	if err == nil {
+		err = s.db.SaveAppleToken(r.Context(), identity.Subject, refresh)
+	}
+	if err != nil {
+		log.Printf("Apple token for %s: %v", identity.Subject, err)
+		fail(w, http.StatusBadGateway, errors.New("Sign in with Apple couldn't be linked. Try again."))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"saved": true})
+}
+
+func (s *Server) bearerIdentity(w http.ResponseWriter, r *http.Request) (auth.Identity, bool) {
+	token := strings.Fields(r.Header.Get("Authorization"))
+	if len(token) != 2 || !strings.EqualFold(token[0], "Bearer") {
+		fail(w, http.StatusUnauthorized, auth.ErrUnauthenticated)
+		return auth.Identity{}, false
+	}
+	identity, err := s.auth.VerifyToken(r.Context(), token[1], false)
+	if err != nil {
+		fail(w, http.StatusUnauthorized, err)
+		return auth.Identity{}, false
+	}
+	return identity, true
+}
+
+// deleteAccount permanently deletes the signed-in account. With the Firebase service account configured the user is
+// deleted server-side, so no fresh sign-in is needed; otherwise Firebase only deletes accounts signed in during the
+// last few minutes, which is checked first. Sign in with Apple tokens are revoked (the kept refresh token, or a fresh
+// authorization code the app sends), Streamy's data is deleted and recorded as deleted, and last the Firebase user
+// goes. A request that fails part-way can be sent again: a deleted account may still call this.
 func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	token := strings.Fields(r.Header.Get("Authorization"))
 	if len(token) != 2 || !strings.EqualFold(token[0], "Bearer") {
@@ -193,13 +249,26 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, err)
 		return
 	}
-	if time.Since(identity.AuthTime) > 4*time.Minute {
+	admin := s.auth.CanDeleteWithoutSignIn()
+	if !admin && time.Since(identity.AuthTime) > 4*time.Minute {
 		fail(w, http.StatusForbidden, auth.ErrRecentSignInRequired)
 		return
 	}
-	if code := strings.TrimSpace(body.AppleAuthorizationCode); code != "" {
-		// Best effort: a revocation failure (for example a missing Apple key in Firebase) must not keep the account.
-		if err := s.auth.RevokeAppleToken(r.Context(), token[1], code); err != nil {
+	// Best effort: a revocation failure must not keep the account.
+	if refresh := s.db.AppleToken(r.Context(), identity.Subject); refresh != "" {
+		if err := s.auth.RevokeAppleRefreshToken(r.Context(), refresh); err != nil {
+			log.Printf("Account deletion for %s: %v", identity.Subject, err)
+		}
+	} else if code := strings.TrimSpace(body.AppleAuthorizationCode); code != "" {
+		if s.auth.AppleConfigured() {
+			refresh, err := s.auth.ExchangeAppleCode(r.Context(), code)
+			if err == nil {
+				err = s.auth.RevokeAppleRefreshToken(r.Context(), refresh)
+			}
+			if err != nil {
+				log.Printf("Account deletion for %s: %v", identity.Subject, err)
+			}
+		} else if err := s.auth.RevokeAppleToken(r.Context(), token[1], code); err != nil {
 			log.Printf("Account deletion: %v", err)
 		}
 	}
@@ -208,7 +277,12 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, errors.New("Your account couldn't be deleted. Try again."))
 		return
 	}
-	if err := s.auth.DeleteUser(r.Context(), token[1]); err != nil {
+	if admin {
+		err = s.auth.DeleteUserByID(r.Context(), identity.Subject)
+	} else {
+		err = s.auth.DeleteUser(r.Context(), token[1])
+	}
+	if err != nil {
 		log.Printf("Account deletion for %s: %v", identity.Subject, err)
 		if errors.Is(err, auth.ErrRecentSignInRequired) {
 			fail(w, http.StatusForbidden, err)

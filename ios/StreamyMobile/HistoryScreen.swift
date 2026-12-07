@@ -19,7 +19,7 @@ struct HistoryScreen: View {
                     ContentUnavailableView {
                         Label("Nothing Played Yet", systemImage: "clock.arrow.circlepath")
                     } description: {
-                        Text("Titles you play in Streamy on your Mac appear here, so you can pick them up on this device.")
+                        Text("Titles you open in a streaming app from Streamy appear here, so you can find them again.")
                     }
                 } else {
                     list

@@ -68,6 +68,23 @@ final class PlaybackHistory {
 
     #endif
 
+    #if os(iOS)
+    /// Notes a title opened in its service's app from this iPhone or iPad, so History lists it to come back to.
+    /// The service's app plays it, so there is no position to keep; an entry the Mac already tracks keeps its own.
+    func recordOpened(service: StreamingService, url: URL, title: String, artwork: URL?) {
+        let url = Self.normalizedURL(url, service: service)
+        let id = "\(service.rawValue):\(url.absoluteString)"
+        let existing = items.first { $0.id == id }
+        let item = PlaybackItem(service: service, url: url, title: title, artwork: artwork ?? existing?.artwork,
+                                position: existing?.position ?? 0, duration: existing?.duration ?? 0, updatedAt: Date(),
+                                completed: existing?.completed ?? false)
+        items.removeAll { $0.id == id }
+        items.insert(item, at: 0)
+        items = Array(items.prefix(100))
+        if save() { SyncChanges.report(syncType, saved: [id]) }
+    }
+    #endif
+
     func remove(_ item: PlaybackItem) { items.removeAll { $0.id == item.id }; if save() { SyncChanges.report(syncType, deleted: [item.id]) } }
     /// Puts back an item removed by mistake, in its original recency order.
     func restore(_ item: PlaybackItem) {

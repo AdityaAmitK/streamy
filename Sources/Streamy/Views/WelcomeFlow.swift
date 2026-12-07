@@ -167,9 +167,14 @@ struct WelcomeView: View {
             }
             .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
             .frame(maxWidth: roomy ? 300 : .infinity)
-            .frame(height: 50)
+            .frame(height: SignInButtonMetrics.height)
+            .clipShape(RoundedRectangle(cornerRadius: SignInButtonMetrics.cornerRadius, style: .continuous))
             .disabled(account.isSigningIn)
-            #endif
+            GoogleSignInButton(title: account.isSigningIn ? "Waiting for Sign-In…" : "Continue with Google",
+                               busy: account.isSigningIn) { Task { await account.signIn() } }
+                .frame(maxWidth: roomy ? 300 : .infinity)
+                .disabled(account.isSigningIn)
+            #else
             Button {
                 Task { await account.signIn() }
             } label: {
@@ -184,6 +189,7 @@ struct WelcomeView: View {
             .disabled(account.isSigningIn)
             .keyboardShortcut(.defaultAction)
             .accessibilityHint("Opens Google sign-in, where you can choose which account to use.")
+            #endif
 
             Button("Sign Up Later") { signInDeferred = true }
                 .buttonStyle(.borderless)
@@ -210,6 +216,11 @@ struct WelcomeView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
+            #if os(iOS)
+            Text("[Privacy Policy](https://streamy.adityakinjawadekar.com/privacy) · [Terms of Use](https://streamy.adityakinjawadekar.com/terms)")
+                .font(.footnote)
+                .tint(.secondary)
+            #endif
         }
         .animation(reduceMotion ? nil : .default, value: account.error)
     }
@@ -751,6 +762,48 @@ private struct CountryList: View {
             }
         }
         .accessibilityAddTraits(code == selection ? [.isSelected] : [])
+    }
+}
+#endif
+
+#if os(iOS)
+/// Shared size for the two sign-in buttons, so Sign in with Apple and Google match wherever they appear.
+enum SignInButtonMetrics {
+    static let height: CGFloat = 50
+    static let cornerRadius: CGFloat = 12
+}
+
+/// "Continue with Google", drawn to match the system Sign in with Apple button: same height, corners and type, a
+/// Google "G" in place of the Apple logo, and a neutral fill so neither choice looks more important.
+struct GoogleSignInButton: View {
+    let title: String
+    var busy = false
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if busy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text("G")
+                        .font(.system(size: 21, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color(red: 0.26, green: 0.52, blue: 0.96))
+                        .accessibilityHidden(true)
+                }
+                Text(title).font(.system(size: 19, weight: .medium))
+            }
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity)
+            .frame(height: SignInButtonMetrics.height)
+            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: SignInButtonMetrics.cornerRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: SignInButtonMetrics.cornerRadius, style: .continuous).strokeBorder(.separator))
+            .contentShape(RoundedRectangle(cornerRadius: SignInButtonMetrics.cornerRadius, style: .continuous))
+            .opacity(isEnabled || busy ? 1 : 0.5)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens Google sign-in, where you can choose which account to use.")
     }
 }
 #endif
