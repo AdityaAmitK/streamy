@@ -85,6 +85,14 @@ enum Onboarding {
         defaults.set(false, forKey: requestedKey)
     }
 
+    /// Setup finished without an account ("Sign Up Later") counts for the account signed in afterwards: the choices
+    /// made here are kept and uploaded to it, so setup isn't asked again.
+    static func adoptSignedOutSetup(account: String, defaults: UserDefaults = .standard) {
+        guard defaults.bool(forKey: completedKey), !defaults.bool(forKey: requestedKey) else { return }
+        let accounts = onboardedAccounts(defaults)
+        if !accounts.contains(account) { defaults.set((accounts + [account]).joined(separator: ","), forKey: accountsKey) }
+    }
+
     /// Re-opens first-run onboarding for the active account so setup choices can be reviewed or tested.
     static func reset(account: String?, defaults: UserDefaults = .standard) {
         if let account {

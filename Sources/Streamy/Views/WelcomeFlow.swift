@@ -44,7 +44,11 @@ struct AccountGate<AppContent: View>: View {
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: stage)
         // Signing in ends "Sign Up Later", so signing out again returns to the welcome screen.
-        .onChange(of: account.user?.id, initial: true) { _, id in if id != nil, signInDeferred { signInDeferred = false } }
+        .onChange(of: account.user?.id, initial: true) { _, id in
+            guard let id, signInDeferred else { return }
+            Onboarding.adoptSignedOutSetup(account: id)
+            signInDeferred = false
+        }
     }
 }
 
