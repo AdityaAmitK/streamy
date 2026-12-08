@@ -65,7 +65,12 @@ struct SharedWatchlistItem: Decodable, Identifiable, Equatable, Sendable {
 
     var isWatched: Bool { status == "watched" }
     var url: URL? { URL(string: mediaUrl) }
-    var artworkURL: URL? { posterUrl.flatMap(URL.init(string:)) }
+    var artworkURL: URL? {
+        if let posterUrl, let parsed = URL(string: posterUrl), parsed.scheme == "http" || parsed.scheme == "https" {
+            return parsed
+        }
+        return url.flatMap(SharedWatchlistStore.youTubeThumbnailURL(for:))
+    }
     var addedDate: Date { Date(timeIntervalSince1970: addedAt / 1000) }
     var watchedDate: Date? { watchedAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
 
@@ -386,17 +391,26 @@ final class SharedWatchlistStore {
             return nil
         }
         var resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        var resolvedPoster = posterURL
+        var resolvedPoster = posterURL.flatMap { ($0.scheme == "http" || $0.scheme == "https") ? $0 : nil }
         let detectedService = service ?? StreamingService.allCases.first { $0.owns(host: url.host ?? "") }
-        if resolvedTitle.isEmpty || resolvedTitle == detectedService?.displayName || resolvedTitle == url.host || resolvedPoster == nil {
+        let suspiciousTitle = resolvedTitle.isEmpty
+            || resolvedTitle == detectedService?.displayName
+            || resolvedTitle == url.host
+            || resolvedTitle.contains("\n")
+            || resolvedTitle.localizedCaseInsensitiveContains("[music]")
+            || resolvedTitle.range(of: #"^\d{1,2}:\d{2}(:\d{2})?$"#, options: .regularExpression) != nil
+        if suspiciousTitle || resolvedPoster == nil {
             if let meta = await Self.fetchOEmbedMetadata(for: url) {
-                if resolvedTitle.isEmpty || resolvedTitle == detectedService?.displayName || resolvedTitle == url.host {
+                if suspiciousTitle {
                     resolvedTitle = meta.title
                 }
                 if resolvedPoster == nil {
                     resolvedPoster = meta.artwork
                 }
             }
+        }
+        if resolvedPoster == nil {
+            resolvedPoster = Self.youTubeThumbnailURL(for: url)
         }
         if resolvedTitle.isEmpty {
             resolvedTitle = detectedService?.displayName ?? url.host ?? "Video"
@@ -516,6 +530,27 @@ final class SharedWatchlistStore {
     }
 
     // MARK: - Helpers
+
+    nonisolated static func youTubeVideoID(for url: URL) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let host = components.host?.lowercased() else { return nil }
+        let parts = components.path.split(separator: "/").map(String.init)
+        if host == "youtu.be" {
+            return parts.first
+        }
+        if host == "youtube.com" || host.hasSuffix(".youtube.com") {
+            if parts.count >= 2, ["shorts", "live", "embed"].contains(parts[0]) {
+                return parts[1]
+            }
+            return components.queryItems?.first { $0.name == "v" }?.value
+        }
+        return nil
+    }
+
+    nonisolated static func youTubeThumbnailURL(for url: URL) -> URL? {
+        guard let id = youTubeVideoID(for: url), !id.isEmpty else { return nil }
+        return URL(string: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg")
+    }
 
     private static func fetchOEmbedMetadata(for url: URL) async -> (title: String, artwork: URL?)? {
         guard let host = url.host?.lowercased(),

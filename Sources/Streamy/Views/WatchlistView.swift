@@ -215,9 +215,15 @@ private struct WatchlistCard: View {
         return "\(item.service.displayName) · Added \(item.dateAdded.formatted(.relative(presentation: .named)))"
     }
 
+    private var resolvedArtwork: URL? {
+        if let art = item.artwork, art.scheme == "http" || art.scheme == "https" { return art }
+        if let art = entry?.artwork, art.scheme == "http" || art.scheme == "https" { return art }
+        return SharedWatchlistStore.youTubeThumbnailURL(for: item.url)
+    }
+
     var body: some View {
         CardButton { onOpen(item) } label: {
-            WideCard(title: item.displayTitle, subtitle: subtitle, artwork: item.artwork ?? entry?.artwork, service: item.service,
+            WideCard(title: item.displayTitle, subtitle: subtitle, artwork: resolvedArtwork, service: item.service,
                      progress: item.isWatched ? nil : entry.flatMap { $0.completed || !$0.hasPlausibleDuration ? nil : $0.progress },
                      watched: item.isWatched, showsWatchedBadge: false, width: nil)
         }

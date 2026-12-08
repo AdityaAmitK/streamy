@@ -1127,7 +1127,8 @@ namespace Streamy
             {
                 var src = Routes.FindSourceById(item.Service) ?? Routes.FindSource(item.MediaUrl);
                 var sub = (src?.Name ?? item.Service ?? "Video") + (item.IsWatched ? "  ·  Watched" : "  ·  " + item.AddedByName);
-                var card = MakePosterCardBase(DisplayTitle(item.Title), sub, item.PosterUrl, 0, src?.Id ?? item.Service);
+                var art = SharedWatchlistController.SanitizePosterUrl(item.PosterUrl, item.MediaUrl);
+                var card = MakeWideCardBase(DisplayTitle(item.Title), sub, art, 0, src);
                 card.Click += async (s, e) =>
                 {
                     OpenPartyDrawer();
@@ -1581,7 +1582,10 @@ namespace Streamy
         {
             var src = Routes.FindSourceById(item.Service) ?? Routes.FindSource(item.Url);
             var sub = (src?.Name ?? item.Service) + (item.IsWatched ? "  ·  Watched" : string.Empty);
-            var card = MakePosterCardBase(DisplayTitle(item.Title), sub, item.Artwork, 0, src?.Id ?? item.Service);
+            var art = SharedWatchlistController.SanitizePosterUrl(item.Artwork, item.Url);
+            var card = (src?.Id == "youtube" || item.Service == "youtube")
+                ? MakeWideCardBase(DisplayTitle(item.Title), sub, art, 0, src)
+                : MakePosterCardBase(DisplayTitle(item.Title), sub, art, 0, src?.Id ?? item.Service);
             card.Click += (s, e) => OpenStreamingUrl(item.Url);
             // Dim only the artwork so the title and "Watched" text keep 4.5:1 contrast.
             if (item.IsWatched && card.Content is StackPanel watchedStack && watchedStack.Children.Count > 0) watchedStack.Children[0].Opacity = 0.6;
@@ -2467,10 +2471,16 @@ namespace Streamy
                     var src = Routes.FindSource(targetUrl);
                     if (src == null) return;
 
-                    var saveTitle = !string.IsNullOrEmpty(e.ContextMenuTarget.LinkText)
+                    var rawLinkText = !string.IsNullOrEmpty(e.ContextMenuTarget.LinkText)
                         ? e.ContextMenuTarget.LinkText.Trim()
-                        : Routes.CleanTitle(core.DocumentTitle, src);
-                    var artwork = e.ContextMenuTarget.SourceUri;
+                        : string.Empty;
+                    var isYouTube = src.Id == "youtube" || SharedWatchlistController.ExtractYouTubeId(targetUrl) != null;
+                    var saveTitle = (!isYouTube && !string.IsNullOrEmpty(rawLinkText))
+                        ? rawLinkText
+                        : (isYouTube && !SharedWatchlistController.IsSuspiciousTitle(rawLinkText) ? rawLinkText : Routes.CleanTitle(core.DocumentTitle, src));
+                    var artwork = isYouTube
+                        ? SharedWatchlistController.YouTubeThumbnailUrl(targetUrl) ?? SharedWatchlistController.SanitizePosterUrl(e.ContextMenuTarget.SourceUri, targetUrl)
+                        : SharedWatchlistController.SanitizePosterUrl(e.ContextMenuTarget.SourceUri, targetUrl);
 
                     var saveItem = core.Environment.CreateContextMenuItem(
                         _library.IsInWatchlist(targetUrl) ? "In Streamy Watchlist ✓" : "Save to Streamy Watchlist",
@@ -2478,9 +2488,20 @@ namespace Streamy
                         CoreWebView2ContextMenuItemKind.Command);
                     saveItem.CustomItemSelected += (sender2, args2) =>
                     {
-                        Dispatcher.Invoke(() =>
+                        Dispatcher.Invoke(async () =>
                         {
-                            _library.AddToWatchlist(saveTitle, src.Id, targetUrl, artwork);
+                            var finalTitle = saveTitle;
+                            var finalArt = artwork;
+                            if (isYouTube)
+                            {
+                                var meta = await SharedWatchlistController.FetchYouTubeOEmbedAsync(targetUrl);
+                                if (meta != null)
+                                {
+                                    finalTitle = meta.Value.Title;
+                                    finalArt = meta.Value.ThumbnailUrl;
+                                }
+                            }
+                            _library.AddToWatchlist(finalTitle, src.Id, targetUrl, finalArt);
                             UpdatePlayerWatchlistButton();
                         });
                     };
@@ -2519,7 +2540,18 @@ namespace Streamy
                         {
                             Dispatcher.Invoke(async () =>
                             {
-                                await _sharedWatchlists.AddItemAsync(targetWlId, saveTitle, targetUrl, src.Id, artwork);
+                                var finalTitle = saveTitle;
+                                var finalArt = artwork;
+                                if (isYouTube)
+                                {
+                                    var meta = await SharedWatchlistController.FetchYouTubeOEmbedAsync(targetUrl);
+                                    if (meta != null)
+                                    {
+                                        finalTitle = meta.Value.Title;
+                                        finalArt = meta.Value.ThumbnailUrl;
+                                    }
+                                }
+                                await _sharedWatchlists.AddItemAsync(targetWlId, finalTitle, targetUrl, src.Id, finalArt);
                             });
                         };
                         e.MenuItems.Insert(insertIdx++, sharedItem);

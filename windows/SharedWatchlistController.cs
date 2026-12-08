@@ -195,18 +195,21 @@ namespace Streamy
         {
             if (!_backend.IsSignedIn || string.IsNullOrEmpty(watchlistId)) return false;
             var resolvedTitle = (title ?? string.Empty).Trim();
-            var resolvedPoster = (posterUrl ?? string.Empty).Trim();
-            if (string.IsNullOrWhiteSpace(resolvedTitle) || resolvedTitle.Equals("YouTube", StringComparison.OrdinalIgnoreCase) || resolvedTitle.Equals("Video", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(resolvedPoster))
+            var resolvedPoster = SanitizePosterUrl(posterUrl, mediaUrl);
+            bool suspiciousTitle = IsSuspiciousTitle(resolvedTitle);
+            if (suspiciousTitle || string.IsNullOrWhiteSpace(resolvedPoster))
             {
                 var meta = await FetchYouTubeOEmbedAsync(mediaUrl);
                 if (meta != null)
                 {
-                    if (string.IsNullOrWhiteSpace(resolvedTitle) || resolvedTitle.Equals("YouTube", StringComparison.OrdinalIgnoreCase) || resolvedTitle.Equals("Video", StringComparison.OrdinalIgnoreCase))
+                    if (suspiciousTitle && !string.IsNullOrWhiteSpace(meta.Value.Title))
                         resolvedTitle = meta.Value.Title;
                     if (string.IsNullOrWhiteSpace(resolvedPoster))
                         resolvedPoster = meta.Value.ThumbnailUrl;
                 }
             }
+            if (string.IsNullOrWhiteSpace(resolvedPoster))
+                resolvedPoster = YouTubeThumbnailUrl(mediaUrl);
             var args = new Dictionary<string, object>
             {
                 ["watchlistId"] = watchlistId,
@@ -292,19 +295,70 @@ namespace Streamy
             };
         }
 
-        private static async Task<(string Title, string ThumbnailUrl)?> FetchYouTubeOEmbedAsync(string rawUrl)
+        public static bool IsSuspiciousTitle(string title)
+        {
+            if (string.IsNullOrWhiteSpace(title)) return true;
+            var t = title.Trim();
+            if (t.Equals("YouTube", StringComparison.OrdinalIgnoreCase) || t.Equals("Video", StringComparison.OrdinalIgnoreCase)) return true;
+            if (t.Contains("\n") || t.Contains("\r")) return true;
+            if (t.IndexOf("[music]", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (System.Text.RegularExpressions.Regex.IsMatch(t, @"^\d{1,2}:\d{2}(:\d{2})?$")) return true;
+            return false;
+        }
+
+        public static string ExtractYouTubeId(string rawUrl)
         {
             try
             {
-                if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var u)) return null;
+                if (!Uri.TryCreate((rawUrl ?? string.Empty).Trim(), UriKind.Absolute, out var u)) return null;
                 var host = u.Host.ToLowerInvariant();
-                if (host != "youtu.be" && host != "youtube.com" && !host.EndsWith(".youtube.com")) return null;
-                var endpoint = "https://www.youtube.com/oembed?format=json&url=" + Uri.EscapeDataString(rawUrl);
+                var segments = u.AbsolutePath.Trim('/').Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+                if (host == "youtu.be" && segments.Length > 0) return segments[0];
+                if (host == "youtube.com" || host.EndsWith(".youtube.com"))
+                {
+                    if (segments.Length >= 2 && (segments[0] == "shorts" || segments[0] == "live" || segments[0] == "embed"))
+                        return segments[1];
+                    var query = u.Query.TrimStart('?').Split('&');
+                    foreach (var pair in query)
+                    {
+                        var kv = pair.Split(new[] { '=' }, 2);
+                        if (kv.Length == 2 && kv[0] == "v" && !string.IsNullOrWhiteSpace(kv[1]))
+                            return Uri.UnescapeDataString(kv[1]);
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static string YouTubeThumbnailUrl(string mediaUrl)
+        {
+            var id = ExtractYouTubeId(mediaUrl);
+            return string.IsNullOrWhiteSpace(id) ? null : "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
+        }
+
+        public static string SanitizePosterUrl(string posterUrl, string mediaUrl)
+        {
+            var p = (posterUrl ?? string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(p) && (p.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || p.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+                return p;
+            return YouTubeThumbnailUrl(mediaUrl);
+        }
+
+        public static async Task<(string Title, string ThumbnailUrl)?> FetchYouTubeOEmbedAsync(string rawUrl)
+        {
+            try
+            {
+                var ytId = ExtractYouTubeId(rawUrl);
+                if (string.IsNullOrWhiteSpace(ytId)) return null;
+                var canonical = "https://www.youtube.com/watch?v=" + ytId;
+                var endpoint = "https://www.youtube.com/oembed?format=json&url=" + Uri.EscapeDataString(canonical);
                 var json = await OEmbedHttp.GetStringAsync(endpoint);
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
                 var t = GetString(root, "title");
                 var thumb = GetString(root, "thumbnail_url");
+                if (string.IsNullOrWhiteSpace(thumb)) thumb = "https://i.ytimg.com/vi/" + ytId + "/hqdefault.jpg";
                 if (string.IsNullOrWhiteSpace(t)) return null;
                 return (t, thumb);
             }
