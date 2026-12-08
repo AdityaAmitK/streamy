@@ -11,6 +11,7 @@ struct WatchPartyRoom: Decodable, Equatable, Sendable {
     let id: String
     let code: String
     let name: String?
+    let watchlistId: String?
     let creatorSubject: String?
     let hostSubject: String
     let hostPeerId: String
@@ -836,6 +837,50 @@ final class WatchPartyStore {
                 "platform": platformName,
             ])
             pendingJoinCode = nil
+            activeCode = reply.code
+            attemptedAutoRejoin = false
+            lastOpenedMediaURL = nil
+            lastAppliedVersion = -1
+            pendingApplyPartyVersion = nil
+            lastAdvancedQueueItemID = nil
+            lastIntentSerialBySource.removeAll()
+            startSubscriptions(code: reply.code)
+            startSavedRoomsSubscription()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// Starts or joins the live Watch Party bound to a Shared Watchlist, optionally starting on a specific item.
+    func startLiveWatchlist(watchlistId: String, itemId: String? = nil) async {
+        guard let client = AccountSync.shared.client, StreamyAccount.shared.user != nil else {
+            error = "Sign in to your Streamy account to start a Watch Party."
+            return
+        }
+        if let existing = party, existing.watchlistId == watchlistId, existing.isActive, stateSub != nil, !isReconnecting {
+            isPresented = true
+            if let itemId {
+                await playQueueItem(itemId)
+            }
+            return
+        }
+        if isInParty { await leaveParty() }
+        isBusy = true
+        error = nil
+        disconnectedCode = nil
+        isPresented = true
+        defer { isBusy = false }
+
+        var args: [String: Any] = [
+            "watchlistId": watchlistId,
+            "peerId": peerId,
+            "displayName": displayName,
+            "platform": platformName,
+        ]
+        if let itemId { args["itemId"] = itemId }
+
+        do {
+            let reply: WatchPartyJoinReply = try await client.call("watchlist:startLive", args: args)
             activeCode = reply.code
             attemptedAutoRejoin = false
             lastOpenedMediaURL = nil

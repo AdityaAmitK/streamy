@@ -430,6 +430,7 @@ struct ContentView: View {
             LibrarySearch(store: store, favorites: favorites, catalog: catalog, onToggleSidebar: toggleSidebar)
         } else if store.showsWatchlist {
             WatchlistView(favorites: favorites, history: store.history, onOpen: { item in store.open(item.url, in: item.service) },
+                          onOpenURL: { url, service in store.open(url, in: service) },
                           onBrowse: { store.showHome() }, onSearch: { store.showSearch() })
         } else if store.showsHistory {
             HistoryView(store: store, favorites: favorites)

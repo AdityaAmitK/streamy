@@ -115,6 +115,55 @@ CREATE TABLE IF NOT EXISTS deleted_accounts (
 CREATE TABLE IF NOT EXISTS apple_tokens (
  subject TEXT PRIMARY KEY, refresh_token TEXT NOT NULL, updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS watchlists (
+ id TEXT PRIMARY KEY,
+ code TEXT NOT NULL UNIQUE,
+ name TEXT NOT NULL,
+ creator_subject TEXT NOT NULL,
+ invite_version INTEGER NOT NULL DEFAULT 1,
+ seq INTEGER NOT NULL DEFAULT 0,
+ to_watch_count INTEGER NOT NULL DEFAULT 0,
+ watched_count INTEGER NOT NULL DEFAULT 0,
+ created_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL,
+ deleted_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS watchlists_code ON watchlists(code) WHERE deleted_at IS NULL;
+CREATE TABLE IF NOT EXISTS watchlist_members (
+ watchlist_id TEXT NOT NULL REFERENCES watchlists(id) ON DELETE CASCADE,
+ subject TEXT NOT NULL,
+ role TEXT NOT NULL DEFAULT 'editor',
+ display_name TEXT NOT NULL DEFAULT '',
+ joined_at INTEGER NOT NULL,
+ last_visited_at INTEGER NOT NULL,
+ notify_live INTEGER NOT NULL DEFAULT 1,
+ PRIMARY KEY(watchlist_id, subject)
+);
+CREATE INDEX IF NOT EXISTS watchlist_members_subject ON watchlist_members(subject, last_visited_at DESC);
+CREATE TABLE IF NOT EXISTS watchlist_items (
+ id TEXT PRIMARY KEY,
+ watchlist_id TEXT NOT NULL REFERENCES watchlists(id) ON DELETE CASCADE,
+ position REAL NOT NULL,
+ status TEXT NOT NULL DEFAULT 'to_watch',
+ title TEXT NOT NULL,
+ media_url TEXT NOT NULL,
+ canonical_url TEXT NOT NULL DEFAULT '',
+ service TEXT,
+ poster_url TEXT,
+ tmdb_id INTEGER,
+ media_type TEXT,
+ added_by_subject TEXT NOT NULL,
+ added_by_name TEXT NOT NULL,
+ note TEXT,
+ added_at INTEGER NOT NULL,
+ watched_at INTEGER,
+ updated_at INTEGER NOT NULL,
+ seq INTEGER NOT NULL,
+ deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS watchlist_items_order ON watchlist_items(watchlist_id, deleted, status, position);
+CREATE INDEX IF NOT EXISTS watchlist_items_seq ON watchlist_items(watchlist_id, seq);
+CREATE INDEX IF NOT EXISTS watchlist_items_canonical ON watchlist_items(watchlist_id, canonical_url) WHERE deleted=0 AND status='to_watch';
 `
 
 func Open(path string) (*Store, error) {
@@ -139,6 +188,14 @@ func Open(path string) (*Store, error) {
 	}
 	s := &Store{
 		DB: db, partyLocks: make(map[string]*partyLock), signalAccess: make(map[string]*signalParty),
+	}
+	if err := s.ensureWatchlistSchema(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.migrateSavedRoomsToWatchlists(context.Background()); err != nil {
+		db.Close()
+		return nil, err
 	}
 	if err := s.loadSignalAccess(context.Background()); err != nil {
 		db.Close()
@@ -190,6 +247,8 @@ func (s *Store) Call(ctx context.Context, id auth.Identity, fn string, raw json.
 	switch {
 	case strings.HasPrefix(fn, "watchParty:"):
 		return s.partyCall(ctx, id.Subject, fn, raw)
+	case strings.HasPrefix(fn, "watchlist:"):
+		return s.watchlistCall(ctx, id.Subject, fn, raw)
 	case strings.HasPrefix(fn, "users:"):
 		return s.users(ctx, id, fn, raw)
 	case strings.HasPrefix(fn, "sync:"):
@@ -212,12 +271,25 @@ func (s *Store) publish(topics ...string) {
 
 func accountTopic(fn, subject string) string { return fn + "\x00" + subject }
 func partyTopic(fn, code string) string      { return "watchParty:" + fn + "\x00" + code }
+func watchlistTopic(fn, id string) string    { return "watchlist:" + fn + "\x00" + id }
 func signalTopic(code, peerID string) string { return partyTopic("signals", code) + "\x00" + peerID }
 
 func SubscriptionTopic(fn, subject string, raw json.RawMessage) (string, error) {
 	switch fn {
-	case "sync:changes", "devices:list", "play:pending", "watchParty:myRooms":
+	case "sync:changes", "devices:list", "play:pending", "watchParty:myRooms", "watchlist:list":
 		return accountTopic(fn, subject), nil
+	case "watchlist:detail", "watchlist:changes":
+		var args struct {
+			WatchlistID string `json:"watchlistId"`
+		}
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return "", InputError("Invalid arguments.")
+		}
+		id := strings.TrimSpace(args.WatchlistID)
+		if id == "" || len(id) > 128 {
+			return "", InputError("Invalid watchlist ID.")
+		}
+		return accountTopic(fn, id), nil
 	case "watchParty:preview", "watchParty:state", "watchParty:messages", "watchParty:signals":
 		var args struct{ Code, PeerID string }
 		if err := json.Unmarshal(raw, &args); err != nil {

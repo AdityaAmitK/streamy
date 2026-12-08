@@ -41,11 +41,72 @@ export interface SyncChange {
   seq: number;
 }
 
+export interface SharedWatchlistSummary {
+  id: string;
+  code: string;
+  name: string;
+  role: string;
+  isOwner: boolean;
+  toWatchCount: number;
+  watchedCount: number;
+  memberCount: number;
+  liveMemberCount: number;
+  activePartyCode?: string;
+  activePartyTitle?: string;
+  isPlaying: boolean;
+  seq: number;
+  lastVisitedAt: number;
+  updatedAt: number;
+}
+
+export interface SharedWatchlistItem {
+  id: string;
+  watchlistId: string;
+  position: number;
+  status: "to_watch" | "watched";
+  title: string;
+  mediaUrl: string;
+  service?: string;
+  posterUrl?: string;
+  addedBySubject: string;
+  addedByName: string;
+  addedAt: number;
+  watchedAt?: number;
+  updatedAt: number;
+  seq: number;
+  deleted: boolean;
+}
+
+export interface SharedWatchlistPreview {
+  id: string;
+  code: string;
+  name: string;
+  ownerName: string;
+  memberCount: number;
+  toWatchCount: number;
+  alreadyMember: boolean;
+}
+
 export const api = {
   users: { store: m("users:store") },
   sync: { changes: q<SyncChange[]>("sync:changes"), push: m<null>("sync:push") },
   devices: { register: m("devices:register"), list: q<Device[]>("devices:list"), remove: m("devices:remove") },
   play: { send: m<null>("play:send"), pending: q<PlayRequest[]>("play:pending"), done: m("play:done") },
+  watchlist: {
+    list: q<SharedWatchlistSummary[]>("watchlist:list"),
+    preview: q<SharedWatchlistPreview | null>("watchlist:preview"),
+    changes: q<{ items: SharedWatchlistItem[]; seq: number; hasMore: boolean; delta: boolean } | null>("watchlist:changes"),
+    create: m<{ id: string; code: string; name: string }>("watchlist:create"),
+    joinByCode: m<{ id: string; code: string; name: string; joined: boolean }>("watchlist:joinByCode"),
+    rename: m<{ id: string; name: string }>("watchlist:rename"),
+    addItem: m<{ duplicate: boolean; item?: SharedWatchlistItem; existingItem?: SharedWatchlistItem }>("watchlist:addItem"),
+    updateItem: m<SharedWatchlistItem>("watchlist:updateItem"),
+    moveItem: m<{ itemId: string; position: number }>("watchlist:moveItem"),
+    removeItem: m<{ removed: boolean }>("watchlist:removeItem"),
+    rotateInvite: m<{ code: string }>("watchlist:rotateInvite"),
+    leave: m<{ left: boolean }>("watchlist:leave"),
+    delete: m<{ deleted: boolean }>("watchlist:delete"),
+  },
   admin: { analytics: m("admin:analytics") },
 };
 

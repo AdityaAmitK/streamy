@@ -5,8 +5,12 @@ struct WatchlistView: View {
     let favorites: FavoritesStore
     let history: PlaybackHistory
     let onOpen: (FavoriteItem) -> Void
+    var onOpenURL: (URL, StreamingService) -> Void = { _, _ in }
     var onBrowse: () -> Void = {}
     var onSearch: () -> Void = {}
+    @State private var shared = SharedWatchlistStore.shared
+    @State private var showingNewList = false
+    @State private var showingJoinList = false
     @State private var query = ""
     @State private var focusRequest = 0
     @State private var pageWidth: CGFloat = 0
@@ -22,34 +26,59 @@ struct WatchlistView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            Divider()
-            content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            if let activeShared = shared.selectedWatchlist {
+                SharedWatchlistContentView(list: activeShared, shared: shared, pageWidth: pageWidth, onOpenURL: onOpenURL)
+            } else {
+                Divider()
+                content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .libraryCanvas()
         .safeAreaInset(edge: .bottom) {
-            if let error = favorites.lastError {
+            if let banner = shared.bannerMessage {
+                Label(banner, systemImage: "checkmark.circle.fill").font(.subheadline).foregroundStyle(.primary)
+                    .padding(10).frame(maxWidth: .infinity).background(.bar)
+            } else if let error = shared.lastError ?? favorites.lastError {
                 Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.secondary)
                     .padding(10).frame(maxWidth: .infinity).background(.bar)
             }
         }
+        .sheet(isPresented: $showingNewList) {
+            SharedWatchlistSheet(mode: .create, shared: shared)
+        }
+        .sheet(isPresented: $showingJoinList) {
+            SharedWatchlistSheet(mode: .join, shared: shared)
+        }
+        .task { await shared.refresh() }
         .background {
             Button("Find in Watchlist") { focusRequest += 1 }.keyboardShortcut("f", modifiers: .command).hidden()
         }
-        .navigationTitle("Watchlist")
+        .navigationTitle(shared.selectedWatchlist?.name ?? "Watchlist")
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("Watchlist").font(.largeTitle.weight(.bold)).accessibilityAddTraits(.isHeader)
-                if !favorites.items.isEmpty {
+                Text(shared.selectedWatchlist?.name ?? "Watchlist").font(.largeTitle.weight(.bold)).accessibilityAddTraits(.isHeader)
+                if let activeShared = shared.selectedWatchlist {
+                    Text("\(activeShared.toWatchCount) to watch · \(activeShared.watchedCount) watched")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else if !favorites.items.isEmpty {
                     Text("\(favorites.unwatchedCount) to watch · \(favorites.items.count) saved").font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
             }
-            if !favorites.items.isEmpty {
+            if StreamyAccount.shared.user != nil || !shared.watchlists.isEmpty {
+                WatchlistSwitcherBar(
+                    shared: shared,
+                    personalCount: favorites.unwatchedCount,
+                    showingNewSheet: $showingNewList,
+                    showingJoinSheet: $showingJoinList
+                )
+            }
+            if shared.selectedWatchlist == nil && !favorites.items.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 12) {
                         filters
@@ -214,6 +243,23 @@ private struct WatchlistCard: View {
                 favorites.setWatched(!item.isWatched, id: item.id)
             }
             PlayOnDeviceMenu(title: item.displayTitle, url: item.url)
+            if !SharedWatchlistStore.shared.watchlists.isEmpty {
+                Menu("Copy to Shared Watchlist", systemImage: "person.2") {
+                    ForEach(SharedWatchlistStore.shared.watchlists) { list in
+                        Button(list.name) {
+                            Task {
+                                _ = await SharedWatchlistStore.shared.addItem(
+                                    watchlistID: list.id,
+                                    title: item.displayTitle,
+                                    url: item.url,
+                                    service: item.service,
+                                    posterURL: item.artwork
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             Button("Copy Link", systemImage: "doc.on.doc") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(item.url.absoluteString, forType: .string)

@@ -1,12 +1,14 @@
-import { useState } from "react";
-import { Bookmark, History as HistoryIcon, LogIn, Search } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Bookmark, Check, Copy, ExternalLink, History as HistoryIcon, LogIn, Plus, Search, Share2, Trash2, Users } from "lucide-react";
 import { HistoryRow, WatchlistRow, cleanTitle } from "../components/LibraryCards";
 import { Empty, Notice, ServiceBadge, serviceName } from "../components/ui";
 import { session, signIn } from "../lib/auth";
+import { api, client, type SharedWatchlistItem, type SharedWatchlistSummary } from "../lib/client";
 import { useTitle } from "../lib/hooks";
-import { Link } from "../lib/router";
+import { Link, useLocation } from "../lib/router";
 import { useStore } from "../lib/store";
 import { isInProgress, library } from "../lib/sync";
+import { toast } from "../lib/toast";
 
 function LibraryTabs({ active }: { active: "watchlist" | "history" }) {
   return (
@@ -60,26 +62,229 @@ const matches = (title: string, service: string, query: string) => !query || cle
 
 export function Watchlist() {
   useTitle("Watchlist");
+  const user = useStore(session)?.user;
   const lib = useStore(library);
+  const { search } = useLocation();
+  const initialListId = new URLSearchParams(search).get("list");
+
+  const [sharedLists, setSharedLists] = useState<SharedWatchlistSummary[]>([]);
+  const [selectedListId, setSelectedListId] = useState<string | null>(initialListId);
+  const [sharedItems, setSharedItems] = useState<SharedWatchlistItem[]>([]);
+  const [sharedStatus, setSharedStatus] = useState<"unwatched" | "watched" | "all">("unwatched");
+  const [newUrl, setNewUrl] = useState("");
+  const [newTitle, setNewTitle] = useState("");
   const [status, setStatus] = useState<"all" | "unwatched" | "watched">("all");
   const [service, setService] = useState("");
   const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    if (!user) {
+      setSharedLists([]);
+      setSelectedListId(null);
+      return;
+    }
+    return client.onUpdate(api.watchlist.list, {}, (lists) => {
+      setSharedLists(lists);
+    });
+  }, [user]);
+
+  useEffect(() => {
+    if (!user || !selectedListId) {
+      setSharedItems([]);
+      return;
+    }
+    return client.onUpdate(api.watchlist.changes, { watchlistId: selectedListId, limit: 200 }, (res) => {
+      if (!res) return;
+      setSharedItems(res.items.filter((i) => !i.deleted));
+    });
+  }, [user, selectedListId]);
+
+  const activeShared = selectedListId ? sharedLists.find((l) => l.id === selectedListId) ?? null : null;
+
+  async function createSharedList() {
+    const name = window.prompt("New Shared Watchlist name (e.g. Me & Bro):");
+    if (!name?.trim()) return;
+    try {
+      const res = await client.mutation(api.watchlist.create, { name: name.trim() });
+      setSelectedListId(res.id);
+      toast(`Created ${res.name}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not create list.", "error");
+    }
+  }
+
+  async function joinSharedList() {
+    const input = window.prompt("Paste a 6-character invite code or Streamy list link:");
+    if (!input?.trim()) return;
+    const matchCode = input.trim().match(/([A-Za-z0-9]{6})$/)?.[1]?.toUpperCase() ?? input.trim().toUpperCase();
+    try {
+      const res = await client.mutation(api.watchlist.joinByCode, { code: matchCode });
+      setSelectedListId(res.id);
+      toast(`Joined ${res.name}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Could not join list.", "error");
+    }
+  }
+
+  async function addLinkToShared(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeShared || !newUrl.trim()) return;
+    const raw = newUrl.trim();
+    const url = raw.includes("://") ? raw : `https://${raw}`;
+    try {
+      const parsed = new URL(url);
+      const res = await client.mutation(api.watchlist.addItem, {
+        watchlistId: activeShared.id,
+        title: newTitle.trim() || parsed.hostname.replace(/^www\./, ""),
+        mediaUrl: parsed.toString(),
+      });
+      setNewUrl("");
+      setNewTitle("");
+      toast(res.duplicate ? "Already in To Watch" : `Added to ${activeShared.name}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Enter a valid URL.", "error");
+    }
+  }
+
   const services = [...new Set(lib.watchlist.map((i) => i.service))];
   const items = lib.watchlist.filter(
     (i) => (status === "all" || (status === "watched") === !!i.watchedAt) && (!service || i.service === service) && matches(i.title, i.service, query),
   );
 
+  const visibleSharedItems = sharedItems
+    .filter((i) => {
+      if (sharedStatus === "unwatched" && i.status !== "to_watch") return false;
+      if (sharedStatus === "watched" && i.status !== "watched") return false;
+      if (query && !i.title.toLowerCase().includes(query.toLowerCase()) && !i.addedByName.toLowerCase().includes(query.toLowerCase())) return false;
+      return true;
+    })
+    .sort((a, b) => (a.status === b.status ? a.position - b.position : a.status === "to_watch" ? -1 : 1));
+
   return (
     <>
       <div className="page-head">
         <div>
-          <h1>Watchlist</h1>
-          <p>Everything you’ve saved, on every device. Play it on its service or start a watch party.</p>
+          <h1>{activeShared ? activeShared.name : "Watchlist"}</h1>
+          <p>
+            {activeShared
+              ? `${activeShared.toWatchCount} to watch · ${activeShared.watchedCount} watched · ${activeShared.memberCount} member${activeShared.memberCount === 1 ? "" : "s"}`
+              : "Everything you’ve saved, on every device. Play it on its service or watch together."}
+          </p>
         </div>
         <LibraryTabs active="watchlist" />
       </div>
       <SyncNote />
-      {lib.watchlist.length === 0 ? (
+
+      {user && (
+        <div className="row wrap" style={{ gap: 8, marginTop: 14, marginBottom: 14 }} role="group" aria-label="Watchlists">
+          <button className="chip" aria-pressed={!selectedListId} onClick={() => setSelectedListId(null)}>
+            Personal ({lib.watchlist.filter((w) => !w.watchedAt).length})
+          </button>
+          {sharedLists.map((list) => (
+            <button key={list.id} className="chip" aria-pressed={selectedListId === list.id} onClick={() => setSelectedListId(list.id)}>
+              {list.liveMemberCount > 0 && <span style={{ width: 7, height: 7, borderRadius: "50%", background: "#22c55e", display: "inline-block" }} />}
+              <Users size={14} />
+              {list.name} ({list.toWatchCount})
+            </button>
+          ))}
+          <button className="chip" onClick={createSharedList}>
+            <Plus size={14} /> New Shared
+          </button>
+          <button className="chip" onClick={joinSharedList}>
+            Join Code
+          </button>
+        </div>
+      )}
+
+      {activeShared ? (
+        <>
+          <div className="toolbar" style={{ marginTop: 8 }}>
+            <input className="input grow" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter shared list" />
+            <div className="segmented" role="group" aria-label="Shared list status">
+              {(["unwatched", "watched", "all"] as const).map((s) => (
+                <button key={s} aria-pressed={sharedStatus === s} onClick={() => setSharedStatus(s)}>
+                  {s === "unwatched" ? "To watch" : s === "watched" ? "Watched" : "All"}
+                </button>
+              ))}
+            </div>
+            <button
+              className="btn"
+              onClick={() => {
+                navigator.clipboard?.writeText(`${window.location.origin}/list/${activeShared.code}`);
+                toast(`Copied invite link (${activeShared.code})`);
+              }}
+            >
+              <Share2 size={15} /> Share
+            </button>
+            <a className="btn primary" href={`streamy://list/${activeShared.code}`}>
+              <ExternalLink size={15} /> {activeShared.liveMemberCount > 0 ? `Join Live (${activeShared.liveMemberCount})` : "Open in App"}
+            </a>
+          </div>
+
+          <form onSubmit={addLinkToShared} className="row wrap" style={{ gap: 8, marginTop: 12, marginBottom: 16 }}>
+            <input className="input grow" value={newUrl} onChange={(e) => setNewUrl(e.target.value)} placeholder="Paste YouTube, Netflix, Prime, or any video link…" />
+            <input className="input" style={{ width: 200 }} value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="Title (optional)" />
+            <button className="btn primary" type="submit" disabled={!newUrl.trim()}>
+              <Plus size={15} /> Add
+            </button>
+          </form>
+
+          {visibleSharedItems.length === 0 ? (
+            <Empty icon={<Users />} title={sharedStatus === "watched" ? "Nothing watched yet" : "No videos queued yet"}>
+              {sharedStatus === "watched"
+                ? "Videos you finish together automatically move here."
+                : `Paste a link above or share code ${activeShared.code} so others can add videos too.`}
+            </Empty>
+          ) : (
+            <div className="list">
+              {visibleSharedItems.map((item) => (
+                <div key={item.id} className="row" style={{ justifyContent: "space-between", padding: "10px 12px", borderRadius: 10, border: "1px solid var(--border)", gap: 12 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <a href={item.mediaUrl} target="_blank" rel="noreferrer" style={{ fontWeight: 600, opacity: item.status === "watched" ? 0.6 : 1 }}>
+                      {item.title}
+                    </a>
+                    <div className="muted" style={{ fontSize: 13 }}>
+                      {item.service ? `${serviceName(item.service)} · ` : ""}Added by {item.addedByName}
+                    </div>
+                  </div>
+                  <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                    <button
+                      className="btn"
+                      title={item.status === "watched" ? "Mark as To Watch" : "Mark as Watched"}
+                      onClick={() =>
+                        client.mutation(api.watchlist.updateItem, {
+                          watchlistId: activeShared.id,
+                          itemId: item.id,
+                          status: item.status === "watched" ? "to_watch" : "watched",
+                        })
+                      }
+                    >
+                      <Check size={15} />
+                    </button>
+                    <button
+                      className="btn"
+                      title="Copy link"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(item.mediaUrl);
+                        toast("Link copied");
+                      }}
+                    >
+                      <Copy size={15} />
+                    </button>
+                    <button
+                      className="btn"
+                      title="Remove"
+                      onClick={() => client.mutation(api.watchlist.removeItem, { watchlistId: activeShared.id, itemId: item.id })}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      ) : lib.watchlist.length === 0 ? (
         <div style={{ marginTop: 18 }}>
           <Empty
             icon={<Bookmark />}

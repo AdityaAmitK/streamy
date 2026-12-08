@@ -46,6 +46,13 @@ struct RootView: View {
             // Keys entered in Settings turn on discovery without a relaunch.
             workspace.catalog.refreshCredentials()
         }
+        .onOpenURL { url in
+            if url.scheme == "streamy", url.host == "list",
+               let code = url.pathComponents.dropFirst().first, code.count == 6 {
+                tab = .watchlist
+                Task { _ = await SharedWatchlistStore.shared.joinByCode(code) }
+            }
+        }
     }
 }
 

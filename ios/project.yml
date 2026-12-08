@@ -34,6 +34,7 @@ targets:
           - PageTitle.swift
           - PlayOnDevice.swift
           - PlaybackHistory.swift
+          - SharedWatchlistStore.swift
           - StreamingDestinations.swift
           - StreamingService.swift
           - StreamyAccount.swift
