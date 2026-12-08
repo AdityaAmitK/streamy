@@ -1,7 +1,7 @@
 !include "MUI2.nsh"
 
 !define APP_NAME "Streamy"
-!define APP_VERSION "0.13.2"
+!define APP_VERSION "0.13.3"
 !define APP_PUBLISHER "Aditya Kinjawadekar"
 !define APP_EXE "Streamy.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Streamy"

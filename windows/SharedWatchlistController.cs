@@ -334,7 +334,7 @@ namespace Streamy
         public static string YouTubeThumbnailUrl(string mediaUrl)
         {
             var id = ExtractYouTubeId(mediaUrl);
-            return string.IsNullOrWhiteSpace(id) ? null : "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
+            return string.IsNullOrWhiteSpace(id) ? null : "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg";
         }
 
         public static string SanitizePosterUrl(string posterUrl, string mediaUrl)
@@ -357,8 +357,7 @@ namespace Streamy
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
                 var t = GetString(root, "title");
-                var thumb = GetString(root, "thumbnail_url");
-                if (string.IsNullOrWhiteSpace(thumb)) thumb = "https://i.ytimg.com/vi/" + ytId + "/hqdefault.jpg";
+                var thumb = "https://i.ytimg.com/vi/" + ytId + "/mqdefault.jpg";
                 if (string.IsNullOrWhiteSpace(t)) return null;
                 return (t, thumb);
             }

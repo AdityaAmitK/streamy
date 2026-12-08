@@ -238,7 +238,29 @@ namespace Streamy
         public WatchlistItem AddToWatchlist(string title, string serviceId, string url, string artwork = null)
         {
             var existing = Watchlist.FirstOrDefault(w => string.Equals(w.Url, url, StringComparison.OrdinalIgnoreCase));
-            if (existing != null) return existing;
+            if (existing != null)
+            {
+                bool changed = false;
+                if (!string.IsNullOrWhiteSpace(title) && SharedWatchlistController.IsSuspiciousTitle(existing.Title) && !SharedWatchlistController.IsSuspiciousTitle(title))
+                {
+                    existing.Title = title.Trim();
+                    changed = true;
+                }
+                var cleanArt = SharedWatchlistController.SanitizePosterUrl(artwork, url);
+                if (!string.IsNullOrWhiteSpace(cleanArt) && (string.IsNullOrWhiteSpace(existing.Artwork) || existing.Artwork.StartsWith("blob:", StringComparison.OrdinalIgnoreCase)))
+                {
+                    existing.Artwork = cleanArt;
+                    changed = true;
+                }
+                if (changed)
+                {
+                    existing.ModifiedAt = DateTime.UtcNow;
+                    SaveLocal();
+                    LibraryChanged?.Invoke();
+                    _ = PushItemAsync("WatchlistItem", existing.Id, existing, false, existing.ModifiedAt);
+                }
+                return existing;
+            }
 
             var now = DateTime.UtcNow;
             var item = new WatchlistItem
@@ -256,6 +278,49 @@ namespace Streamy
             LibraryChanged?.Invoke();
             _ = PushItemAsync("WatchlistItem", item.Id, item, false, now);
             return item;
+        }
+
+        private readonly HashSet<string> _repairedYouTubeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        public async Task RepairBrokenYouTubeWatchlistAsync()
+        {
+            var candidates = Watchlist.Where(w =>
+                !_repairedYouTubeIds.Contains(w.Id) &&
+                (w.Service == "youtube" || SharedWatchlistController.ExtractYouTubeId(w.Url) != null) &&
+                (SharedWatchlistController.IsSuspiciousTitle(w.Title) ||
+                 string.IsNullOrWhiteSpace(w.Artwork) ||
+                 w.Artwork.StartsWith("blob:", StringComparison.OrdinalIgnoreCase))).ToList();
+            if (candidates.Count == 0) return;
+
+            bool anyChanged = false;
+            foreach (var item in candidates)
+            {
+                _repairedYouTubeIds.Add(item.Id);
+                var meta = await SharedWatchlistController.FetchYouTubeOEmbedAsync(item.Url);
+                var cleanThumb = SharedWatchlistController.YouTubeThumbnailUrl(item.Url) ?? meta?.ThumbnailUrl;
+                bool itemChanged = false;
+                if (SharedWatchlistController.IsSuspiciousTitle(item.Title) && meta != null && !string.IsNullOrWhiteSpace(meta.Value.Title))
+                {
+                    item.Title = meta.Value.Title;
+                    itemChanged = true;
+                }
+                if ((string.IsNullOrWhiteSpace(item.Artwork) || item.Artwork.StartsWith("blob:", StringComparison.OrdinalIgnoreCase)) && !string.IsNullOrWhiteSpace(cleanThumb))
+                {
+                    item.Artwork = cleanThumb;
+                    itemChanged = true;
+                }
+                if (itemChanged)
+                {
+                    item.ModifiedAt = DateTime.UtcNow;
+                    anyChanged = true;
+                    _ = PushItemAsync("WatchlistItem", item.Id, item, false, item.ModifiedAt);
+                }
+            }
+            if (anyChanged)
+            {
+                SaveLocal();
+                LibraryChanged?.Invoke();
+            }
         }
 
         public void RemoveFromWatchlist(string id)

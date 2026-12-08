@@ -897,6 +897,7 @@ namespace Streamy
         private void RenderWatchlist()
         {
             LibraryContent.Children.Clear();
+            _ = _library.RepairBrokenYouTubeWatchlistAsync();
 
             // Unified Personal + Shared Watchlists switcher bar (zero extra sidebar tabs).
             if (_backend.IsSignedIn || _sharedWatchlists.Watchlists.Count > 0)

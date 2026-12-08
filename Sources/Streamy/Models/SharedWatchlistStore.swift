@@ -549,7 +549,7 @@ final class SharedWatchlistStore {
 
     nonisolated static func youTubeThumbnailURL(for url: URL) -> URL? {
         guard let id = youTubeVideoID(for: url), !id.isEmpty else { return nil }
-        return URL(string: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg")
+        return URL(string: "https://i.ytimg.com/vi/\(id)/mqdefault.jpg")
     }
 
     private static func fetchOEmbedMetadata(for url: URL) async -> (title: String, artwork: URL?)? {
