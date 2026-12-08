@@ -10,7 +10,7 @@
     <AssemblyName>Streamy</AssemblyName>
     <RootNamespace>Streamy</RootNamespace>
     <ApplicationIcon>build\icon.ico</ApplicationIcon>
-    <Version>0.13.0</Version>
+    <Version>0.13.1</Version>
     <Product>Streamy</Product>
     <Authors>Aditya Kinjawadekar</Authors>
     <Description>Native Streamy desktop app for Windows</Description>

@@ -385,15 +385,31 @@ final class SharedWatchlistStore {
             lastError = "Sign in to add to a shared watchlist."
             return nil
         }
+        var resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var resolvedPoster = posterURL
+        let detectedService = service ?? StreamingService.allCases.first { $0.owns(host: url.host ?? "") }
+        if resolvedTitle.isEmpty || resolvedTitle == detectedService?.displayName || resolvedTitle == url.host || resolvedPoster == nil {
+            if let meta = await Self.fetchOEmbedMetadata(for: url) {
+                if resolvedTitle.isEmpty || resolvedTitle == detectedService?.displayName || resolvedTitle == url.host {
+                    resolvedTitle = meta.title
+                }
+                if resolvedPoster == nil {
+                    resolvedPoster = meta.artwork
+                }
+            }
+        }
+        if resolvedTitle.isEmpty {
+            resolvedTitle = detectedService?.displayName ?? url.host ?? "Video"
+        }
         var args: [String: Any] = [
             "watchlistId": watchlistID,
-            "title": title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (url.host ?? "Video") : title,
+            "title": resolvedTitle,
             "mediaUrl": url.absoluteString,
             "allowDuplicate": allowDuplicate,
             "toTop": toTop,
         ]
-        if let service { args["service"] = service.rawValue }
-        if let posterURL { args["posterUrl"] = posterURL.absoluteString }
+        if let detectedService { args["service"] = detectedService.rawValue }
+        if let resolvedPoster { args["posterUrl"] = resolvedPoster.absoluteString }
         if let tmdbID { args["tmdbId"] = tmdbID }
         if let mediaType { args["mediaType"] = mediaType }
         if let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { args["note"] = note }
@@ -500,6 +516,31 @@ final class SharedWatchlistStore {
     }
 
     // MARK: - Helpers
+
+    private static func fetchOEmbedMetadata(for url: URL) async -> (title: String, artwork: URL?)? {
+        guard let host = url.host?.lowercased(),
+              host == "youtu.be" || host == "youtube.com" || host.hasSuffix(".youtube.com") else {
+            return nil
+        }
+        struct OEmbed: Decodable {
+            let title: String
+            let thumbnail_url: String?
+        }
+        var comps = URLComponents(string: "https://www.youtube.com/oembed")
+        comps?.queryItems = [
+            URLQueryItem(name: "url", value: url.absoluteString),
+            URLQueryItem(name: "format", value: "json"),
+        ]
+        guard let reqURL = comps?.url else { return nil }
+        do {
+            let (data, response) = try await URLSession.shared.data(from: reqURL)
+            guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return nil }
+            let decoded = try JSONDecoder().decode(OEmbed.self, from: data)
+            return (decoded.title, decoded.thumbnail_url.flatMap(URL.init(string:)))
+        } catch {
+            return nil
+        }
+    }
 
     static func extractCode(from input: String) -> String {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)

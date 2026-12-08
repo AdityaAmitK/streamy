@@ -178,9 +178,35 @@ struct TitleDetailScreen: View {
     }
 
     private var watchlistMenu: some View {
-        Menu {
+        let sharedLists = SharedWatchlistStore.shared.watchlists
+        let defaultSvc = watchSources.first?.service ?? services.first ?? .youtube
+        return Menu {
+            if !sharedLists.isEmpty {
+                Section("Shared Watchlists") {
+                    ForEach(sharedLists.prefix(8)) { list in
+                        Button {
+                            let url = exactLink(for: defaultSvc)?.url ?? defaultSvc.searchURL(for: title.displayTitle)
+                            Task {
+                                if let res = await SharedWatchlistStore.shared.addItem(
+                                    watchlistID: list.id,
+                                    title: title.displayTitle,
+                                    url: url,
+                                    service: defaultSvc,
+                                    posterURL: title.artwork,
+                                    tmdbID: Int64(title.id),
+                                    mediaType: title.kind == "movie" ? "movie" : "tv"
+                                ) {
+                                    notice = CatalogNotice(text: res.duplicate ? "Already in \(list.name)" : "Added to \(list.name)")
+                                }
+                            }
+                        } label: {
+                            Label(list.name, systemImage: "person.2")
+                        }
+                    }
+                }
+            }
             if !watchSources.isEmpty {
-                Section("Listed for This Title") {
+                Section("Personal Watchlist") {
                     ForEach(watchSources, id: \.service) { entry in Button(entry.service.displayName) { save(in: entry.service) } }
                 }
             }

@@ -6,6 +6,7 @@ struct WatchlistView: View {
     let history: PlaybackHistory
     let onOpen: (FavoriteItem) -> Void
     var onOpenURL: (URL, StreamingService) -> Void = { _, _ in }
+    var currentPage: (title: String, url: URL, service: StreamingService, artwork: URL?)? = nil
     var onBrowse: () -> Void = {}
     var onSearch: () -> Void = {}
     @State private var shared = SharedWatchlistStore.shared
@@ -27,7 +28,7 @@ struct WatchlistView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             if let activeShared = shared.selectedWatchlist {
-                SharedWatchlistContentView(list: activeShared, shared: shared, pageWidth: pageWidth, onOpenURL: onOpenURL)
+                SharedWatchlistContentView(list: activeShared, shared: shared, pageWidth: pageWidth, currentPage: currentPage, onOpenURL: onOpenURL)
             } else {
                 Divider()
                 content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

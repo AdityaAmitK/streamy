@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net.Http;
 using System.Text.Json;
 using System.Threading.Tasks;
 
@@ -40,6 +41,7 @@ namespace Streamy
 
     public sealed class SharedWatchlistController
     {
+        private static readonly HttpClient OEmbedHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
         private readonly BackendClient _backend;
         public List<SharedWatchlistSummary> Watchlists { get; } = new List<SharedWatchlistSummary>();
         public string SelectedWatchlistId { get; private set; }
@@ -192,14 +194,27 @@ namespace Streamy
         public async Task<bool> AddItemAsync(string watchlistId, string title, string mediaUrl, string service = null, string posterUrl = null)
         {
             if (!_backend.IsSignedIn || string.IsNullOrEmpty(watchlistId)) return false;
+            var resolvedTitle = (title ?? string.Empty).Trim();
+            var resolvedPoster = (posterUrl ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(resolvedTitle) || resolvedTitle.Equals("YouTube", StringComparison.OrdinalIgnoreCase) || resolvedTitle.Equals("Video", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(resolvedPoster))
+            {
+                var meta = await FetchYouTubeOEmbedAsync(mediaUrl);
+                if (meta != null)
+                {
+                    if (string.IsNullOrWhiteSpace(resolvedTitle) || resolvedTitle.Equals("YouTube", StringComparison.OrdinalIgnoreCase) || resolvedTitle.Equals("Video", StringComparison.OrdinalIgnoreCase))
+                        resolvedTitle = meta.Value.Title;
+                    if (string.IsNullOrWhiteSpace(resolvedPoster))
+                        resolvedPoster = meta.Value.ThumbnailUrl;
+                }
+            }
             var args = new Dictionary<string, object>
             {
                 ["watchlistId"] = watchlistId,
-                ["title"] = string.IsNullOrWhiteSpace(title) ? mediaUrl : title.Trim(),
+                ["title"] = string.IsNullOrWhiteSpace(resolvedTitle) ? mediaUrl : resolvedTitle,
                 ["mediaUrl"] = mediaUrl.Trim(),
             };
             if (!string.IsNullOrWhiteSpace(service)) args["service"] = service;
-            if (!string.IsNullOrWhiteSpace(posterUrl)) args["posterUrl"] = posterUrl;
+            if (!string.IsNullOrWhiteSpace(resolvedPoster)) args["posterUrl"] = resolvedPoster;
             try
             {
                 await _backend.RpcAsync("watchlist:addItem", args);
@@ -275,6 +290,25 @@ namespace Streamy
                 AddedAt = el.TryGetProperty("addedAt", out var aa) && aa.TryGetInt64(out var aal) ? aal : 0,
                 WatchedAt = el.TryGetProperty("watchedAt", out var wa) && wa.TryGetInt64(out var wal) ? wal : (long?)null,
             };
+        }
+
+        private static async Task<(string Title, string ThumbnailUrl)?> FetchYouTubeOEmbedAsync(string rawUrl)
+        {
+            try
+            {
+                if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var u)) return null;
+                var host = u.Host.ToLowerInvariant();
+                if (host != "youtu.be" && host != "youtube.com" && !host.EndsWith(".youtube.com")) return null;
+                var endpoint = "https://www.youtube.com/oembed?format=json&url=" + Uri.EscapeDataString(rawUrl);
+                var json = await OEmbedHttp.GetStringAsync(endpoint);
+                using var doc = JsonDocument.Parse(json);
+                var root = doc.RootElement;
+                var t = GetString(root, "title");
+                var thumb = GetString(root, "thumbnail_url");
+                if (string.IsNullOrWhiteSpace(t)) return null;
+                return (t, thumb);
+            }
+            catch { return null; }
         }
 
         private static string ExtractCode(string raw)

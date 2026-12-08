@@ -429,8 +429,15 @@ struct ContentView: View {
         if store.showsSearch {
             LibrarySearch(store: store, favorites: favorites, catalog: catalog, onToggleSidebar: toggleSidebar)
         } else if store.showsWatchlist {
+            let currentController = store.existingController(for: store.selectedService)
+            let openPage: (title: String, url: URL, service: StreamingService, artwork: URL?)? = currentController.flatMap { c in
+                let url = c.currentURL
+                guard url != c.service.homeURL else { return nil }
+                return (c.title, url, c.service, c.video.artwork)
+            }
             WatchlistView(favorites: favorites, history: store.history, onOpen: { item in store.open(item.url, in: item.service) },
                           onOpenURL: { url, service in store.open(url, in: service) },
+                          currentPage: openPage,
                           onBrowse: { store.showHome() }, onSearch: { store.showSearch() })
         } else if store.showsHistory {
             HistoryView(store: store, favorites: favorites)
@@ -614,6 +621,24 @@ struct ContentView: View {
             add("Add \(subject) to Watchlist") {
                 let added = favorites.add(title: title, service: controller.service, url: targetURL, artwork: artwork)
                 controller.showMessage(added ? "Saved to Watchlist" : (favorites.lastError ?? "Already in your Watchlist"))
+            }
+        }
+        let sharedLists = SharedWatchlistStore.shared.watchlists
+        if !sharedLists.isEmpty {
+            for list in sharedLists.prefix(4) {
+                add("Add \(subject) to \(list.name)") {
+                    Task {
+                        if let res = await SharedWatchlistStore.shared.addItem(
+                            watchlistID: list.id,
+                            title: title,
+                            url: targetURL,
+                            service: controller.service,
+                            posterURL: artwork
+                        ) {
+                            controller.showMessage(res.duplicate ? "Already in \(list.name)" : "Added to \(list.name)")
+                        }
+                    }
+                }
             }
         }
         let otherDevices = DeviceDirectory.shared.others

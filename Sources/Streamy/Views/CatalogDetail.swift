@@ -281,17 +281,33 @@ struct CatalogDetail: View {
 
     private var watchlistMenu: some View {
         let saved = favorites.items.contains { $0.title == title.displayTitle }
+        let shared = SharedWatchlistStore.shared.watchlists
+        let defaultSvc = watchSources.first?.service ?? store.services.first ?? .youtube
         return Menu {
-            ForEach(watchSources, id: \.service) { entry in
-                Button(entry.service.displayName) { save(in: entry.service) }
+            if !shared.isEmpty {
+                Section("Shared Watchlists") {
+                    ForEach(shared.prefix(8)) { list in
+                        Button {
+                            addToSharedWatchlist(list, on: defaultSvc)
+                            notice = CatalogNotice(text: "Added to \(list.name)")
+                        } label: {
+                            Label(list.name, systemImage: "person.2")
+                        }
+                    }
+                }
             }
-            if !watchSources.isEmpty { Divider() }
-            Menu("Other Source") {
-                ForEach(store.services) { service in Button(service.displayName) { save(in: service) } }
+            Section("Personal Watchlist") {
+                ForEach(watchSources, id: \.service) { entry in
+                    Button(entry.service.displayName) { save(in: entry.service) }
+                }
+                if !watchSources.isEmpty { Divider() }
+                Menu("Other Source") {
+                    ForEach(store.services) { service in Button(service.displayName) { save(in: service) } }
+                }
             }
         } label: { Label(saved ? "Saved" : "Save", systemImage: saved ? "bookmark.fill" : "bookmark") }
         .menuIndicator(.hidden).fixedSize().controlSize(.large)
-        .help(saved ? "In your watchlist" : "Save to Watchlist")
+        .help(saved ? "In your watchlist" : "Save to Personal or Shared Watchlist")
         .accessibilityLabel("Save to Watchlist")
     }
 

@@ -108,13 +108,12 @@ struct SharedWatchlistContentView: View {
     let list: SharedWatchlistSummary
     let shared: SharedWatchlistStore
     let pageWidth: CGFloat
+    var currentPage: (title: String, url: URL, service: StreamingService, artwork: URL?)? = nil
     let onOpenURL: (URL, StreamingService) -> Void
 
     @State private var statusFilter: WatchlistStatus = .unwatched
     @State private var query = ""
     @State private var pasteURL = ""
-    @State private var pasteTitle = ""
-    @State private var showingAddBar = false
     @State private var showingMembersPopover = false
     @State private var showingRenameAlert = false
     @State private var renameDraft = ""
@@ -144,11 +143,9 @@ struct SharedWatchlistContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             actionToolbar
-            if showingAddBar {
-                addLinkBar
-                    .padding(.bottom, 12)
-                    .pageColumn(in: pageWidth)
-            }
+            addLinkBar
+                .padding(.bottom, 12)
+                .pageColumn(in: pageWidth)
             if let dup = duplicateItem {
                 duplicateBanner(dup)
                     .padding(.bottom, 10)
@@ -174,13 +171,6 @@ struct SharedWatchlistContentView: View {
                     ForEach(WatchlistStatus.allCases) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
-
-                Button {
-                    withAnimation(.snappy) { showingAddBar.toggle() }
-                } label: {
-                    Label("Add Link", systemImage: "link.badge.plus")
-                }
-                .fixedSize()
 
                 Spacer(minLength: 8)
 
@@ -226,16 +216,38 @@ struct SharedWatchlistContentView: View {
 
     private var addLinkBar: some View {
         HStack(spacing: 8) {
-            TextField("Paste YouTube, Netflix, Prime, or any video URL…", text: $pasteURL)
+            TextField("Paste a YouTube, Netflix, Prime, or any video link and press Return…", text: $pasteURL)
                 .textFieldStyle(.roundedBorder)
-                .onSubmit { submitLink() }
-            TextField("Title (optional)", text: $pasteTitle)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 180)
                 .onSubmit { submitLink() }
             Button("Add") { submitLink() }
                 .buttonStyle(.borderedProminent)
                 .disabled(pasteURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button {
+                pasteFromClipboardAndAdd()
+            } label: {
+                Label("Paste & Add", systemImage: "doc.on.clipboard")
+            }
+            .help("Paste link from clipboard and add directly")
+            if let page = currentPage {
+                Button {
+                    Task {
+                        if let res = await shared.addItem(
+                            watchlistID: list.id,
+                            title: page.title,
+                            url: page.url,
+                            service: page.service,
+                            posterURL: page.artwork
+                        ), res.duplicate, let existing = res.existingItem {
+                            duplicateItem = existing
+                        }
+                    }
+                } label: {
+                    Label("Add “\(page.title)”", systemImage: "plus.circle.fill")
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: 220)
+                .help("Add the page currently open in \(page.service.displayName)")
+            }
         }
     }
 
@@ -338,7 +350,7 @@ struct SharedWatchlistContentView: View {
             } actions: {
                 if statusFilter != .watched {
                     HStack(spacing: 10) {
-                        Button("Add Link") { withAnimation(.snappy) { showingAddBar = true } }
+                        Button("Paste Link from Clipboard") { pasteFromClipboardAndAdd() }
                             .buttonStyle(.borderedProminent)
                         Button("Copy Invite Link") { copyInviteLink() }
                     }
@@ -386,18 +398,15 @@ struct SharedWatchlistContentView: View {
         }
     }
 
-    private func submitLink() {
-        let raw = pasteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func submitLink(_ rawInput: String? = nil) {
+        let raw = (rawInput ?? pasteURL).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
         let normalized = raw.contains("://") ? raw : "https://\(raw)"
         guard let url = URL(string: normalized), url.host != nil else { return }
         let service = StreamingService.allCases.first { $0.owns(host: url.host ?? "") }
-        let titleText = pasteTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedTitle = titleText.isEmpty ? (service?.displayName ?? url.host ?? "Video") : titleText
-        pasteURL = ""
-        pasteTitle = ""
+        if rawInput == nil { pasteURL = "" }
         Task {
-            if let res = await shared.addItem(watchlistID: list.id, title: resolvedTitle, url: url, service: service) {
+            if let res = await shared.addItem(watchlistID: list.id, title: "", url: url, service: service) {
                 if res.duplicate, let existing = res.existingItem {
                     duplicateItem = existing
                 } else {
@@ -405,6 +414,12 @@ struct SharedWatchlistContentView: View {
                 }
             }
         }
+    }
+
+    private func pasteFromClipboardAndAdd() {
+        guard let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !clip.isEmpty else { return }
+        submitLink(clip)
     }
 
     private func copyInviteLink() {

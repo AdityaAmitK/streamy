@@ -958,6 +958,21 @@ namespace Streamy
                 LibraryContent.Children.Add(switcher);
             }
 
+            if (!string.IsNullOrWhiteSpace(_sharedWatchlists.LastError))
+            {
+                var errBar = new Border
+                {
+                    Background = Res("BgCard"),
+                    BorderBrush = Res("DangerBrush"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(12, 8, 12, 8),
+                    Margin = new Thickness(0, 0, 0, 12),
+                    Child = new TextBlock { Text = _sharedWatchlists.LastError, Foreground = Res("DangerBrush"), TextWrapping = TextWrapping.Wrap },
+                };
+                LibraryContent.Children.Add(errBar);
+            }
+
             if (_sharedWatchlists.SelectedWatchlist != null)
             {
                 RenderSharedWatchlist(_sharedWatchlists.SelectedWatchlist);
@@ -996,32 +1011,16 @@ namespace Streamy
 
         private void RenderSharedWatchlist(SharedWatchlistSummary list)
         {
-            var bar = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
+            var bar = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
             bar.Children.Add(MakeFilterButton("To watch  " + list.ToWatchCount, "unwatched"));
             bar.Children.Add(MakeFilterButton("Watched  " + list.WatchedCount, "watched"));
             bar.Children.Add(MakeFilterButton("All", "all"));
-
-            var addLinkBtn = new Button
-            {
-                Content = "+ Add Link",
-                Style = (Style)FindResource("ChipButton"),
-                Margin = new Thickness(8, 0, 8, 8),
-            };
-            addLinkBtn.Click += async (s, e) =>
-            {
-                var url = PromptSimpleInput("Add Video to " + list.Name, "Paste YouTube, Netflix, Prime, or any video URL:");
-                if (string.IsNullOrWhiteSpace(url)) return;
-                if (!url.Contains("://")) url = "https://" + url.Trim();
-                var src = Routes.FindSource(url);
-                await _sharedWatchlists.AddItemAsync(list.Id, src?.Name ?? "Video", url, src?.Id, null);
-            };
-            bar.Children.Add(addLinkBtn);
 
             var shareBtn = new Button
             {
                 Content = "Share (" + list.Code + ")",
                 Style = (Style)FindResource("ChipButton"),
-                Margin = new Thickness(0, 0, 8, 8),
+                Margin = new Thickness(8, 0, 8, 8),
             };
             shareBtn.Click += (s, e) =>
             {
@@ -1054,6 +1053,64 @@ namespace Streamy
             bar.Children.Add(leaveBtn);
 
             LibraryContent.Children.Add(bar);
+
+            // Always-visible inline quick-add bar (paste URL + Enter, or 1-click Paste & Add).
+            var addRow = new DockPanel { Margin = new Thickness(0, 0, 0, 14), MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left };
+            var pasteAddBtn = new Button
+            {
+                Content = "Paste & Add",
+                Style = (Style)FindResource("ChipButton"),
+                Margin = new Thickness(8, 0, 0, 0),
+            };
+            DockPanel.SetDock(pasteAddBtn, Dock.Right);
+            var addSubmitBtn = new Button
+            {
+                Content = "+ Add",
+                Style = (Style)FindResource("ChipButton"),
+                Tag = "active",
+                Margin = new Thickness(8, 0, 0, 0),
+            };
+            DockPanel.SetDock(addSubmitBtn, Dock.Right);
+            var urlBox = new TextBox
+            {
+                Width = 420,
+                Padding = new Thickness(10, 6, 10, 6),
+                Background = Res("BgInput"),
+                Foreground = Res("TextPrimary"),
+                BorderBrush = Res("BorderStrong"),
+                CaretBrush = Res("TextPrimary"),
+                ToolTip = "Paste a YouTube, Netflix, Prime, or any video link and press Enter",
+            };
+            async Task SubmitQuickUrl(string raw)
+            {
+                var u = (raw ?? string.Empty).Trim();
+                if (string.IsNullOrWhiteSpace(u)) return;
+                if (!u.Contains("://")) u = "https://" + u;
+                var src = Routes.FindSource(u);
+                urlBox.Text = string.Empty;
+                await _sharedWatchlists.AddItemAsync(list.Id, string.Empty, u, src?.Id, null);
+            }
+            addSubmitBtn.Click += async (s, e) => await SubmitQuickUrl(urlBox.Text);
+            pasteAddBtn.Click += async (s, e) =>
+            {
+                try
+                {
+                    if (Clipboard.ContainsText()) await SubmitQuickUrl(Clipboard.GetText());
+                }
+                catch { }
+            };
+            urlBox.KeyDown += async (s, e) =>
+            {
+                if (e.Key == Key.Enter)
+                {
+                    e.Handled = true;
+                    await SubmitQuickUrl(urlBox.Text);
+                }
+            };
+            addRow.Children.Add(pasteAddBtn);
+            addRow.Children.Add(addSubmitBtn);
+            addRow.Children.Add(urlBox);
+            LibraryContent.Children.Add(addRow);
 
             var items = _sharedWatchlists.GetItems(list.Id, _watchlistFilter);
             if (items.Count == 0)
@@ -1114,20 +1171,29 @@ namespace Streamy
             var dlg = new Window
             {
                 Title = title,
-                Width = 400,
-                Height = 165,
+                Width = 420,
+                Height = 175,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 Owner = this,
                 ResizeMode = ResizeMode.NoResize,
-                Background = Res("SurfaceBrush"),
+                Background = Res("BgCard"),
+                Foreground = Res("TextPrimary"),
             };
             var root = new StackPanel { Margin = new Thickness(16) };
-            root.Children.Add(new TextBlock { Text = prompt, Foreground = Res("TextBrush"), Margin = new Thickness(0, 0, 0, 8) });
-            var box = new TextBox { Margin = new Thickness(0, 0, 0, 12), Padding = new Thickness(6, 4, 6, 4) };
+            root.Children.Add(new TextBlock { Text = prompt, Foreground = Res("TextPrimary"), Margin = new Thickness(0, 0, 0, 8) });
+            var box = new TextBox
+            {
+                Margin = new Thickness(0, 0, 0, 14),
+                Padding = new Thickness(8, 6, 8, 6),
+                Background = Res("BgInput"),
+                Foreground = Res("TextPrimary"),
+                BorderBrush = Res("BorderStrong"),
+                CaretBrush = Res("TextPrimary"),
+            };
             root.Children.Add(box);
             var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            var ok = new Button { Content = "OK", IsDefault = true, Width = 72, Margin = new Thickness(8, 0, 0, 0) };
-            var cancel = new Button { Content = "Cancel", IsCancel = true, Width = 72 };
+            var ok = new Button { Content = "OK", IsDefault = true, Style = (Style)FindResource("ChipButton"), Tag = "active", Padding = new Thickness(16, 6, 16, 6), Margin = new Thickness(8, 0, 0, 0) };
+            var cancel = new Button { Content = "Cancel", IsCancel = true, Style = (Style)FindResource("ChipButton"), Padding = new Thickness(14, 6, 14, 6) };
             ok.Click += (s, e) => { dlg.DialogResult = true; dlg.Close(); };
             btns.Children.Add(cancel);
             btns.Children.Add(ok);
@@ -2440,9 +2506,26 @@ namespace Streamy
                     };
 
                     var sep = core.Environment.CreateContextMenuItem(string.Empty, null, CoreWebView2ContextMenuItemKind.Separator);
-                    e.MenuItems.Insert(0, saveItem);
-                    e.MenuItems.Insert(1, partyItem);
-                    e.MenuItems.Insert(2, sep);
+                    int insertIdx = 0;
+                    e.MenuItems.Insert(insertIdx++, saveItem);
+                    foreach (var wl in _sharedWatchlists.Watchlists.Take(4))
+                    {
+                        var targetWlId = wl.Id;
+                        var sharedItem = core.Environment.CreateContextMenuItem(
+                            "Add to " + wl.Name,
+                            null,
+                            CoreWebView2ContextMenuItemKind.Command);
+                        sharedItem.CustomItemSelected += (sender2, args2) =>
+                        {
+                            Dispatcher.Invoke(async () =>
+                            {
+                                await _sharedWatchlists.AddItemAsync(targetWlId, saveTitle, targetUrl, src.Id, artwork);
+                            });
+                        };
+                        e.MenuItems.Insert(insertIdx++, sharedItem);
+                    }
+                    e.MenuItems.Insert(insertIdx++, partyItem);
+                    e.MenuItems.Insert(insertIdx++, sep);
                 };
 
                 core.PermissionRequested += (s, e) =>
