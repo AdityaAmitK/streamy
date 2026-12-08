@@ -47,7 +47,7 @@ namespace Streamy
         public string LastError { get; private set; }
         public event Action Changed;
 
-        public SharedWatchlistController(BackendClient backend)
+        internal SharedWatchlistController(BackendClient backend)
         {
             _backend = backend;
         }
