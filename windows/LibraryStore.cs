@@ -254,10 +254,11 @@ namespace Streamy
                 }
                 if (changed)
                 {
-                    existing.ModifiedAt = DateTime.UtcNow;
+                    var nowExisting = DateTime.UtcNow;
+                    existing.ModifiedAt = nowExisting;
                     SaveLocal();
                     LibraryChanged?.Invoke();
-                    _ = PushItemAsync("WatchlistItem", existing.Id, existing, false, existing.ModifiedAt);
+                    _ = PushItemAsync("WatchlistItem", existing.Id, existing, false, nowExisting);
                 }
                 return existing;
             }
@@ -311,9 +312,10 @@ namespace Streamy
                 }
                 if (itemChanged)
                 {
-                    item.ModifiedAt = DateTime.UtcNow;
+                    var nowRepair = DateTime.UtcNow;
+                    item.ModifiedAt = nowRepair;
                     anyChanged = true;
-                    _ = PushItemAsync("WatchlistItem", item.Id, item, false, item.ModifiedAt);
+                    _ = PushItemAsync("WatchlistItem", item.Id, item, false, nowRepair);
                 }
             }
             if (anyChanged)
