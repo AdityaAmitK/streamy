@@ -62,6 +62,23 @@ struct SubscriptionsShelf: View {
             _ = favorites.add(title: video.title, service: .youtube, url: video.url, artwork: video.artwork)
         }
         .disabled(favorites.contains(url: video.url))
+        if !SharedWatchlistStore.shared.watchlists.isEmpty {
+            Menu("Add to Shared Watchlist", systemImage: "person.2") {
+                ForEach(SharedWatchlistStore.shared.watchlists.prefix(8)) { list in
+                    Button(list.name) {
+                        Task {
+                            _ = await SharedWatchlistStore.shared.addItem(
+                                watchlistID: list.id,
+                                title: video.title,
+                                url: video.url,
+                                service: .youtube,
+                                posterURL: video.artwork
+                            )
+                        }
+                    }
+                }
+            }
+        }
         PlayOnDeviceMenu(title: video.title, url: video.url)
         Button("Copy Link", systemImage: "doc.on.doc") {
             NSPasteboard.general.clearContents()

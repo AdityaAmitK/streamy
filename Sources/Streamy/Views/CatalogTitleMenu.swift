@@ -35,8 +35,35 @@ struct CatalogTitleMenu: View {
                 onNotice(CatalogNotice(text: "Removed from Watchlist"))
             }
         }
+        if !SharedWatchlistStore.shared.watchlists.isEmpty {
+            Menu("Add to Shared Watchlist", systemImage: "person.2") {
+                ForEach(SharedWatchlistStore.shared.watchlists.prefix(8)) { list in
+                    Button(list.name) {
+                        saveToShared(list)
+                    }
+                }
+            }
+        }
         Divider()
         Button("Show Details", systemImage: "info.circle", action: onOpen)
+    }
+
+    private func saveToShared(_ list: SharedWatchlistSummary) {
+        Task {
+            let service = orderedServices.first ?? .youtube
+            let url = service.searchURL(for: title.displayTitle)
+            if let res = await SharedWatchlistStore.shared.addItem(
+                watchlistID: list.id,
+                title: title.displayTitle,
+                url: url,
+                service: service,
+                posterURL: title.artwork,
+                tmdbID: Int64(title.id),
+                mediaType: title.kind == "movie" ? "movie" : "tv"
+            ) {
+                onNotice(CatalogNotice(text: res.duplicate ? "Already in \(list.name)" : "Added to \(list.name)"))
+            }
+        }
     }
 
     private func save(in service: StreamingService?) {

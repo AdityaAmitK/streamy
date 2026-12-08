@@ -24,6 +24,7 @@ namespace Streamy
         private readonly LibraryStore _library;
         private readonly VoiceBridgeController _voice;
         private readonly WatchPartyController _party;
+        private readonly SharedWatchlistController _sharedWatchlists;
         private readonly AdGuardEngine _adGuard = new AdGuardEngine();
 
         private CoreWebView2Environment _playerEnv;
@@ -80,6 +81,11 @@ namespace Streamy
             _library = new LibraryStore(_backend);
             _voice = new VoiceBridgeController(VoiceWebView);
             _party = new WatchPartyController(_backend, _voice);
+            _sharedWatchlists = new SharedWatchlistController(_backend);
+            _sharedWatchlists.Changed += () => Dispatcher.BeginInvoke(() =>
+            {
+                if (_activeSection == "watchlist") RenderWatchlist();
+            });
 
             _backend.SessionChanged += () => Dispatcher.Invoke(() =>
             {
@@ -96,6 +102,7 @@ namespace Streamy
                     }
                     _ = SyncAccountAsync();
                     _ = _party.RefreshSavedRoomsAsync();
+                    _ = _sharedWatchlists.RefreshListsAsync();
                     // Waits behind onboarding when the account still needs setup; HideOnboarding joins it after.
                     TryJoinPendingParty();
                 }
@@ -891,6 +898,87 @@ namespace Streamy
         {
             LibraryContent.Children.Clear();
 
+            // Unified Personal + Shared Watchlists switcher bar (zero extra sidebar tabs).
+            if (_backend.IsSignedIn || _sharedWatchlists.Watchlists.Count > 0)
+            {
+                var switcher = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
+                var personalBtn = new Button
+                {
+                    Content = "Personal  " + _library.Watchlist.Count(w => !w.IsWatched),
+                    Style = (Style)FindResource("ChipButton"),
+                    Tag = string.IsNullOrEmpty(_sharedWatchlists.SelectedWatchlistId) ? "active" : null,
+                    Margin = new Thickness(0, 0, 8, 6),
+                };
+                personalBtn.Click += async (s, e) => await _sharedWatchlists.SelectWatchlistAsync(null);
+                switcher.Children.Add(personalBtn);
+
+                foreach (var wl in _sharedWatchlists.Watchlists)
+                {
+                    var targetId = wl.Id;
+                    var prefix = wl.IsLive ? "● " : string.Empty;
+                    var wlBtn = new Button
+                    {
+                        Content = prefix + wl.Name + "  " + wl.ToWatchCount,
+                        Style = (Style)FindResource("ChipButton"),
+                        Tag = _sharedWatchlists.SelectedWatchlistId == wl.Id ? "active" : null,
+                        Margin = new Thickness(0, 0, 8, 6),
+                    };
+                    wlBtn.Click += async (s, e) => await _sharedWatchlists.SelectWatchlistAsync(targetId);
+                    switcher.Children.Add(wlBtn);
+                }
+
+                if (_backend.IsSignedIn)
+                {
+                    var newBtn = new Button
+                    {
+                        Content = "+ New Shared",
+                        Style = (Style)FindResource("ChipButton"),
+                        Margin = new Thickness(0, 0, 8, 6),
+                    };
+                    newBtn.Click += async (s, e) =>
+                    {
+                        var name = PromptSimpleInput("New Shared Watchlist", "List name (e.g. Me & Bro):");
+                        if (!string.IsNullOrWhiteSpace(name)) await _sharedWatchlists.CreateAsync(name);
+                    };
+                    switcher.Children.Add(newBtn);
+
+                    var joinBtn = new Button
+                    {
+                        Content = "Join Code",
+                        Style = (Style)FindResource("ChipButton"),
+                        Margin = new Thickness(0, 0, 8, 6),
+                    };
+                    joinBtn.Click += async (s, e) =>
+                    {
+                        var code = PromptSimpleInput("Join Shared Watchlist", "Paste 6-character code or invite link:");
+                        if (!string.IsNullOrWhiteSpace(code)) await _sharedWatchlists.JoinByCodeAsync(code);
+                    };
+                    switcher.Children.Add(joinBtn);
+                }
+                LibraryContent.Children.Add(switcher);
+            }
+
+            if (!string.IsNullOrWhiteSpace(_sharedWatchlists.LastError))
+            {
+                var errBar = new Border
+                {
+                    Background = Res("BgCard"),
+                    BorderBrush = Res("DangerBrush"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(12, 8, 12, 8),
+                    Margin = new Thickness(0, 0, 0, 12),
+                    Child = new TextBlock { Text = _sharedWatchlists.LastError, Foreground = Res("DangerBrush"), TextWrapping = TextWrapping.Wrap },
+                };
+                LibraryContent.Children.Add(errBar);
+            }
+
+            if (_sharedWatchlists.SelectedWatchlist != null)
+            {
+                RenderSharedWatchlist(_sharedWatchlists.SelectedWatchlist);
+                return;
+            }
+
             int all = _library.Watchlist.Count;
             int unwatched = _library.Watchlist.Count(w => !w.IsWatched);
             var filters = new WrapPanel { Margin = new Thickness(0, 4, 0, 14) };
@@ -919,6 +1007,200 @@ namespace Streamy
                 foreach (var w in items) wrap.Children.Add(MakeWatchlistCard(w));
                 LibraryContent.Children.Add(wrap);
             }
+        }
+
+        private void RenderSharedWatchlist(SharedWatchlistSummary list)
+        {
+            var bar = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
+            bar.Children.Add(MakeFilterButton("To watch  " + list.ToWatchCount, "unwatched"));
+            bar.Children.Add(MakeFilterButton("Watched  " + list.WatchedCount, "watched"));
+            bar.Children.Add(MakeFilterButton("All", "all"));
+
+            var shareBtn = new Button
+            {
+                Content = "Share (" + list.Code + ")",
+                Style = (Style)FindResource("ChipButton"),
+                Margin = new Thickness(8, 0, 8, 8),
+            };
+            shareBtn.Click += (s, e) =>
+            {
+                try { Clipboard.SetText(_sharedWatchlists.InviteUrl(list.Code)); } catch { }
+                shareBtn.Content = "Link Copied!";
+            };
+            bar.Children.Add(shareBtn);
+
+            var liveBtn = new Button
+            {
+                Content = list.IsLive ? "Join Live (" + list.LiveMemberCount + ")" : "Watch Together",
+                Style = (Style)FindResource("ChipButton"),
+                Tag = "active",
+                Margin = new Thickness(0, 0, 8, 8),
+            };
+            liveBtn.Click += async (s, e) =>
+            {
+                OpenPartyDrawer();
+                await _party.StartLiveWatchlistAsync(list.Id);
+            };
+            bar.Children.Add(liveBtn);
+
+            var leaveBtn = new Button
+            {
+                Content = list.IsOwner ? "Delete List" : "Leave List",
+                Style = (Style)FindResource("ChipButton"),
+                Margin = new Thickness(0, 0, 8, 8),
+            };
+            leaveBtn.Click += async (s, e) => await _sharedWatchlists.LeaveOrDeleteAsync(list);
+            bar.Children.Add(leaveBtn);
+
+            LibraryContent.Children.Add(bar);
+
+            // Always-visible inline quick-add bar (paste URL + Enter, or 1-click Paste & Add).
+            var addRow = new DockPanel { Margin = new Thickness(0, 0, 0, 14), MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left };
+            var pasteAddBtn = new Button
+            {
+                Content = "Paste & Add",
+                Style = (Style)FindResource("ChipButton"),
+                Margin = new Thickness(8, 0, 0, 0),
+            };
+            DockPanel.SetDock(pasteAddBtn, Dock.Right);
+            var addSubmitBtn = new Button
+            {
+                Content = "+ Add",
+                Style = (Style)FindResource("ChipButton"),
+                Tag = "active",
+                Margin = new Thickness(8, 0, 0, 0),
+            };
+            DockPanel.SetDock(addSubmitBtn, Dock.Right);
+            var urlBox = new TextBox
+            {
+                Width = 420,
+                Padding = new Thickness(10, 6, 10, 6),
+                Background = Res("BgInput"),
+                Foreground = Res("TextPrimary"),
+                BorderBrush = Res("BorderStrong"),
+                CaretBrush = Res("TextPrimary"),
+                ToolTip = "Paste a YouTube, Netflix, Prime, or any video link and press Enter",
+            };
+            async Task SubmitQuickUrl(string raw)
+            {
+                var u = (raw ?? string.Empty).Trim();
+                if (string.IsNullOrWhiteSpace(u)) return;
+                if (!u.Contains("://")) u = "https://" + u;
+                var src = Routes.FindSource(u);
+                urlBox.Text = string.Empty;
+                await _sharedWatchlists.AddItemAsync(list.Id, string.Empty, u, src?.Id, null);
+            }
+            addSubmitBtn.Click += async (s, e) => await SubmitQuickUrl(urlBox.Text);
+            pasteAddBtn.Click += async (s, e) =>
+            {
+                try
+                {
+                    if (Clipboard.ContainsText()) await SubmitQuickUrl(Clipboard.GetText());
+                }
+                catch { }
+            };
+            urlBox.KeyDown += async (s, e) =>
+            {
+                if (e.Key == Key.Enter)
+                {
+                    e.Handled = true;
+                    await SubmitQuickUrl(urlBox.Text);
+                }
+            };
+            addRow.Children.Add(pasteAddBtn);
+            addRow.Children.Add(addSubmitBtn);
+            addRow.Children.Add(urlBox);
+            LibraryContent.Children.Add(addRow);
+
+            var items = _sharedWatchlists.GetItems(list.Id, _watchlistFilter);
+            if (items.Count == 0)
+            {
+                LibraryContent.Children.Add(MakeEmptyState("",
+                    _watchlistFilter == "watched" ? "Nothing watched yet" : "No videos queued yet",
+                    _watchlistFilter == "watched"
+                        ? "Videos you finish together automatically appear here."
+                        : "Share code " + list.Code + " or click + Add Link to start queueing videos together."));
+                return;
+            }
+            var wrap = new WrapPanel();
+            foreach (var item in items)
+            {
+                var src = Routes.FindSourceById(item.Service) ?? Routes.FindSource(item.MediaUrl);
+                var sub = (src?.Name ?? item.Service ?? "Video") + (item.IsWatched ? "  ·  Watched" : "  ·  " + item.AddedByName);
+                var card = MakePosterCardBase(DisplayTitle(item.Title), sub, item.PosterUrl, 0, src?.Id ?? item.Service);
+                card.Click += async (s, e) =>
+                {
+                    OpenPartyDrawer();
+                    await _party.StartLiveWatchlistAsync(list.Id, item.Id);
+                };
+                if (item.IsWatched && card.Content is StackPanel st && st.Children.Count > 0) st.Children[0].Opacity = 0.6;
+
+                var menu = new ContextMenu();
+                var watchTogether = new MenuItem { Header = "Watch Together" };
+                watchTogether.Click += async (s, e) => { OpenPartyDrawer(); await _party.StartLiveWatchlistAsync(list.Id, item.Id); };
+                menu.Items.Add(watchTogether);
+
+                var openSolo = new MenuItem { Header = "Open Solo" };
+                openSolo.Click += (s, e) => OpenStreamingUrl(item.MediaUrl);
+                menu.Items.Add(openSolo);
+
+                if (!item.IsWatched)
+                {
+                    var top = new MenuItem { Header = "Move to Top" };
+                    top.Click += async (s, e) => await _sharedWatchlists.MoveToTopAsync(list.Id, item.Id);
+                    menu.Items.Add(top);
+                }
+
+                var toggle = new MenuItem { Header = item.IsWatched ? "Mark as To Watch" : "Mark as Watched" };
+                toggle.Click += async (s, e) => await _sharedWatchlists.SetWatchedAsync(list.Id, item.Id, !item.IsWatched);
+                menu.Items.Add(toggle);
+
+                menu.Items.Add(new Separator());
+                var rem = new MenuItem { Header = "Remove from List", Foreground = Res("DangerBrush") };
+                rem.Click += async (s, e) => await _sharedWatchlists.RemoveItemAsync(list.Id, item.Id);
+                menu.Items.Add(rem);
+
+                card.ContextMenu = menu;
+                wrap.Children.Add(card);
+            }
+            LibraryContent.Children.Add(wrap);
+        }
+
+        private string PromptSimpleInput(string title, string prompt)
+        {
+            var dlg = new Window
+            {
+                Title = title,
+                Width = 420,
+                Height = 175,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Owner = this,
+                ResizeMode = ResizeMode.NoResize,
+                Background = Res("BgCard"),
+                Foreground = Res("TextPrimary"),
+            };
+            var root = new StackPanel { Margin = new Thickness(16) };
+            root.Children.Add(new TextBlock { Text = prompt, Foreground = Res("TextPrimary"), Margin = new Thickness(0, 0, 0, 8) });
+            var box = new TextBox
+            {
+                Margin = new Thickness(0, 0, 0, 14),
+                Padding = new Thickness(8, 6, 8, 6),
+                Background = Res("BgInput"),
+                Foreground = Res("TextPrimary"),
+                BorderBrush = Res("BorderStrong"),
+                CaretBrush = Res("TextPrimary"),
+            };
+            root.Children.Add(box);
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            var ok = new Button { Content = "OK", IsDefault = true, Style = (Style)FindResource("ChipButton"), Tag = "active", Padding = new Thickness(16, 6, 16, 6), Margin = new Thickness(8, 0, 0, 0) };
+            var cancel = new Button { Content = "Cancel", IsCancel = true, Style = (Style)FindResource("ChipButton"), Padding = new Thickness(14, 6, 14, 6) };
+            ok.Click += (s, e) => { dlg.DialogResult = true; dlg.Close(); };
+            btns.Children.Add(cancel);
+            btns.Children.Add(ok);
+            root.Children.Add(btns);
+            dlg.Content = root;
+            box.Focus();
+            return dlg.ShowDialog() == true ? box.Text : null;
         }
 
         private Button MakeFilterButton(string label, string key)
@@ -1349,6 +1631,19 @@ namespace Streamy
                     await _party.CreatePartyAsync(item.Title, item.Url, item.Service, 0, false, item.Title);
                 };
                 menu.Items.Add(partyItem);
+            }
+
+            if (_sharedWatchlists.Watchlists.Count > 0)
+            {
+                var copyShared = new MenuItem { Header = "Copy to Shared Watchlist" };
+                foreach (var wl in _sharedWatchlists.Watchlists)
+                {
+                    var wlId = wl.Id;
+                    var mi = new MenuItem { Header = wl.Name };
+                    mi.Click += async (s, e) => await _sharedWatchlists.AddItemAsync(wlId, item.Title, item.Url, item.Service, item.Artwork);
+                    copyShared.Items.Add(mi);
+                }
+                menu.Items.Add(copyShared);
             }
 
             var toggleWatched = new MenuItem { Header = item.IsWatched ? "Mark as unwatched" : "Mark as watched" };
@@ -2211,9 +2506,26 @@ namespace Streamy
                     };
 
                     var sep = core.Environment.CreateContextMenuItem(string.Empty, null, CoreWebView2ContextMenuItemKind.Separator);
-                    e.MenuItems.Insert(0, saveItem);
-                    e.MenuItems.Insert(1, partyItem);
-                    e.MenuItems.Insert(2, sep);
+                    int insertIdx = 0;
+                    e.MenuItems.Insert(insertIdx++, saveItem);
+                    foreach (var wl in _sharedWatchlists.Watchlists.Take(4))
+                    {
+                        var targetWlId = wl.Id;
+                        var sharedItem = core.Environment.CreateContextMenuItem(
+                            "Add to " + wl.Name,
+                            null,
+                            CoreWebView2ContextMenuItemKind.Command);
+                        sharedItem.CustomItemSelected += (sender2, args2) =>
+                        {
+                            Dispatcher.Invoke(async () =>
+                            {
+                                await _sharedWatchlists.AddItemAsync(targetWlId, saveTitle, targetUrl, src.Id, artwork);
+                            });
+                        };
+                        e.MenuItems.Insert(insertIdx++, sharedItem);
+                    }
+                    e.MenuItems.Insert(insertIdx++, partyItem);
+                    e.MenuItems.Insert(insertIdx++, sep);
                 };
 
                 core.PermissionRequested += (s, e) =>

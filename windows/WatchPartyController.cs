@@ -471,6 +471,41 @@ namespace Streamy
             }
         }
 
+        public async Task<bool> StartLiveWatchlistAsync(string watchlistId, string itemId = null)
+        {
+            if (!_backend.IsSignedIn) { Error = "Sign in first to start a Watch Party."; StateChanged?.Invoke(); return false; }
+            if (string.IsNullOrWhiteSpace(watchlistId)) return false;
+            Error = null;
+            try
+            {
+                var displayName = _backend.CurrentUser?.Name ?? _backend.CurrentUser?.Email ?? "Windows";
+                var args = new Dictionary<string, object>
+                {
+                    ["watchlistId"] = watchlistId,
+                    ["peerId"] = _backend.DeviceId,
+                    ["displayName"] = displayName,
+                    ["platform"] = "windows",
+                };
+                if (!string.IsNullOrWhiteSpace(itemId)) args["itemId"] = itemId;
+                var res = await _backend.RpcAsync("watchlist:startLive", args);
+                Code = res.GetProperty("code").GetString();
+                StateVersion = 0;
+                _lastAppliedVersion = 0;
+                _lastAdvancedQueueItemId = null;
+                _pendingApply = true;
+                StartLiveSession();
+                _ = RefreshSavedRoomsAsync();
+                StateChanged?.Invoke();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Error = ex.Message;
+                StateChanged?.Invoke();
+                return false;
+            }
+        }
+
         public async Task<bool> JoinPartyAsync(string rawCode)
         {
             if (!_backend.IsSignedIn) { Error = "Sign in first to join a Watch Party."; StateChanged?.Invoke(); return false; }

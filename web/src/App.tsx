@@ -19,12 +19,14 @@ import { NativeAuth } from "./views/NativeAuth";
 import { PartyDownload } from "./views/PartyDownload";
 import { Search } from "./views/Search";
 import { Settings } from "./views/Settings";
+import { SharedListInvite } from "./views/SharedListInvite";
 import { Title } from "./views/Title";
 
 const routes: [string, () => ReactNode][] = [
   ["/", () => <Home />],
   ["/search", () => <Search />],
   ["/watchlist", () => <Watchlist />],
+  ["/list/:code", () => <SharedListInvite />],
   ["/history", () => <History />],
   ["/title/:mediaType/:id", () => <Title />],
   ["/party", () => <PartyDownload />],

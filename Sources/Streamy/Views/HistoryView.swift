@@ -193,6 +193,23 @@ struct HistoryView: View {
             _ = favorites.add(title: item.displayTitle, service: item.service, url: item.url, artwork: item.artwork)
         }
         .disabled(favorites.contains(url: item.url))
+        if !SharedWatchlistStore.shared.watchlists.isEmpty {
+            Menu("Add to Shared Watchlist", systemImage: "person.2") {
+                ForEach(SharedWatchlistStore.shared.watchlists.prefix(8)) { list in
+                    Button(list.name) {
+                        Task {
+                            _ = await SharedWatchlistStore.shared.addItem(
+                                watchlistID: list.id,
+                                title: item.displayTitle,
+                                url: item.url,
+                                service: item.service,
+                                posterURL: item.artwork
+                            )
+                        }
+                    }
+                }
+            }
+        }
         Button("Copy Link", systemImage: "doc.on.doc") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(item.url.absoluteString, forType: .string)

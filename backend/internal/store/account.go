@@ -337,6 +337,8 @@ func (s *Store) DeleteAccount(ctx context.Context, subject string) error {
 		"DELETE FROM watch_party_members WHERE json_extract(data,'$.subject')=?",
 		"DELETE FROM watch_party_queue WHERE json_extract(data,'$.addedBySubject')=?",
 		"DELETE FROM watch_party_saved_rooms WHERE subject=?",
+		"DELETE FROM watchlist_members WHERE subject=?",
+		"UPDATE watchlists SET deleted_at=strftime('%s','now')*1000 WHERE deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM watchlist_members wm WHERE wm.watchlist_id=watchlists.id)",
 		"DELETE FROM play_requests WHERE subject=?",
 		"DELETE FROM devices WHERE subject=?",
 		"DELETE FROM sync_items WHERE subject=?",

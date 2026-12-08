@@ -1,43 +1,142 @@
 import UIKit
 import UniformTypeIdentifiers
 
-/// Share → Streamy from YouTube (or Safari on a YouTube page) saves the video to the account's watchlist directly, so
-/// it appears in Streamy on every device without opening the app. Items match the app's WatchlistItem sync format.
+/// Share → Streamy from YouTube, Safari, or any streaming app saves directly to your Personal Watchlist
+/// or any Shared Watchlist in 1 tap — without opening the main app.
 final class ShareViewController: UIViewController {
-    private let label = UILabel()
+    private let stack = UIStackView()
+    private let titleLabel = UILabel()
+    private let statusLabel = UILabel()
+    private let buttonsStack = UIStackView()
+
+    private var pendingVideo: SharedLink?
+    private var pendingDetails: (title: String, artwork: URL?)?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        label.text = "Saving to Streamy…"
-        label.font = .preferredFont(forTextStyle: .headline)
-        label.textAlignment = .center
-        label.numberOfLines = 0
-        label.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(label)
+
+        stack.axis = .vertical
+        stack.spacing = 14
+        stack.alignment = .fill
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        titleLabel.text = "Save to Streamy"
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.textAlignment = .center
+        titleLabel.numberOfLines = 2
+
+        statusLabel.text = "Loading…"
+        statusLabel.font = .preferredFont(forTextStyle: .subheadline)
+        statusLabel.textColor = .secondaryLabel
+        statusLabel.textAlignment = .center
+        statusLabel.numberOfLines = 0
+
+        buttonsStack.axis = .vertical
+        buttonsStack.spacing = 10
+
+        stack.addArrangedSubview(titleLabel)
+        stack.addArrangedSubview(statusLabel)
+        stack.addArrangedSubview(buttonsStack)
+        view.addSubview(stack)
+
         NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            label.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
+            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
         ])
-        Task { await save() }
+
+        Task { await prepare() }
     }
 
-    private func save() async {
-        let message: String
+    private func prepare() async {
         do {
-            guard let shared = await sharedURL(), let video = SharedVideo(shared) else {
-                throw ShareError("Share a YouTube video to save it to Streamy.")
+            guard let shared = await sharedURL(), let link = SharedLink(shared) else {
+                throw ShareError("Share a video link to save it to Streamy.")
             }
-            let details = await video.details()
-            try await video.saveToWatchlist(title: details.title, artwork: details.artwork)
-            message = "Saved to your Streamy watchlist\n\(details.title)"
+            pendingVideo = link
+            async let detailsTask = link.details()
+            async let listsTask = fetchSharedWatchlists()
+            let (details, lists) = await (detailsTask, listsTask)
+            pendingDetails = details
+            titleLabel.text = details.title
+
+            if lists.isEmpty {
+                statusLabel.text = "Saving to Personal Watchlist…"
+                try await link.saveToPersonalWatchlist(title: details.title, artwork: details.artwork)
+                finish(message: "Saved to Personal Watchlist")
+            } else {
+                statusLabel.text = "Choose a watchlist"
+                addDestinationButton(title: "Personal Watchlist", subtitle: "Private", isPrimary: true) { [weak self] in
+                    await self?.savePersonal()
+                }
+                for list in lists.prefix(6) {
+                    addDestinationButton(title: list.name, subtitle: "Shared · \(list.toWatchCount) to watch", isPrimary: false) { [weak self] in
+                        await self?.saveShared(list)
+                    }
+                }
+            }
         } catch {
-            message = (error as? ShareError)?.message ?? "Couldn't save: \(error.localizedDescription)"
+            finish(message: (error as? ShareError)?.message ?? "Couldn't save: \(error.localizedDescription)")
         }
-        label.text = message
-        try? await Task.sleep(for: .seconds(1.2))
-        extensionContext?.completeRequest(returningItems: nil)
+    }
+
+    private func addDestinationButton(title: String, subtitle: String, isPrimary: Bool, action: @escaping @MainActor () async -> Void) {
+        var config = isPrimary ? UIButton.Configuration.filled() : UIButton.Configuration.tinted()
+        config.title = title
+        config.subtitle = subtitle
+        config.cornerStyle = .medium
+        config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
+        let btn = UIButton(configuration: config, primaryAction: UIAction { _ in
+            Task { @MainActor in
+                self.buttonsStack.isHidden = true
+                self.statusLabel.text = "Saving to \(title)…"
+                await action()
+            }
+        })
+        buttonsStack.addArrangedSubview(btn)
+    }
+
+    private func savePersonal() async {
+        guard let link = pendingVideo, let details = pendingDetails else { return }
+        do {
+            try await link.saveToPersonalWatchlist(title: details.title, artwork: details.artwork)
+            finish(message: "Saved to Personal Watchlist")
+        } catch {
+            finish(message: (error as? ShareError)?.message ?? "Couldn't save: \(error.localizedDescription)")
+        }
+    }
+
+    private func saveShared(_ list: ShareWatchlistInfo) async {
+        guard let link = pendingVideo, let details = pendingDetails else { return }
+        do {
+            let duplicate = try await link.saveToSharedWatchlist(watchlistId: list.id, title: details.title, artwork: details.artwork)
+            finish(message: duplicate ? "Already in \(list.name)" : "Added to \(list.name)")
+        } catch {
+            finish(message: (error as? ShareError)?.message ?? "Couldn't save: \(error.localizedDescription)")
+        }
+    }
+
+    private func finish(message: String) {
+        buttonsStack.isHidden = true
+        statusLabel.text = message
+        Task {
+            try? await Task.sleep(for: .seconds(1.0))
+            extensionContext?.completeRequest(returningItems: nil)
+        }
+    }
+
+    private func fetchSharedWatchlists() async -> [ShareWatchlistInfo] {
+        guard let api = StreamyRelay.apiURL, let token = await StreamyAccount.shared.validAccessToken() else { return [] }
+        var request = URLRequest(url: api.appendingPathComponent("v1/rpc"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["fn": "watchlist:list", "args": [:]])
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return [] }
+        struct Envelope: Decodable { let value: [ShareWatchlistInfo] }
+        return (try? JSONDecoder().decode(Envelope.self, from: data).value) ?? []
     }
 
     /// The first web link in the shared items, or one inside shared text (YouTube shares "title + link" as text).
@@ -57,60 +156,98 @@ final class ShareViewController: UIViewController {
 
 private struct ShareError: Error { let message: String; init(_ message: String) { self.message = message } }
 
-/// A YouTube video link in the canonical form Streamy stores (https://www.youtube.com/watch?v=ID).
-private struct SharedVideo {
+private struct ShareWatchlistInfo: Decodable {
+    let id: String
+    let name: String
+    let toWatchCount: Int
+}
+
+private struct SharedLink {
     let url: URL
+    let service: String
 
     init?(_ shared: URL) {
-        guard let components = URLComponents(url: shared, resolvingAgainstBaseURL: false) else { return nil }
-        let host = components.host?.lowercased() ?? ""
+        guard let components = URLComponents(url: shared, resolvingAgainstBaseURL: false),
+              let host = components.host?.lowercased(), !host.isEmpty else { return nil }
         let parts = components.path.split(separator: "/").map(String.init)
-        let id: String?
-        if host == "youtu.be" { id = parts.first }
-        else if host == "youtube.com" || host.hasSuffix(".youtube.com") {
-            if parts.count == 2, ["shorts", "live", "embed"].contains(parts[0]) { id = parts[1] }
+        if host == "youtu.be" || host == "youtube.com" || host.hasSuffix(".youtube.com") {
+            let id: String?
+            if host == "youtu.be" { id = parts.first }
+            else if parts.count == 2, ["shorts", "live", "embed"].contains(parts[0]) { id = parts[1] }
             else { id = components.queryItems?.first { $0.name == "v" }?.value }
-        } else { id = nil }
-        guard let id, !id.isEmpty, let url = URL(string: "https://www.youtube.com/watch?v=\(id)") else { return nil }
-        self.url = url
+            guard let id, !id.isEmpty, let canonical = URL(string: "https://www.youtube.com/watch?v=\(id)") else { return nil }
+            self.url = canonical
+            self.service = "youtube"
+            return
+        }
+        self.url = shared
+        if host.contains("netflix.com") { self.service = "netflix" }
+        else if host.contains("primevideo.com") || host.contains("amazon.") { self.service = "primevideo" }
+        else if host.contains("hotstar.com") { self.service = "jiohotstar" }
+        else if host.contains("sonyliv.com") { self.service = "sonyliv" }
+        else if host.contains("zee5.com") { self.service = "zee5" }
+        else if host.contains("fancode.com") { self.service = "fancode" }
+        else { self.service = "youtube" }
     }
 
-    /// Title and thumbnail from YouTube's public oEmbed endpoint; the link itself if that fails.
     func details() async -> (title: String, artwork: URL?) {
-        struct OEmbed: Decodable { let title: String; let thumbnail_url: String? }
-        var components = URLComponents(string: "https://www.youtube.com/oembed")!
-        components.queryItems = [URLQueryItem(name: "url", value: url.absoluteString), URLQueryItem(name: "format", value: "json")]
-        guard let request = components.url, let (data, _) = try? await URLSession.shared.data(from: request),
-              let embed = try? JSONDecoder().decode(OEmbed.self, from: data) else { return ("YouTube video", nil) }
-        return (embed.title, embed.thumbnail_url.flatMap(URL.init(string:)))
+        if service == "youtube" {
+            struct OEmbed: Decodable { let title: String; let thumbnail_url: String? }
+            var components = URLComponents(string: "https://www.youtube.com/oembed")!
+            components.queryItems = [URLQueryItem(name: "url", value: url.absoluteString), URLQueryItem(name: "format", value: "json")]
+            if let request = components.url, let (data, _) = try? await URLSession.shared.data(from: request),
+               let embed = try? JSONDecoder().decode(OEmbed.self, from: data) {
+                return (embed.title, embed.thumbnail_url.flatMap(URL.init(string:)))
+            }
+            return ("YouTube video", nil)
+        }
+        return (url.host ?? "Shared video", nil)
     }
 
-    func saveToWatchlist(title: String, artwork: URL?) async throws {
+    func saveToPersonalWatchlist(title: String, artwork: URL?) async throws {
         let id = UUID()
         let now = Date()
-        // Same fields and date format as FavoriteItem in the app, so the synced item decodes there unchanged.
         let formatter = ISO8601DateFormatter()
-        var item: [String: Any] = ["id": id.uuidString, "title": title, "service": "youtube", "url": url.absoluteString,
+        var item: [String: Any] = ["id": id.uuidString, "title": title, "service": service, "url": url.absoluteString,
                                    "dateAdded": formatter.string(from: now), "modifiedAt": formatter.string(from: now)]
         if let artwork { item["artwork"] = artwork.absoluteString }
         let payload = try JSONSerialization.data(withJSONObject: item, options: [.sortedKeys])
+        let edit: [String: Any] = ["type": "WatchlistItem", "itemId": id.uuidString, "data": String(decoding: payload, as: UTF8.self),
+                                   "deleted": false, "modified": now.timeIntervalSince1970 * 1000]
+        _ = try await postRPC(fn: "sync:push", args: ["items": [edit]])
+    }
 
-        // The app's own session, shared through the keychain.
+    func saveToSharedWatchlist(watchlistId: String, title: String, artwork: URL?) async throws -> Bool {
+        var args: [String: Any] = [
+            "watchlistId": watchlistId,
+            "title": title,
+            "mediaUrl": url.absoluteString,
+            "service": service,
+        ]
+        if let artwork { args["posterUrl"] = artwork.absoluteString }
+        let data = try await postRPC(fn: "watchlist:addItem", args: args)
+        struct Reply: Decodable {
+            struct Val: Decodable { let duplicate: Bool }
+            let value: Val
+        }
+        return (try? JSONDecoder().decode(Reply.self, from: data).value.duplicate) ?? false
+    }
+
+    private func postRPC(fn: String, args: [String: Any]) async throws -> Data {
         guard let api = StreamyRelay.apiURL, let token = await StreamyAccount.shared.validAccessToken() else {
             throw ShareError("Open Streamy and sign in first.")
         }
-        let edit: [String: Any] = ["type": "WatchlistItem", "itemId": id.uuidString, "data": String(decoding: payload, as: UTF8.self),
-                                   "deleted": false, "modified": now.timeIntervalSince1970 * 1000]
         var request = URLRequest(url: api.appendingPathComponent("v1/rpc"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["fn": "sync:push", "args": ["items": [edit]]])
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["fn": fn, "args": args])
         struct Failure: Decodable { let error: String }
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            throw ShareError((try? JSONDecoder().decode(Failure.self, from: data))?.error ?? "Couldn't save to your watchlist.")
+            throw ShareError((try? JSONDecoder().decode(Failure.self, from: data))?.error ?? "Couldn't save to Streamy.")
         }
+        return data
     }
 }

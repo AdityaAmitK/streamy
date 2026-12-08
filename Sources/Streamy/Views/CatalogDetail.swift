@@ -155,7 +155,8 @@ struct CatalogDetail: View {
     @ViewBuilder
     private func watchPartyControl(defaultService: StreamingService) -> some View {
         let wp = WatchPartyStore.shared
-        if wp.isInParty || !wp.savedRooms.isEmpty {
+        let shared = SharedWatchlistStore.shared
+        if wp.isInParty || !shared.watchlists.isEmpty || !wp.savedRooms.isEmpty {
             Menu {
                 if let active = wp.party, active.isActive {
                     Button {
@@ -170,13 +171,12 @@ struct CatalogDetail: View {
                     }
                     Divider()
                 }
-                let otherRooms = wp.savedRooms.filter { $0.code != wp.party?.code }
-                if !otherRooms.isEmpty {
-                    ForEach(otherRooms.prefix(6)) { room in
+                if !shared.watchlists.isEmpty {
+                    ForEach(shared.watchlists.prefix(8)) { list in
                         Button {
-                            queueInWatchParty(code: room.code, on: defaultService, playNow: false)
+                            addToSharedWatchlist(list, on: defaultService)
                         } label: {
-                            Label("Add to \(room.name)", systemImage: "plus.rectangle.on.rectangle")
+                            Label("Add to \(list.name)", systemImage: "person.2")
                         }
                     }
                     Divider()
@@ -187,17 +187,33 @@ struct CatalogDetail: View {
                     Label("New Watch Party", systemImage: "person.2.wave.2.fill")
                 }
             } label: {
-                Label(wp.isInParty ? "Add to Party" : "Watch Party",
+                Label(wp.isInParty ? "Add to Party" : "Watch Together",
                       systemImage: "person.2.wave.2.fill")
             }
             .controlSize(.large)
-            .help("Add this title to a Watch Party queue or start a new room")
+            .help("Add to a Shared Watchlist or start a Watch Party")
         } else {
             Button { startWatchParty(on: defaultService) } label: {
                 Label("Watch Party", systemImage: "person.2.wave.2.fill")
             }
             .controlSize(.large)
             .help("Watch this title together with synced playback, chat, and voice")
+        }
+    }
+
+    private func addToSharedWatchlist(_ list: SharedWatchlistSummary, on service: StreamingService) {
+        let exact = exactLink(for: service)
+        let targetURL = exact?.url ?? service.searchURL(for: title.displayTitle)
+        Task {
+            _ = await SharedWatchlistStore.shared.addItem(
+                watchlistID: list.id,
+                title: title.displayTitle,
+                url: targetURL,
+                service: service,
+                posterURL: title.artwork,
+                tmdbID: Int64(title.id),
+                mediaType: title.kind == "movie" ? "movie" : "tv"
+            )
         }
     }
 
@@ -265,17 +281,33 @@ struct CatalogDetail: View {
 
     private var watchlistMenu: some View {
         let saved = favorites.items.contains { $0.title == title.displayTitle }
+        let shared = SharedWatchlistStore.shared.watchlists
+        let defaultSvc = watchSources.first?.service ?? store.services.first ?? .youtube
         return Menu {
-            ForEach(watchSources, id: \.service) { entry in
-                Button(entry.service.displayName) { save(in: entry.service) }
+            if !shared.isEmpty {
+                Section("Shared Watchlists") {
+                    ForEach(shared.prefix(8)) { list in
+                        Button {
+                            addToSharedWatchlist(list, on: defaultSvc)
+                            notice = CatalogNotice(text: "Added to \(list.name)")
+                        } label: {
+                            Label(list.name, systemImage: "person.2")
+                        }
+                    }
+                }
             }
-            if !watchSources.isEmpty { Divider() }
-            Menu("Other Source") {
-                ForEach(store.services) { service in Button(service.displayName) { save(in: service) } }
+            Section("Personal Watchlist") {
+                ForEach(watchSources, id: \.service) { entry in
+                    Button(entry.service.displayName) { save(in: entry.service) }
+                }
+                if !watchSources.isEmpty { Divider() }
+                Menu("Other Source") {
+                    ForEach(store.services) { service in Button(service.displayName) { save(in: service) } }
+                }
             }
         } label: { Label(saved ? "Saved" : "Save", systemImage: saved ? "bookmark.fill" : "bookmark") }
         .menuIndicator(.hidden).fixedSize().controlSize(.large)
-        .help(saved ? "In your watchlist" : "Save to Watchlist")
+        .help(saved ? "In your watchlist" : "Save to Personal or Shared Watchlist")
         .accessibilityLabel("Save to Watchlist")
     }
 

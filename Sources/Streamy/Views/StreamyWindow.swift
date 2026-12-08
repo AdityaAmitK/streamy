@@ -140,6 +140,19 @@ struct StreamyWindow: View {
             .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
             .onOpenURL { url in
                 if WatchPartyStore.shared.handleDeepLink(url) { return }
+                if url.scheme == "streamy", url.host == "list",
+                   let code = url.pathComponents.dropFirst().first, code.count == 6 {
+                    store.showWatchlist()
+                    Task { _ = await SharedWatchlistStore.shared.joinByCode(code) }
+                    return
+                }
+                if url.host == "streamy.adityakinjawadekar.com",
+                   url.pathComponents.count >= 3, url.pathComponents[1] == "list",
+                   url.pathComponents[2].count == 6 {
+                    store.showWatchlist()
+                    Task { _ = await SharedWatchlistStore.shared.joinByCode(url.pathComponents[2]) }
+                    return
+                }
                 guard let service = LinkHandoff.service(for: url, in: store.services) else { return }
                 store.open(url, in: service)
             }

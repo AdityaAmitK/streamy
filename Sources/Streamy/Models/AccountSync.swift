@@ -153,6 +153,7 @@ final class AccountSync {
         #if os(macOS)
         WatchPartyStore.shared.startSavedRoomsSubscription()
         #endif
+        SharedWatchlistStore.shared.start()
         for action in onConnected { action() }
     }
 
@@ -160,6 +161,7 @@ final class AccountSync {
     /// stays behind for the next person or a later "Sign Up Later".
     func wipeLocalData() {
         SyncChanges.handler = nil
+        SharedWatchlistStore.shared.stop()
         for source in sources.values { source.resetSynced() }
         SyncChanges.discardWaiting()
         let defaults = UserDefaults.standard
@@ -171,6 +173,7 @@ final class AccountSync {
         #if os(macOS)
         await WatchPartyStore.shared.leaveParty()
         #endif
+        SharedWatchlistStore.shared.stop()
         await pushNow()
         await DeviceDirectory.shared.unregister()
     }
