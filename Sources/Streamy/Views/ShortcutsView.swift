@@ -9,7 +9,7 @@ struct ShortcutsView: View {
                         ("⌘1 – ⌘9", "Open a source, in sidebar order"), ("⌘S", "Show or hide the sidebar"), ("⌘N", "New window")]),
         ("On a Page", [("⌘[  ⌘]", "Back and forward"), ("⌘R", "Reload"), ("⇧⌘R", "Reload ignoring cache"), ("⌘D", "Save the page to your Watchlist"), ("⇧⌘C", "Copy link"),
                        ("Right-click", "Playback, modes, and more for the video")]),
-        ("Watching", [("⌥⌘P", "Play or pause"), ("⌥⌘←  ⌥⌘→", "Back or forward 10 seconds"), ("⇧⌘F", "Viewing mode: hide the sidebar"),
+        ("Watching", [("⌥⌘P", "Play or pause"), ("⌥⌘←  ⌥⌘→", "Back or forward 10 seconds"), ("⇧<  ⇧>", "Slow down or speed up the video"),("⇧⌘F", "Viewing mode: hide the sidebar"),
                       ("⌥⌘F", "Full-screen video"), ("⌥⌘B", "Keep playing in the background"), ("⌥⌘L", "Jump to live")]),
     ]
 
