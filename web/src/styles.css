@@ -629,12 +629,28 @@ button.provider:hover { background: var(--surface-2); }
 
 .download-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; max-width: 900px; }
 @media (max-width: 860px) { .download-hero { grid-template-columns: minmax(0, 1fr); } }
-.download-card { border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 0.5px var(--line); padding: 20px; display: grid; gap: 10px; align-content: start; }
+.download-card { border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 0.5px var(--line); padding: 20px; display: flex; flex-direction: column; gap: 10px; }
+/* The action row and fine print sit at the bottom, so buttons line up across cards of uneven length. */
+.download-card > .row { margin-top: auto; padding-top: 4px; }
+.download-card .icon { flex: none; }
 .download-card .icon { width: 64px; height: 64px; border-radius: 14px; }
 .download-card h2 { font-size: 17px; font-weight: 700; }
 .download-card p { color: var(--ink-2); font-size: 13px; }
 .download-card .fine { color: var(--muted); font-size: 11px; }
 .download-card ul { margin: 0; padding-left: 18px; color: var(--ink-2); display: grid; gap: 4px; font-size: 13px; }
+
+/* Download page: three platform cards in one row (never 2 + 1), stacked when the column is narrow. */
+.download-page { container-type: inline-size; display: grid; gap: 20px; max-width: 1080px; }
+.download-page .download-hero { max-width: none; grid-template-columns: minmax(0, 1fr); }
+.download-oss-copy { display: grid; gap: 10px; }
+@container (min-width: 840px) {
+  .download-page .download-hero { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (min-width: 640px) {
+  .download-card.oss { flex-direction: row; align-items: center; gap: 16px; }
+  .download-card.oss .download-oss-copy { flex: 1; min-width: 0; gap: 4px; }
+  .download-card.oss > .row { margin-top: 0; padding-top: 0; }
+}
 
 .foot { margin-top: 48px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; display: grid; gap: 4px; max-width: 900px; }
 
