@@ -143,6 +143,11 @@ export function Shell({ children }: { children: ReactNode }) {
             Streamy
           </Link>
           <div className="row" style={{ gap: 4 }}>
+            {!isDesktopApp && (
+              <Link to="/download" className="btn ghost icon" aria-label="Download Streamy">
+                <Download />
+              </Link>
+            )}
             <button className="btn ghost icon" onClick={toggleTheme} aria-label="Toggle appearance">
               {mode === "dark" ? <Sun /> : <Moon />}
             </button>

@@ -74,21 +74,25 @@ export function Download() {
           <p>The Mac and Windows apps play every streaming service in one window, track your progress, and host synced Watch Parties with voice chat. The iPhone and iPad app keeps your library with you.</p>
         </div>
       </div>
-      <div className="download-hero">
-        {cards}
-      </div>
-      <section className="download-card" style={{ marginTop: 20, maxWidth: 680 }} aria-labelledby="oss-title">
-        <span className="icon" style={{ display: "grid", placeItems: "center", background: "var(--surface-2)" }}>
-          <Code2 size={30} />
-        </span>
-        <h2 id="oss-title">Open Source</h2>
-        <p>Streamy is free and open source under the MIT License — native SwiftUI on macOS/iOS, native WPF on Windows, and a single-binary Go backend.</p>
-        <div className="row wrap">
-          <a className="btn lg" href="https://github.com/AdityaAmitK/streamy" target="_blank" rel="noopener noreferrer">
-            View on GitHub
-          </a>
+      <div className="download-page">
+        <div className="download-hero">
+          {cards}
         </div>
-      </section>
+        <section className="download-card oss" aria-labelledby="oss-title">
+          <span className="icon" style={{ display: "grid", placeItems: "center", background: "var(--surface-2)" }}>
+            <Code2 size={30} />
+          </span>
+          <div className="download-oss-copy">
+            <h2 id="oss-title">Open Source</h2>
+            <p>Streamy is free and open source under the MIT License — native SwiftUI on macOS/iOS, native WPF on Windows, and a single-binary Go backend.</p>
+          </div>
+          <div className="row wrap">
+            <a className="btn lg" href="https://github.com/AdityaAmitK/streamy" target="_blank" rel="noopener noreferrer">
+              View on GitHub
+            </a>
+          </div>
+        </section>
+      </div>
     </>
   );
 }
