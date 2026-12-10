@@ -602,6 +602,54 @@ enum VideoScript {
         }, true);
       }
 
+      // ⇧> and ⇧< step the playback speed by 0.25× on every source. The keys reach whichever frame has focus, so a frame
+      // without the video passes the step down to its child frames, where the player usually lives.
+      let speedBadge = null;
+      let speedBadgeTimer = 0;
+      function showSpeed(rate) {
+        if (!speedBadge) {
+          speedBadge = document.createElement('div');
+          Object.assign(speedBadge.style, {
+            position: 'fixed', top: '12%', left: '50%', transform: 'translateX(-50%)', zIndex: '2147483647',
+            padding: '8px 16px', borderRadius: '10px', background: 'rgba(0, 0, 0, 0.72)', color: '#fff',
+            font: '600 20px -apple-system, BlinkMacSystemFont, sans-serif', pointerEvents: 'none', transition: 'opacity 0.2s',
+          });
+        }
+        const host = document.fullscreenElement && !(document.fullscreenElement instanceof HTMLVideoElement)
+          ? document.fullscreenElement : document.documentElement;
+        if (speedBadge.parentNode !== host) host.appendChild(speedBadge);
+        speedBadge.textContent = `${rate}×`;
+        speedBadge.style.opacity = '1';
+        clearTimeout(speedBadgeTimer);
+        speedBadgeTimer = setTimeout(() => { speedBadge.style.opacity = '0'; }, 900);
+      }
+      function stepSpeed(direction) {
+        const video = primary || findPrimary();
+        if (!video) {
+          for (let i = 0; i < window.frames.length; i++) {
+            try { window.frames[i].postMessage({ streamySpeedStep: direction }, '*'); } catch (_) {}
+          }
+          return;
+        }
+        const next = Math.min(4, Math.max(0.25, Math.round((video.playbackRate + direction * 0.25) * 4) / 4));
+        video.playbackRate = next;
+        showSpeed(next);
+      }
+      window.addEventListener('message', event => {
+        const direction = event.data?.streamySpeedStep;
+        if (direction === 1 || direction === -1) stepSpeed(direction);
+      });
+      window.addEventListener('keydown', event => {
+        if ((event.key !== '>' && event.key !== '<') || event.metaKey || event.ctrlKey || event.altKey) return;
+        const target = event.target;
+        if (target instanceof HTMLElement &&
+            (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+        stepSpeed(event.key === '>' ? 1 : -1);
+        // Keep the page's own speed shortcut (YouTube's) from stepping a second time.
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }, true);
+
       window.__streamyVideo = { configure, command, sync };
       post({ kind: 'ready' });
       scan();
