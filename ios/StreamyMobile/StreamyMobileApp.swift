@@ -24,6 +24,7 @@ final class MobileWorkspace {
         StreamyAccount.shared.afterDelete = { [weak self] in self?.eraseDevice() }
         PlayRequests.open = { NativePlayback.open($0) }
         PlayRequests.startListening()
+        WatchPartyStore.shared.onOpenMedia = { url, _ in NativePlayback.open(url) }
         Self.removeYouTubeSession()
     }
 
@@ -57,6 +58,12 @@ final class MobileWorkspace {
     func follow(account id: String?) async {
         if id != nil { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) }
         await AccountSync.shared.follow(account: id)
+        if id != nil {
+            WatchPartyStore.shared.startSavedRoomsSubscription()
+        } else {
+            WatchPartyStore.shared.teardownForSessionLoss()
+            WatchPartyStore.shared.stopSavedRoomsSubscription()
+        }
     }
 
     /// Pull to refresh: sends anything waiting and re-reads the account (it also updates live on its own).

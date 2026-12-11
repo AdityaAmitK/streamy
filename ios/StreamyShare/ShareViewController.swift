@@ -57,20 +57,27 @@ final class ShareViewController: UIViewController {
             pendingVideo = link
             async let detailsTask = link.details()
             async let listsTask = fetchSharedWatchlists()
-            let (details, lists) = await (detailsTask, listsTask)
+            async let roomsTask = fetchPartyRooms()
+            let (details, lists, rooms) = await (detailsTask, listsTask, roomsTask)
             pendingDetails = details
             titleLabel.text = details.title
 
-            if lists.isEmpty {
+            if lists.isEmpty && rooms.isEmpty {
                 statusLabel.text = "Saving to Personal Watchlist…"
                 try await link.saveToPersonalWatchlist(title: details.title, artwork: details.artwork)
                 finish(message: "Saved to Personal Watchlist")
             } else {
-                statusLabel.text = "Choose a watchlist"
+                statusLabel.text = "Choose a destination"
                 addDestinationButton(title: "Personal Watchlist", subtitle: "Private", isPrimary: true) { [weak self] in
                     await self?.savePersonal()
                 }
-                for list in lists.prefix(6) {
+                for room in rooms.prefix(3) {
+                    let roomTitle = room.name.isEmpty ? (room.title.isEmpty ? "Watch Party (\(room.code))" : room.title) : room.name
+                    addDestinationButton(title: "Party: \(roomTitle)", subtitle: "Queue · \(room.code)", isPrimary: false) { [weak self] in
+                        await self?.saveToParty(room, displayName: roomTitle)
+                    }
+                }
+                for list in lists.prefix(5) {
                     addDestinationButton(title: list.name, subtitle: "Shared · \(list.toWatchCount) to watch", isPrimary: false) { [weak self] in
                         await self?.saveShared(list)
                     }
@@ -117,6 +124,16 @@ final class ShareViewController: UIViewController {
         }
     }
 
+    private func saveToParty(_ room: SharePartyRoomInfo, displayName: String) async {
+        guard let link = pendingVideo, let details = pendingDetails else { return }
+        do {
+            try await link.addToPartyQueue(code: room.code, title: details.title, artwork: details.artwork)
+            finish(message: "Queued in \(displayName)")
+        } catch {
+            finish(message: (error as? ShareError)?.message ?? "Couldn't queue: \(error.localizedDescription)")
+        }
+    }
+
     private func finish(message: String) {
         buttonsStack.isHidden = true
         statusLabel.text = message
@@ -136,6 +153,19 @@ final class ShareViewController: UIViewController {
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return [] }
         struct Envelope: Decodable { let value: [ShareWatchlistInfo] }
+        return (try? JSONDecoder().decode(Envelope.self, from: data).value) ?? []
+    }
+
+    private func fetchPartyRooms() async -> [SharePartyRoomInfo] {
+        guard let api = StreamyRelay.apiURL, let token = await StreamyAccount.shared.validAccessToken() else { return [] }
+        var request = URLRequest(url: api.appendingPathComponent("v1/rpc"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["fn": "watchParty:myRooms", "args": [:]])
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return [] }
+        struct Envelope: Decodable { let value: [SharePartyRoomInfo] }
         return (try? JSONDecoder().decode(Envelope.self, from: data).value) ?? []
     }
 
@@ -160,6 +190,12 @@ private struct ShareWatchlistInfo: Decodable {
     let id: String
     let name: String
     let toWatchCount: Int
+}
+
+private struct SharePartyRoomInfo: Decodable {
+    let code: String
+    let name: String
+    let title: String
 }
 
 private struct SharedLink {
@@ -231,6 +267,17 @@ private struct SharedLink {
             let value: Val
         }
         return (try? JSONDecoder().decode(Reply.self, from: data).value.duplicate) ?? false
+    }
+
+    func addToPartyQueue(code: String, title: String, artwork: URL?) async throws {
+        var args: [String: Any] = [
+            "code": code,
+            "title": title,
+            "mediaUrl": url.absoluteString,
+            "service": service,
+        ]
+        if let artwork { args["posterUrl"] = artwork.absoluteString }
+        _ = try await postRPC(fn: "watchParty:addToQueue", args: args)
     }
 
     private func postRPC(fn: String, args: [String: Any]) async throws -> Data {

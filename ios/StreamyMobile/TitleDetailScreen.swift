@@ -179,8 +179,28 @@ struct TitleDetailScreen: View {
 
     private var watchlistMenu: some View {
         let sharedLists = SharedWatchlistStore.shared.watchlists
+        let partyStore = WatchPartyStore.shared
         let defaultSvc = watchSources.first?.service ?? services.first ?? .youtube
         return Menu {
+            if let party = partyStore.party {
+                Section("Watch Party") {
+                    Button {
+                        let url = exactLink(for: defaultSvc)?.url ?? defaultSvc.searchURL(for: title.displayTitle)
+                        Task {
+                            await partyStore.addToQueue(
+                                title: title.displayTitle,
+                                mediaUrl: url.absoluteString,
+                                service: defaultSvc,
+                                posterUrl: title.artwork?.absoluteString,
+                                playNow: false
+                            )
+                            notice = CatalogNotice(text: "Queued in \(party.displayName)")
+                        }
+                    } label: {
+                        Label("Add to \(party.displayName)", systemImage: "person.2.wave.2")
+                    }
+                }
+            }
             if !sharedLists.isEmpty {
                 Section("Shared Watchlists") {
                     ForEach(sharedLists.prefix(8)) { list in

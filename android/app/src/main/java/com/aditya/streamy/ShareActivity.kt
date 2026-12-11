@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import com.aditya.streamy.data.SharedWatchlistSummary
 import com.aditya.streamy.data.StreamingService
 import com.aditya.streamy.data.StreamyWorkspace
+import com.aditya.streamy.data.WatchPartySavedRoom
 import com.aditya.streamy.ui.StreamyTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -61,6 +62,7 @@ class ShareActivity : ComponentActivity() {
                 var status by remember { mutableStateOf("Loading…") }
                 var artwork by remember { mutableStateOf<String?>(null) }
                 var sharedLists by remember { mutableStateOf<List<SharedWatchlistSummary>>(emptyList()) }
+                var partyRooms by remember { mutableStateOf<List<WatchPartySavedRoom>>(emptyList()) }
                 var ready by remember { mutableStateOf(false) }
 
                 LaunchedEffect(Unit) {
@@ -79,17 +81,19 @@ class ShareActivity : ComponentActivity() {
 
                     if (workspace.account.user.value != null) {
                         workspace.refreshSharedWatchlists()
+                        workspace.watchParty.refreshSavedRooms()
                         sharedLists = workspace.sharedWatchlists.value
+                        partyRooms = workspace.watchParty.savedRooms.value
                     }
 
-                    if (sharedLists.isEmpty()) {
+                    if (sharedLists.isEmpty() && partyRooms.isEmpty()) {
                         status = "Saving to Personal Watchlist…"
                         workspace.addFavorite(resolvedTitle, svc, canonical, resolvedArt)
                         status = "Saved to Personal Watchlist"
                         delay(900)
                         finish()
                     } else {
-                        status = "Choose a watchlist"
+                        status = "Choose a destination"
                         ready = true
                     }
                 }
@@ -130,6 +134,30 @@ class ShareActivity : ComponentActivity() {
                                 },
                             ) {
                                 Text("Personal Watchlist")
+                            }
+                            partyRooms.take(3).forEach { room ->
+                                OutlinedButton(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        ready = false
+                                        status = "Queueing in ${room.displayName}…"
+                                        scope.launch {
+                                            val ok = workspace.watchParty.addToQueue(
+                                                code = room.code,
+                                                title = title,
+                                                mediaUrl = canonical,
+                                                service = svc,
+                                                posterUrl = artwork,
+                                                playNow = false,
+                                            )
+                                            status = if (ok) "Queued in ${room.displayName}" else "Couldn't add to party queue"
+                                            delay(800)
+                                            finish()
+                                        }
+                                    },
+                                ) {
+                                    Text("Party: ${room.displayName} (${room.code})")
+                                }
                             }
                             sharedLists.take(5).forEach { list ->
                                 OutlinedButton(

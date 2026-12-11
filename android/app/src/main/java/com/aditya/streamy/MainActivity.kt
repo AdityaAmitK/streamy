@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -45,6 +45,7 @@ import com.aditya.streamy.ui.SearchScreen
 import com.aditya.streamy.ui.SettingsScreen
 import com.aditya.streamy.ui.StreamyTheme
 import com.aditya.streamy.ui.TitleDetailScreen
+import com.aditya.streamy.ui.WatchPartyScreen
 import com.aditya.streamy.ui.WatchlistScreen
 import com.aditya.streamy.ui.openExternalUrl
 import kotlinx.coroutines.launch
@@ -52,14 +53,15 @@ import kotlinx.coroutines.launch
 private enum class AppTab(val label: String) {
     HOME("Home"),
     WATCHLIST("Watchlist"),
+    PARTY("Party"),
     SEARCH("Search"),
-    HISTORY("History"),
     SETTINGS("Settings"),
 }
 
 class MainActivity : ComponentActivity() {
     private val workspace: StreamyWorkspace get() = (application as StreamyApp).workspace
     private val pendingSharedCode = mutableStateOf<String?>(null)
+    private val pendingPartyCode = mutableStateOf<String?>(null)
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* User decision handled by OS */ }
@@ -77,6 +79,8 @@ class MainActivity : ComponentActivity() {
                     workspace = workspace,
                     pendingSharedCode = pendingSharedCode.value,
                     onConsumedSharedCode = { pendingSharedCode.value = null },
+                    pendingPartyCode = pendingPartyCode.value,
+                    onConsumedPartyCode = { pendingPartyCode.value = null },
                     onSignedIn = { requestNotificationsIfNeeded() },
                 )
             }
@@ -124,6 +128,12 @@ class MainActivity : ComponentActivity() {
                     pendingSharedCode.value = code
                 }
             }
+            "party" -> {
+                val code = uri.pathSegments.firstOrNull()
+                if (code != null && code.length == 6) {
+                    pendingPartyCode.value = code.uppercase()
+                }
+            }
         }
     }
 }
@@ -133,14 +143,18 @@ private fun StreamyRoot(
     workspace: StreamyWorkspace,
     pendingSharedCode: String?,
     onConsumedSharedCode: () -> Unit,
+    pendingPartyCode: String?,
+    onConsumedPartyCode: () -> Unit,
     onSignedIn: () -> Unit,
 ) {
     val user by workspace.account.user.collectAsState()
     val favorites by workspace.favorites.collectAsState()
+    val activeParty by workspace.watchParty.party.collectAsState()
     val unwatchedCount = favorites.count { !it.isWatched }
 
     var activeTab by remember { mutableStateOf(AppTab.HOME) }
     var selectedTitle by remember { mutableStateOf<CatalogTitle?>(null) }
+    var showHistory by remember { mutableStateOf(false) }
 
     LaunchedEffect(user?.id) {
         if (user != null) onSignedIn()
@@ -155,6 +169,14 @@ private fun StreamyRoot(
         }
     }
 
+    LaunchedEffect(pendingPartyCode) {
+        if (pendingPartyCode != null) {
+            activeTab = AppTab.PARTY
+            workspace.watchParty.joinParty(pendingPartyCode)
+            onConsumedPartyCode()
+        }
+    }
+
     if (selectedTitle != null) {
         BackHandler { selectedTitle = null }
         TitleDetailScreen(
@@ -162,6 +184,12 @@ private fun StreamyRoot(
             workspace = workspace,
             onBack = { selectedTitle = null },
         )
+        return
+    }
+
+    if (showHistory) {
+        BackHandler { showHistory = false }
+        HistoryScreen(workspace = workspace)
         return
     }
 
@@ -191,16 +219,26 @@ private fun StreamyRoot(
                     label = { Text("Watchlist") },
                 )
                 NavigationBarItem(
+                    selected = activeTab == AppTab.PARTY,
+                    onClick = { activeTab = AppTab.PARTY },
+                    icon = {
+                        BadgedBox(
+                            badge = {
+                                if (activeParty != null) {
+                                    Badge()
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.Groups, contentDescription = "Party")
+                        }
+                    },
+                    label = { Text("Party") },
+                )
+                NavigationBarItem(
                     selected = activeTab == AppTab.SEARCH,
                     onClick = { activeTab = AppTab.SEARCH },
                     icon = { Icon(Icons.Default.Search, contentDescription = "Search") },
                     label = { Text("Search") },
-                )
-                NavigationBarItem(
-                    selected = activeTab == AppTab.HISTORY,
-                    onClick = { activeTab = AppTab.HISTORY },
-                    icon = { Icon(Icons.Default.History, contentDescription = "History") },
-                    label = { Text("History") },
                 )
                 NavigationBarItem(
                     selected = activeTab == AppTab.SETTINGS,
@@ -217,17 +255,18 @@ private fun StreamyRoot(
                     workspace = workspace,
                     onOpenTitle = { selectedTitle = it },
                     onGoWatchlist = { activeTab = AppTab.WATCHLIST },
+                    onOpenHistory = { showHistory = true },
                 )
                 AppTab.WATCHLIST -> WatchlistScreen(
                     workspace = workspace,
                     onGoHome = { activeTab = AppTab.HOME },
                     onGoSearch = { activeTab = AppTab.SEARCH },
                 )
+                AppTab.PARTY -> WatchPartyScreen(workspace = workspace)
                 AppTab.SEARCH -> SearchScreen(
                     workspace = workspace,
                     onOpenTitle = { selectedTitle = it },
                 )
-                AppTab.HISTORY -> HistoryScreen(workspace = workspace)
                 AppTab.SETTINGS -> SettingsScreen(workspace = workspace)
             }
         }

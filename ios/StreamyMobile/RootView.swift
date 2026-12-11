@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum AppTab: Hashable { case home, watchlist, history, settings, search }
+enum AppTab: Hashable { case home, watchlist, party, settings, search }
 
 /// A full shelf opened as a grid ("See All").
 struct ShelfRoute: Hashable {
@@ -28,9 +28,10 @@ struct RootView: View {
                 WatchlistScreen(workspace: workspace, tab: $tab).sizeClass(sizeClass)
             }
             .badge(workspace.favorites.unwatchedCount)
-            Tab("History", systemImage: "clock.arrow.circlepath", value: .history) {
-                HistoryScreen(workspace: workspace).sizeClass(sizeClass)
+            Tab("Party", systemImage: "person.2.wave.2", value: .party) {
+                WatchPartyScreen(workspace: workspace).sizeClass(sizeClass)
             }
+            .badge(WatchPartyStore.shared.isInParty ? Text("LIVE") : nil)
             Tab("Settings", systemImage: "gearshape", value: .settings) {
                 SettingsScreen(workspace: workspace).sizeClass(sizeClass)
             }
@@ -51,6 +52,12 @@ struct RootView: View {
                let code = url.pathComponents.dropFirst().first, code.count == 6 {
                 tab = .watchlist
                 Task { _ = await SharedWatchlistStore.shared.joinByCode(code) }
+            } else if WatchPartyStore.shared.handleDeepLink(url) {
+                tab = .party
+                if let code = WatchPartyStore.shared.pendingJoinCode {
+                    WatchPartyStore.shared.pendingJoinCode = nil
+                    Task { await WatchPartyStore.shared.joinParty(code: code) }
+                }
             }
         }
     }

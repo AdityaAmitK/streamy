@@ -43,7 +43,11 @@ struct HomeScreen: View {
             .navigationTitle("Home")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { tab = .history } label: { Label("History", systemImage: "clock.arrow.circlepath") }
+                    NavigationLink {
+                        HistoryScreen(workspace: workspace)
+                    } label: {
+                        Label("History", systemImage: "clock.arrow.circlepath")
+                    }
                 }
             }
             .refreshable {
