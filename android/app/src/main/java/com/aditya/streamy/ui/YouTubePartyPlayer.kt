@@ -71,7 +71,7 @@ fun YouTubePartyPlayer(
                 wv.evaluateJavascript("window.__streamyLoadVideo('$escaped', $startSec, $shouldPlay);", null)
             } else if (wv != null) {
                 wv.loadDataWithBaseURL(
-                    "https://www.youtube.com",
+                    "https://streamy.adityakinjawadekar.com/",
                     buildPlayerHtml(videoId, startSec.toInt(), if (shouldPlay) 1 else 0),
                     "text/html",
                     "utf-8",
@@ -153,7 +153,7 @@ fun YouTubePartyPlayer(
                 val startSec = store.expectedPositionSec().toInt().coerceAtLeast(0)
                 val autoplay = if (store.party.value?.isPlaying == true) 1 else 0
                 loadDataWithBaseURL(
-                    "https://www.youtube.com",
+                    "https://streamy.adityakinjawadekar.com/",
                     buildPlayerHtml(videoId, startSec, autoplay),
                     "text/html",
                     "utf-8",
@@ -178,6 +178,8 @@ private fun buildPlayerHtml(videoId: String, startSec: Int, autoplay: Int): Stri
         <!doctype html>
         <html>
         <head>
+          <meta charset="utf-8">
+          <meta name="referrer" content="strict-origin-when-cross-origin">
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
           <style>
             html, body, #player { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
@@ -193,6 +195,7 @@ private fun buildPlayerHtml(videoId: String, startSec: Int, autoplay: Int): Stri
 
             function onYouTubeIframeAPIReady() {
               player = new YT.Player('player', {
+                host: 'https://www.youtube.com',
                 videoId: '$safeId',
                 playerVars: {
                   playsinline: 1,
@@ -201,7 +204,8 @@ private fun buildPlayerHtml(videoId: String, startSec: Int, autoplay: Int): Stri
                   rel: 0,
                   modestbranding: 1,
                   enablejsapi: 1,
-                  origin: 'https://www.youtube.com'
+                  origin: 'https://streamy.adityakinjawadekar.com',
+                  widget_referrer: 'https://streamy.adityakinjawadekar.com'
                 },
                 events: {
                   onReady: function() {

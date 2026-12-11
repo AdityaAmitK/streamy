@@ -101,7 +101,7 @@ struct YouTubePartyPlayerView: UIViewRepresentable {
             let startSec = max(0, Int(store.expectedPositionSec()))
             let autoplay = store.party?.isPlaying == true ? 1 : 0
             let html = Self.playerHTML(videoID: initialVideoID, startSec: startSec, autoplay: autoplay)
-            webView.loadHTMLString(html, baseURL: URL(string: "https://www.youtube.com"))
+            webView.loadHTMLString(html, baseURL: URL(string: "https://streamy.adityakinjawadekar.com/"))
             store.reportLocalPlaybackPage(YouTubePartyURL.canonicalURL(for: initialVideoID), sourceID: Self.sourceID)
         }
 
@@ -117,7 +117,7 @@ struct YouTubePartyPlayerView: UIViewRepresentable {
                 webView?.evaluateJavaScript(js, completionHandler: nil)
             } else {
                 let html = Self.playerHTML(videoID: videoID, startSec: Int(startSec), autoplay: shouldPlay ? 1 : 0)
-                webView?.loadHTMLString(html, baseURL: URL(string: "https://www.youtube.com"))
+                webView?.loadHTMLString(html, baseURL: URL(string: "https://streamy.adityakinjawadekar.com/"))
             }
         }
 
@@ -215,6 +215,8 @@ struct YouTubePartyPlayerView: UIViewRepresentable {
             <!doctype html>
             <html>
             <head>
+              <meta charset="utf-8">
+              <meta name="referrer" content="strict-origin-when-cross-origin">
               <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
               <style>
                 html, body, #player { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
@@ -234,6 +236,7 @@ struct YouTubePartyPlayerView: UIViewRepresentable {
 
                 function onYouTubeIframeAPIReady() {
                   player = new YT.Player('player', {
+                    host: 'https://www.youtube.com',
                     videoId: \(jsString(videoID)),
                     playerVars: {
                       playsinline: 1,
@@ -242,7 +245,8 @@ struct YouTubePartyPlayerView: UIViewRepresentable {
                       rel: 0,
                       modestbranding: 1,
                       enablejsapi: 1,
-                      origin: 'https://www.youtube.com'
+                      origin: 'https://streamy.adityakinjawadekar.com',
+                      widget_referrer: 'https://streamy.adityakinjawadekar.com'
                     },
                     events: {
                       onReady: function() {
