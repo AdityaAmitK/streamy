@@ -256,7 +256,13 @@ func (s *Sender) deliver(ctx context.Context, id string) error {
 			return err
 		}
 		payload := map[string]any{"message": map[string]any{
-			"token": target.Token, "notification": alert, "data": map[string]string{"playRequestId": id, "url": target.URL},
+			"token":        target.Token,
+			"notification": alert,
+			"data":         map[string]string{"playRequestId": id, "url": target.URL},
+			"android": map[string]any{
+				"priority":     "high",
+				"notification": map[string]string{"channel_id": "play_on_device"},
+			},
 		}}
 		endpoint := "https://fcm.googleapis.com/v1/projects/" + url.PathEscape(s.fcmAccount.ProjectID) + "/messages:send"
 		status, body, err := s.send(ctx, endpoint, token, payload, nil)
