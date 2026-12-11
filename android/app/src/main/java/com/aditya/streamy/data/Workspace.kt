@@ -50,6 +50,7 @@ class StreamyWorkspace(private val context: Context) {
     val account = StreamyAccount(context, http, json)
     val backend = BackendClient(StreamyRelay.API_URL, account, http, json, scope)
     val catalogClient = CatalogClient(http, json, account)
+    val watchParty = WatchPartyStore(backend, account, json, scope)
 
     private val prefs = context.getSharedPreferences("streamy_prefs", Context.MODE_PRIVATE)
     private val dataDir = File(context.filesDir, "streamy").apply { mkdirs() }
@@ -172,6 +173,8 @@ class StreamyWorkspace(private val context: Context) {
         stopSync()
         activeAccountId = accountId
         if (accountId == null) {
+            watchParty.teardownForSessionLoss()
+            watchParty.stopSavedRoomsSubscription()
             _syncStatus.value = "Signed out"
             return
         }
@@ -189,6 +192,7 @@ class StreamyWorkspace(private val context: Context) {
 
         _isSyncRunning.value = true
         subscribeSync(prefs.getFloat("accountSyncCursor", 0f).toDouble())
+        watchParty.startSavedRoomsSubscription()
         registerDevice()
         com.aditya.streamy.StreamyMessagingService.fetchTokenIfConfigured(context) { token ->
             setFcmToken(token)

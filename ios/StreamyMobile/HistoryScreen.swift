@@ -13,23 +13,21 @@ struct HistoryScreen: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if history.items.isEmpty {
-                    ContentUnavailableView {
-                        Label("Nothing Played Yet", systemImage: "clock.arrow.circlepath")
-                    } description: {
-                        Text("Titles you open in a streaming app from Streamy appear here, so you can find them again.")
-                    }
-                } else {
-                    list
+        Group {
+            if history.items.isEmpty {
+                ContentUnavailableView {
+                    Label("Nothing Played Yet", systemImage: "clock.arrow.circlepath")
+                } description: {
+                    Text("Titles you open in a streaming app from Streamy appear here, so you can find them again.")
                 }
+            } else {
+                list
             }
-            .libraryCanvas()
-            .navigationTitle("History")
-            .searchable(text: $query, prompt: "Search History")
-            .refreshable { await workspace.refresh() }
         }
+        .libraryCanvas()
+        .navigationTitle("History")
+        .searchable(text: $query, prompt: "Search History")
+        .refreshable { await workspace.refresh() }
     }
 
     private var list: some View {

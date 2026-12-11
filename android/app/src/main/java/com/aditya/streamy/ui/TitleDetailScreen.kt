@@ -216,6 +216,29 @@ fun TitleDetailScreen(
                             }
                         }
                     }
+
+                    val activeParty by workspace.watchParty.party.collectAsState()
+                    if (activeParty != null) {
+                        OutlinedButton(
+                            onClick = {
+                                val svc = primarySvc ?: services.firstOrNull() ?: StreamingService.YOUTUBE
+                                val url = exactLink(svc)?.link ?: svc.searchUrl(title.displayTitle)
+                                scope.launch {
+                                    val ok = workspace.watchParty.addToQueue(
+                                        title = title.displayTitle,
+                                        mediaUrl = url,
+                                        service = svc,
+                                        posterUrl = title.artworkUrl,
+                                        playNow = false,
+                                    )
+                                    snackbar.showSnackbar(if (ok) "Queued in ${activeParty!!.displayName}" else "Couldn't add to party queue")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Add to ${activeParty!!.displayName} Queue")
+                        }
+                    }
                 }
             }
 
