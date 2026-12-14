@@ -113,7 +113,7 @@ final class LockScreenRemote {
             guard let (data, _) = try? await URLSession.shared.data(from: url),
                   !Task.isCancelled,
                   let image = UIImage(data: data) else { return }
-            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            let artwork = Self.makeArtwork(from: image)
             await MainActor.run {
                 guard let self, self.isActive, self.cachedArtworkURL == url else { return }
                 self.cachedArtwork = artwork
@@ -132,12 +132,7 @@ final class LockScreenRemote {
 
         func bind(_ command: MPRemoteCommand, action: String, value: Double = 0) {
             command.isEnabled = true
-            let token = command.addTarget { _ in
-                Task { @MainActor in
-                    await RemotePlaybackController.shared.sendCommand(action, value: value)
-                }
-                return .success
-            }
+            let token = Self.addActionTarget(to: command, action: action, value: value)
             commandTargets.append((command, token))
         }
 
@@ -151,7 +146,26 @@ final class LockScreenRemote {
         bind(center.skipForwardCommand, action: "seek", value: 10)
 
         center.changePlaybackPositionCommand.isEnabled = true
-        let seekToken = center.changePlaybackPositionCommand.addTarget { event in
+        let seekToken = Self.addSeekTarget(to: center.changePlaybackPositionCommand)
+        commandTargets.append((center.changePlaybackPositionCommand, seekToken))
+    }
+
+    /// Created in a `nonisolated` context so MediaPlayer can invoke the handler on its background queue under Swift 6.
+    private nonisolated static func makeArtwork(from image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+
+    private nonisolated static func addActionTarget(to command: MPRemoteCommand, action: String, value: Double) -> Any {
+        command.addTarget { _ in
+            Task { @MainActor in
+                await RemotePlaybackController.shared.sendCommand(action, value: value)
+            }
+            return .success
+        }
+    }
+
+    private nonisolated static func addSeekTarget(to command: MPChangePlaybackPositionCommand) -> Any {
+        command.addTarget { event in
             guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let target = posEvent.positionTime
             Task { @MainActor in
@@ -159,7 +173,6 @@ final class LockScreenRemote {
             }
             return .success
         }
-        commandTargets.append((center.changePlaybackPositionCommand, seekToken))
     }
 
     private func unregisterCommands() {
