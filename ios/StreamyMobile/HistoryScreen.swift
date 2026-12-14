@@ -62,31 +62,50 @@ struct HistoryScreen: View {
     }
 
     private func row(_ item: PlaybackItem) -> some View {
-        Button { NativePlayback.open(item.url) } label: {
-            HStack(spacing: 14) {
-                Color.clear.frame(width: 112, height: 63)
-                    .overlay { ContentArtwork(url: item.artwork, service: item.service) }
-                    .clipShape(.rect(cornerRadius: 8, style: .continuous))
-                    .overlay(alignment: .bottom) {
-                        if item.isInProgress && item.hasPlausibleDuration {
-                            ProgressLine(value: item.progress).padding(.horizontal, 6).padding(.bottom, 5).accessibilityHidden(true)
+        HStack(spacing: 8) {
+            Button { NativePlayback.open(item.url) } label: {
+                HStack(spacing: 14) {
+                    Color.clear.frame(width: 112, height: 63)
+                        .overlay { ContentArtwork(url: item.artwork, service: item.service) }
+                        .clipShape(.rect(cornerRadius: 8, style: .continuous))
+                        .overlay(alignment: .bottom) {
+                            if item.isInProgress && item.hasPlausibleDuration {
+                                ProgressLine(value: item.progress).padding(.horizontal, 6).padding(.bottom, 5).accessibilityHidden(true)
+                            }
+                        }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(2)
+                        HStack(spacing: 5) {
+                            ServiceBadge(service: item.service, size: 14)
+                            Text(status(item)).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
                         }
                     }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(2)
-                    HStack(spacing: 5) {
-                        ServiceBadge(service: item.service, size: 14)
-                        Text(status(item)).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Opens in \(item.service.displayName)")
+            if !DeviceDirectory.shared.others.isEmpty {
+                Menu {
+                    ForEach(DeviceDirectory.shared.others) { device in
+                        Button(device.name, systemImage: device.symbol) {
+                            Task { try? await PlayRequests.send(title: item.displayTitle, url: item.url, to: device) }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.forward.app")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Play \(item.displayTitle) on another device")
+            }
         }
-        .buttonStyle(.plain)
         .listRowBackground(Color.clear)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Opens in \(item.service.displayName)")
         .swipeActions(edge: .trailing) {
             Button("Remove", systemImage: "trash", role: .destructive) { withAnimation(.snappy) { history.remove(item) } }
         }

@@ -199,6 +199,18 @@ struct LibrarySearch: View {
                         CardButton { store.open(video.url, in: .youtube) } label: {
                             WideCard(title: video.title, subtitle: video.channel.isEmpty ? "YouTube" : video.channel, artwork: video.artwork, service: .youtube)
                         }
+                        .contextMenu {
+                            PlayOnDeviceMenu(title: video.title, url: video.url)
+                            Button("Add to Watchlist", systemImage: "bookmark") {
+                                _ = favorites.add(title: video.title, service: .youtube, url: video.url, artwork: video.artwork)
+                                notice = CatalogNotice(text: "Saved to Watchlist")
+                            }
+                            .disabled(favorites.contains(url: video.url))
+                            Button("Copy Link", systemImage: "doc.on.doc") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(video.url.absoluteString, forType: .string)
+                            }
+                        }
                     }
                 }
             } else if finishedEmpty {
@@ -275,7 +287,13 @@ struct LibrarySearch: View {
         }
         .buttonStyle(RowButtonStyle())
         .contextMenu {
+            PlayOnDeviceMenu(title: match.title, url: match.url)
+            Button("Copy Link", systemImage: "doc.on.doc") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(match.url.absoluteString, forType: .string)
+            }
             if case .history(let item) = match {
+                Divider()
                 Button("Remove from Recently Watched", role: .destructive) { withAnimation(.snappy) { store.history.remove(item) } }
             }
         }
@@ -314,6 +332,7 @@ private enum LibraryMatch: Identifiable {
         }
     }
     var service: StreamingService { switch self { case .history(let item): item.service; case .saved(let item): item.service } }
+    var url: URL { switch self { case .history(let item): item.url; case .saved(let item): item.url } }
     var title: String { switch self { case .history(let item): item.displayTitle; case .saved(let item): item.displayTitle } }
     var artwork: URL? { switch self { case .history(let item): item.artwork; case .saved(let item): item.artwork } }
     var progress: Double? {

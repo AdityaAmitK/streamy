@@ -214,7 +214,7 @@ class StreamyWorkspace(private val context: Context) {
         if (!playRequestId.isNullOrBlank()) {
             scope.launch {
                 runCatching {
-                    backend.callVoid("play:ack", buildJsonObject { put("id", playRequestId) })
+                    backend.callVoid("play:done", buildJsonObject { put("id", playRequestId) })
                 }
             }
         }
@@ -620,13 +620,43 @@ class StreamyWorkspace(private val context: Context) {
                         onOpenExternalUrl?.invoke(req.url)
                         scope.launch {
                             runCatching {
-                                backend.callVoid("play:ack", buildJsonObject { put("id", req.id) })
+                                backend.callVoid("play:done", buildJsonObject { put("id", req.id) })
                             }
                         }
                     }
                 }
             }
         )
+    }
+
+    suspend fun resolveAndSendPlayOn(
+        title: CatalogTitle,
+        device: StreamyDevice,
+        preferredService: StreamingService? = null,
+    ): String {
+        return try {
+            val links = try { catalogClient.directLinks(title, country.value) }
+                catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    emptyList()
+                }
+                .filter { it.link.startsWith("https://") }
+                .sortedWith(compareBy<StreamingDestination>(
+                    { if (preferredService == null || it.matchedService == preferredService) 0 else 1 },
+                    { listOf("subscription", "free", "addon", "rent", "buy").indexOf(it.type).let { rank -> if (rank < 0) 5 else rank } },
+                ))
+            val url = links.firstOrNull()?.link ?: run {
+                val available = catalogClient.availability(title, country.value)?.sources(activeServices()).orEmpty()
+                val service = preferredService ?: available.firstOrNull()?.first
+                    ?: return "No streaming service available"
+                service.searchUrl(title.displayTitle)
+            }
+            sendPlayOn(title.displayTitle, url, device)
+            "Sent to ${device.name}"
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            error.message ?: "Couldn't send to device"
+        }
     }
 
     suspend fun sendPlayOn(title: String, url: String, device: StreamyDevice) {

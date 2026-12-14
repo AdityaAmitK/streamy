@@ -234,6 +234,7 @@ struct SearchScreen: View {
                         }
                         .buttonStyle(PressableButtonStyle())
                         .contextMenu {
+                            PlayOnDeviceMenu(title: video.title, url: video.url)
                             Button("Save to Watchlist", systemImage: "bookmark") {
                                 favorites.add(title: video.title, service: .youtube, url: video.url, artwork: video.artwork)
                                 notice = CatalogNotice(text: "Saved to Watchlist")
@@ -266,29 +267,59 @@ struct SearchScreen: View {
     }
 
     private func libraryRow(_ match: LibraryMatch) -> some View {
-        Button { NativePlayback.open(match.url) } label: {
-            HStack(spacing: 12) {
-                ContentArtwork(url: match.artwork, service: match.service)
-                    .frame(width: 80, height: 45).clipShape(.rect(cornerRadius: 6, style: .continuous))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(match.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    HStack(spacing: 5) {
-                        ServiceBadge(service: match.service, size: 13)
-                        Text(match.status).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+        HStack(spacing: 8) {
+            Button { NativePlayback.open(match.url) } label: {
+                HStack(spacing: 12) {
+                    ContentArtwork(url: match.artwork, service: match.service)
+                        .frame(width: 80, height: 45).clipShape(.rect(cornerRadius: 6, style: .continuous))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(match.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        HStack(spacing: 5) {
+                            ServiceBadge(service: match.service, size: 13)
+                            Text(match.status).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        if let progress = match.progress { ProgressLine(value: progress).frame(width: 80).padding(.top, 2) }
                     }
-                    if let progress = match.progress { ProgressLine(value: progress).frame(width: 80).padding(.top, 2) }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableButtonStyle(scale: 0.98))
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Opens in \(match.service.displayName)")
+            if !DeviceDirectory.shared.others.isEmpty {
+                Menu {
+                    ForEach(DeviceDirectory.shared.others) { device in
+                        Button(device.name, systemImage: device.symbol) {
+                            Task {
+                                do {
+                                    try await PlayRequests.send(title: match.title, url: match.url, to: device)
+                                    notice = CatalogNotice(text: "Sent to \(device.name)")
+                                } catch {
+                                    notice = CatalogNotice(text: "Couldn’t send to \(device.name): \(error.localizedDescription)", isConfirmation: false)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.forward.app")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Play \(match.title) on another device")
+            } else {
                 Image(systemName: "arrow.up.forward.app").font(.footnote).foregroundStyle(.tertiary).accessibilityHidden(true)
             }
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(PressableButtonStyle(scale: 0.98))
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Opens in \(match.service.displayName)")
         .contextMenu {
+            PlayOnDeviceMenu(title: match.title, url: match.url)
+            ShareLink(item: match.url)
             if case .history(let item) = match {
+                Divider()
                 Button("Remove from History", systemImage: "trash", role: .destructive) { withAnimation(.snappy) { workspace.history.remove(item) } }
             }
         }

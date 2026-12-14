@@ -24,6 +24,13 @@ struct CatalogTitleMenu: View {
     }
 
     var body: some View {
+        if !DeviceDirectory.shared.others.isEmpty {
+            Menu("Play On", systemImage: "arrow.up.forward.app") {
+                ForEach(DeviceDirectory.shared.others) { device in
+                    Button(device.name, systemImage: device.symbol) { playOn(device) }
+                }
+            }
+        }
         if saved.isEmpty {
             Button("Add to Watchlist", systemImage: "bookmark") { save(in: nil) }
             Menu("Add to Watchlist From") {
@@ -73,6 +80,13 @@ struct CatalogTitleMenu: View {
             onNotice(notice)
         }
     }
+
+    private func playOn(_ device: StreamyDevice) {
+        Task {
+            let notice = await CatalogWatchlist.playOn(title, to: device, catalog: catalog, store: store, country: country, onProgress: onNotice)
+            onNotice(notice)
+        }
+    }
 }
 
 /// Saves catalog titles with the provider's own title page rather than a search.
@@ -116,6 +130,63 @@ enum CatalogWatchlist {
         let reason = lookupError ?? (links.available ? "No direct \(service.displayName) link is listed for this title."
                                                       : "Add a Movie of the Night key in Settings for direct links.")
         return CatalogNotice(text: "Saved with a \(service.displayName) search link. \(reason)", isConfirmation: false)
+    }
+
+    /// Resolves the best direct provider link via Movie of the Night (or falls back to the service's search page)
+    /// and sends it to `device` via Play On.
+    static func playOn(_ title: CatalogTitle, to device: StreamyDevice, in preferred: StreamingService? = nil,
+                       catalog: CatalogStore, store: WebViewStore, country: String,
+                       onProgress: (CatalogNotice) -> Void) async -> CatalogNotice {
+        let links = catalog.destinations
+        var options: [StreamingDestination] = []
+        var lookupError: String?
+        if links.available {
+            if links.cachedResult(title, country: country)?.stale != false {
+                onProgress(CatalogNotice(text: "Finding link for \(device.name)…", isConfirmation: false))
+            }
+            do { options = try await links.lookup(title, country: country).options }
+            catch { lookupError = error.localizedDescription }
+        }
+        let exact = options.compactMap { option -> (service: StreamingService, url: URL, rank: Int)? in
+            guard let url = option.url, let service = store.source(for: option), preferred == nil || service == preferred else { return nil }
+            return (service, url, accessRank(option.type))
+        }
+        .enumerated().min { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }?.element
+        let fallbackOption = exact == nil && preferred == nil
+            ? options.compactMap { option -> (name: String, url: URL, rank: Int)? in
+                guard let url = option.url else { return nil }
+                return (option.service.name, url, accessRank(option.type))
+            }
+            .enumerated().min { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }?.element
+            : nil
+
+        let targetURL: URL
+        let label: String
+        if let exact {
+            targetURL = exact.url
+            label = exact.service.displayName
+        } else if let fallbackOption {
+            targetURL = fallbackOption.url
+            label = fallbackOption.name
+        } else {
+            var service = preferred
+            if service == nil {
+                service = (try? await catalog.availability(for: title, country: country))?.sources(among: store.services).first?.service
+                    ?? store.services.first
+            }
+            guard let service else {
+                return CatalogNotice(text: lookupError ?? "No playable link found for this title.", isConfirmation: false)
+            }
+            targetURL = service.searchURL(for: title.displayTitle)
+            label = service.displayName
+        }
+
+        do {
+            try await PlayRequests.send(title: title.displayTitle, url: targetURL, to: device)
+            return CatalogNotice(text: "Sent to \(device.name) · \(label)")
+        } catch {
+            return CatalogNotice(text: "Couldn’t send to \(device.name): \(error.localizedDescription)", isConfirmation: false)
+        }
     }
 
     /// Included-with-membership links first, then free, add-on, rent, and buy.

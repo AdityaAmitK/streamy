@@ -126,7 +126,40 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(liveMatches, key = { it.id }) { match ->
-                                LiveMatchCard(match) { openExternalUrl(context, match.watchUrl) }
+                                Column {
+                                    LiveMatchCard(match) { openExternalUrl(context, match.watchUrl) }
+                                    PlayOnAction(workspace, "${match.homeName} vs ${match.awayName}", match.watchUrl)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val continuing = history.filter { it.isInProgress }.take(12)
+            if (continuing.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SectionHeader("Continue Watching")
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(continuing, key = { it.id }) { entry ->
+                                Column {
+                                    WideCard(
+                                        title = entry.displayTitle,
+                                        subtitle = entry.resolvedService.displayName,
+                                        artworkUrl = entry.artwork,
+                                        service = entry.resolvedService,
+                                        progress = entry.progress,
+                                        onClick = {
+                                            workspace.recordOpened(entry.resolvedService, entry.url, entry.displayTitle, entry.artwork)
+                                            openExternalUrl(context, entry.url)
+                                        },
+                                    )
+                                    PlayOnAction(workspace, entry.displayTitle, entry.url)
+                                }
                             }
                         }
                     }
@@ -148,17 +181,20 @@ fun HomeScreen(
                         ) {
                             items(upNext, key = { it.id }) { item ->
                                 val entry = history.firstOrNull { it.url == item.url }
-                                WideCard(
-                                    title = item.displayTitle,
-                                    subtitle = item.resolvedService.displayName,
-                                    artworkUrl = item.artwork ?: entry?.artwork,
-                                    service = item.resolvedService,
-                                    progress = entry?.takeIf { it.isInProgress }?.progress,
-                                    onClick = {
-                                        workspace.recordOpened(item.resolvedService, item.url, item.displayTitle, item.artwork)
-                                        openExternalUrl(context, item.url)
-                                    },
-                                )
+                                Column {
+                                    WideCard(
+                                        title = item.displayTitle,
+                                        subtitle = item.resolvedService.displayName,
+                                        artworkUrl = item.artwork ?: entry?.artwork,
+                                        service = item.resolvedService,
+                                        progress = entry?.takeIf { it.isInProgress }?.progress,
+                                        onClick = {
+                                            workspace.recordOpened(item.resolvedService, item.url, item.displayTitle, item.artwork)
+                                            openExternalUrl(context, item.url)
+                                        },
+                                    )
+                                    PlayOnAction(workspace, item.displayTitle, item.url)
+                                }
                             }
                         }
                     }
@@ -210,13 +246,13 @@ fun HomeScreen(
 
             if (films.isNotEmpty()) {
                 item {
-                    RankedShelf("Top 10 Films", films.take(10), onOpenTitle)
+                    RankedShelf("Top 10 Films", films.take(10), onOpenTitle, workspace)
                 }
             }
 
             if (series.isNotEmpty()) {
                 item {
-                    RankedShelf("Top 10 Series", series.take(10), onOpenTitle)
+                    RankedShelf("Top 10 Series", series.take(10), onOpenTitle, workspace)
                 }
             }
 
@@ -228,7 +264,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(shelf.titles, key = { it.key }) { title ->
-                            PosterCard(title = title, showsKind = true, onClick = { onOpenTitle(title) })
+                            PosterCard(workspace = workspace, title = title, showsKind = true, onClick = { onOpenTitle(title) })
                         }
                     }
                 }
@@ -266,6 +302,7 @@ fun HomeScreen(
                                             Text(ep.series.displayTitle, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text("S${ep.season}, E${ep.episode} · ${ep.name}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                                         }
+                                        PlayOnAction(workspace, ep.series.displayTitle, catalogTitle = ep.series)
                                         Text(ep.airDate, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.primary)
                                     }
                                 }
@@ -284,7 +321,7 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(followed, key = { it.key }) { title ->
-                                PosterCard(title = title, onClick = { onOpenTitle(title) })
+                                PosterCard(workspace = workspace, title = title, onClick = { onOpenTitle(title) })
                             }
                         }
                     }
@@ -299,6 +336,7 @@ private fun RankedShelf(
     title: String,
     titles: List<CatalogTitle>,
     onOpenTitle: (CatalogTitle) -> Unit,
+    workspace: StreamyWorkspace,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionHeader(title)
@@ -315,7 +353,7 @@ private fun RankedShelf(
                         color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.22f),
                         modifier = Modifier.padding(end = 2.dp),
                     )
-                    PosterCard(title = item, onClick = { onOpenTitle(item) })
+                    PosterCard(workspace = workspace, title = item, onClick = { onOpenTitle(item) })
                 }
             }
         }

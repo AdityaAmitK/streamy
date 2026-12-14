@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -44,11 +45,12 @@ namespace Streamy
     internal sealed class WatchProviderLink
     {
         public string ServiceId { get; set; }
+        public int Priority { get; set; }
         public string Name { get; set; }
         public string Url { get; set; }
     }
 
-    internal sealed class BackendClient
+    internal sealed partial class BackendClient
     {
         private static readonly HttpClient Http = CreateHttpClient();
         private static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions
@@ -394,13 +396,12 @@ namespace Streamy
         {
             var links = new List<WatchProviderLink>();
             if (!IsSignedIn) return links;
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 var token = await GetValidAccessTokenAsync();
                 if (string.IsNullOrEmpty(token)) return links;
                 var motnType = mediaType == "tv" ? "tv" : "movie";
-                var url = Routes.ApiBaseUrl + "/motn/shows/" + motnType + "/" + tmdbId + "?country=" + Uri.EscapeDataString((region ?? "in").ToLowerInvariant());
+                var url = Routes.ApiBaseUrl + "/motn/shows/" + Uri.EscapeDataString(motnType + "/" + tmdbId) + "?country=" + Uri.EscapeDataString((region ?? "in").ToLowerInvariant());
                 using var req = new HttpRequestMessage(HttpMethod.Get, url);
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                 using var resp = await Http.SendAsync(req);
@@ -417,9 +418,18 @@ namespace Streamy
                             {
                                 var link = GetStr(entry, "link");
                                 var src = Routes.FindSource(link);
-                                if (src != null && seen.Add(src.Id))
+                                if (Uri.TryCreate(link, UriKind.Absolute, out var exactUri) && exactUri.Scheme == "https")
                                 {
-                                    links.Add(new WatchProviderLink { ServiceId = src.Id, Name = src.Name, Url = link });
+                                    var kind = GetStr(entry, "type");
+                                    var priority = Array.IndexOf(new[] { "subscription", "free", "addon", "rent", "buy" }, kind);
+                                    var serviceId = src?.Id;
+                                    var serviceName = src?.Name;
+                                    if (entry.TryGetProperty("service", out var service) && service.ValueKind == JsonValueKind.Object)
+                                    {
+                                        serviceId = serviceId ?? GetStr(service, "id");
+                                        serviceName = serviceName ?? GetStr(service, "name");
+                                    }
+                                    links.Add(new WatchProviderLink { ServiceId = serviceId, Name = serviceName ?? exactUri.Host, Url = link, Priority = priority < 0 ? 5 : priority });
                                 }
                             }
                         }
@@ -427,7 +437,34 @@ namespace Streamy
                 }
             }
             catch { }
-            return links;
+            return links.OrderBy(link => link.Priority).ToList();
+        }
+
+        public async Task<List<SourceDefinition>> FetchAvailableServicesAsync(CatalogItem title, string region)
+        {
+            var services = new List<SourceDefinition>();
+            try
+            {
+                var url = Routes.ApiBaseUrl + "/tmdb/3/" + title.MediaType + "/" + title.TmdbId + "/watch/providers";
+                using var document = JsonDocument.Parse(await Http.GetStringAsync(url));
+                if (!document.RootElement.TryGetProperty("results", out var results)
+                    || !results.TryGetProperty((region ?? "IN").ToUpperInvariant(), out var country)) return services;
+                foreach (var bucket in new[] { "flatrate", "free", "ads", "rent", "buy" })
+                {
+                    if (!country.TryGetProperty(bucket, out var providers) || providers.ValueKind != JsonValueKind.Array) continue;
+                    foreach (var provider in providers.EnumerateArray())
+                    {
+                        var name = (GetStr(provider, "provider_name") ?? "").ToLowerInvariant();
+                        var source = Routes.BuiltInSources.FirstOrDefault(item =>
+                            name.Contains(item.Name.ToLowerInvariant())
+                            || (item.Id == "primevideo" && name.Contains("amazon"))
+                            || (item.Id == "jiohotstar" && name.Contains("hotstar")));
+                        if (source != null && !services.Contains(source)) services.Add(source);
+                    }
+                }
+            }
+            catch { }
+            return services;
         }
 
         private static bool IsTokenExpiring(string jwt)

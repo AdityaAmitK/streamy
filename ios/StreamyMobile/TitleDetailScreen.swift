@@ -145,6 +145,20 @@ struct TitleDetailScreen: View {
             }
             HStack(spacing: 10) {
                 watchlistMenu
+                if !DeviceDirectory.shared.others.isEmpty {
+                    Menu {
+                        ForEach(DeviceDirectory.shared.others) { device in
+                            Button(device.name, systemImage: device.symbol) {
+                                playTitleOn(device, preferred: sources.first?.service)
+                            }
+                        }
+                    } label: {
+                        Label("Play On", systemImage: "arrow.up.forward.app")
+                            .frame(maxWidth: .infinity, minHeight: 26)
+                    }
+                    .buttonStyle(.bordered).controlSize(.large)
+                    .accessibilityHint("Finds the best link and plays this title on another device")
+                }
                 if title.kind == "tv" {
                     Button { catalog.toggleFollow(title) } label: {
                         Label(following ? "Following" : "Follow", systemImage: following ? "checkmark" : "plus")
@@ -175,6 +189,33 @@ struct TitleDetailScreen: View {
         let url = exactLink(for: service)?.url ?? service.searchURL(for: title.displayTitle)
         workspace.history.recordOpened(service: service, url: url, title: title.displayTitle, artwork: title.artwork)
         NativePlayback.open(url)
+    }
+
+    private func playTitleOn(_ device: StreamyDevice, preferred: StreamingService? = nil) {
+        if let preferred, let url = exactLink(for: preferred)?.url {
+            sendURL(url, serviceName: preferred.displayName, to: device)
+            return
+        }
+        if preferred == nil, let first = watchSources.first, let url = exactLink(for: first.service)?.url {
+            sendURL(url, serviceName: first.service.displayName, to: device)
+            return
+        }
+        Task {
+            let result = await CatalogWatchlist.playOn(title, to: device, in: preferred, catalog: catalog, country: country) { notice = $0 }
+            destinationResult = catalog.destinations.cachedResult(title, country: country) ?? destinationResult
+            notice = result
+        }
+    }
+
+    private func sendURL(_ url: URL, serviceName: String, to device: StreamyDevice) {
+        Task {
+            do {
+                try await PlayRequests.send(title: title.displayTitle, url: url, to: device)
+                notice = CatalogNotice(text: "Sent to \(device.name) · \(serviceName)")
+            } catch {
+                notice = CatalogNotice(text: "Couldn’t send to \(device.name): \(error.localizedDescription)", isConfirmation: false)
+            }
+        }
     }
 
     private var watchlistMenu: some View {
@@ -324,6 +365,17 @@ struct TitleDetailScreen: View {
             ServiceBadge(service: service, size: 34)
             providerText(service.displayName, access.joined(separator: " · "))
             Spacer()
+            if !DeviceDirectory.shared.others.isEmpty {
+                Menu {
+                    ForEach(DeviceDirectory.shared.others) { device in
+                        Button(device.name, systemImage: device.symbol) { playTitleOn(device, preferred: service) }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.forward.app").frame(width: 32, height: 32)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Play \(service.displayName) on another device")
+            }
             Button(exact ? "Watch" : "Find") { watch(service) }
                 .buttonStyle(.bordered)
                 .accessibilityLabel("\(exact ? "Watch on" : "Find on") \(service.displayName)")
@@ -349,6 +401,17 @@ struct TitleDetailScreen: View {
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Save \(option.service.name) link")
+            }
+            if let url = option.url, !DeviceDirectory.shared.others.isEmpty {
+                Menu {
+                    ForEach(DeviceDirectory.shared.others) { device in
+                        Button(device.name, systemImage: device.symbol) { sendURL(url, serviceName: option.service.name, to: device) }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.forward.app").frame(width: 32, height: 32)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Play \(option.service.name) link on another device")
             }
             Button("Open") { if let url = option.url { NativePlayback.open(url) } }
                 .buttonStyle(.borderedProminent)
