@@ -313,12 +313,72 @@ enum VideoScript {
         const seekableStart = rangeCount ? video.seekable.start(0) : null;
         const seekableEnd = rangeCount && (!mediaIsLive || video.seekable.end(rangeCount - 1) <= video.currentTime + 86400)
           ? video.seekable.end(rangeCount - 1) : null;
+        const resolveImageURL = (raw) => {
+          if (!raw || typeof raw !== 'string') return '';
+          const trimmed = raw.trim();
+          if (!trimmed || trimmed.startsWith('blob:') || trimmed.startsWith('data:')) return '';
+          try {
+            const parsed = new URL(trimmed, location.href);
+            return parsed.protocol === 'https:' ? parsed.href : '';
+          } catch (_) { return ''; }
+        };
         const metadata = navigator.mediaSession?.metadata;
-        const artwork = video?.poster || metadata?.artwork?.[0]?.src || document.querySelector('meta[property="og:image"]')?.content || '';
-        // Netflix's player names the title and episode in its overlay rather than in page metadata.
-        const playerTitle = Array.from(document.querySelector('[data-uia="video-title"]')?.children || [])
+        let mediaSessionArtwork = '';
+        if (Array.isArray(metadata?.artwork) && metadata.artwork.length) {
+          let bestScore = -1;
+          for (const item of metadata.artwork) {
+            const src = resolveImageURL(item?.src);
+            if (!src) continue;
+            const m = String(item?.sizes || '').match(/(\d+)\s*x\s*(\d+)/i);
+            const score = m ? (parseInt(m[1], 10) * parseInt(m[2], 10)) : 0;
+            if (score >= bestScore) { bestScore = score; mediaSessionArtwork = src; }
+          }
+        }
+        let ytThumb = '';
+        if (location.hostname.endsWith('youtube.com')) {
+          const vid = new URLSearchParams(location.search).get('v') ||
+            (location.pathname.match(/^\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{11})/) || [])[1];
+          if (vid) ytThumb = `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+        }
+        let ldTitle = '', ldImage = '';
+        for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+          try {
+            const parsed = JSON.parse(script.textContent || '');
+            const items = Array.isArray(parsed) ? parsed : [parsed];
+            for (const obj of items) {
+              if (!ldTitle && typeof obj?.name === 'string' && obj.name.trim()) ldTitle = obj.name.trim();
+              if (!ldImage) {
+                const rawImg = typeof obj?.thumbnailUrl === 'string' ? obj.thumbnailUrl
+                  : (Array.isArray(obj?.thumbnailUrl) ? obj.thumbnailUrl[0]
+                  : (typeof obj?.image === 'string' ? obj.image
+                  : (Array.isArray(obj?.image) ? (typeof obj.image[0] === 'string' ? obj.image[0] : obj.image[0]?.url) : obj?.image?.url)));
+                ldImage = resolveImageURL(rawImg);
+              }
+            }
+          } catch (_) {}
+          if (ldTitle && ldImage) break;
+        }
+        const artwork = mediaSessionArtwork
+          || resolveImageURL(video?.poster)
+          || ytThumb
+          || ldImage
+          || resolveImageURL(document.querySelector('meta[property="og:image:secure_url"]')?.content)
+          || resolveImageURL(document.querySelector('meta[property="og:image"]')?.content)
+          || resolveImageURL(document.querySelector('meta[name="twitter:image"]')?.content)
+          || resolveImageURL(document.querySelector('link[rel="image_src"]')?.href)
+          || '';
+        // OTT players often show the active title/episode in player DOM overlays rather than document.title.
+        const netflixTitle = Array.from(document.querySelector('[data-uia="video-title"]')?.children || [])
           .map(node => node.textContent.trim()).filter(Boolean).join(' · ');
-        const pageTitle = metadata?.title || playerTitle || document.querySelector('meta[property="og:title"]')?.content || document.title;
+        const primeTitle = [
+          document.querySelector('.atvwebplayersdk-title-text')?.textContent?.trim(),
+          document.querySelector('.atvwebplayersdk-subtitle-text')?.textContent?.trim()
+        ].filter(Boolean).join(' · ');
+        const domTitle = netflixTitle || primeTitle
+          || document.querySelector('[data-testid="player-title"], [class*="player-title"], [class*="PlayerTitle"], h1.ytd-watch-metadata yt-formatted-string, #title h1 yt-formatted-string')?.textContent?.trim()
+          || '';
+        const msTitle = [metadata?.title?.trim(), metadata?.artist?.trim()].filter((s, i) => s && (i === 0 || (s !== metadata?.title?.trim() && s.length < 60 && !/^(netflix|prime video|jiohotstar|hotstar|sonyliv|zee5|youtube)$/i.test(s)))).join(' · ');
+        const pageTitle = msTitle || domTitle || ldTitle || document.querySelector('meta[property="og:title"]')?.content?.trim() || document.title;
         const area = video ? visibleArea(video) : 0;
         const viewport = Math.max(1, window.innerWidth * window.innerHeight);
         return {

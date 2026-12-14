@@ -685,12 +685,22 @@ final class WebViewStore {
     private func updateNowPlaying(service: StreamingService, state: VideoState) {
         guard handlesMediaKeys else { return }
         let controller = controller(for: service)
+        let currentURL = state.pageURL ?? controller.currentURL
+        let normalizedURL = PlaybackHistory.normalizedURL(currentURL, service: service)
+        let historyMatch = history.items.first {
+            $0.service == service && PlaybackHistory.normalizedURL($0.url, service: $0.service) == normalizedURL
+        }
+        let resolvedTitle = PageTitle.clean(state.pageTitle, service: service)
+            ?? PageTitle.clean(controller.title, service: service)
+            ?? historyMatch?.displayTitle
+            ?? PageTitle.fallback(for: currentURL, service: service)
+        let resolvedArtwork = state.artwork ?? historyMatch?.artwork
         RemotePlaybackController.shared.publishHostState(
             service: service.rawValue,
             serviceName: service.displayName,
-            title: state.pageTitle.isEmpty ? controller.title : state.pageTitle,
-            url: state.pageURL ?? controller.currentURL,
-            artwork: state.artwork,
+            title: resolvedTitle,
+            url: currentURL,
+            artwork: resolvedArtwork,
             hasVideo: state.hasVideo,
             playing: state.playing,
             position: state.position,

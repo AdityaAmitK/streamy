@@ -84,12 +84,16 @@ final class RemotePlaybackController {
     /// Other signed-in devices currently reporting playback state.
     private(set) var states: [RemotePlaybackState] = []
     /// Explicit target device chosen in the remote UI.
-    var selectedDeviceID: String?
+    var selectedDeviceID: String? {
+        didSet { onStatesChanged?(activeState) }
+    }
     /// Last command error (transient, cleared on next successful command).
     private(set) var lastError: String?
 
     /// Invoked on the host (macOS) when a remote device sends a playback command.
     @ObservationIgnored var onCommand: ((String, Double) -> Void)?
+    /// Invoked on the controller (iOS) whenever the active remote playback state changes.
+    @ObservationIgnored var onStatesChanged: ((RemotePlaybackState?) -> Void)?
 
     @ObservationIgnored private var statesSubscription: AnyCancellable?
     @ObservationIgnored private var commandsSubscription: AnyCancellable?
@@ -147,6 +151,7 @@ final class RemotePlaybackController {
             if let selected = self.selectedDeviceID, !others.contains(where: { $0.deviceId == selected }) {
                 self.selectedDeviceID = others.first?.deviceId
             }
+            self.onStatesChanged?(self.activeState)
         }, onError: { [weak self] _ in
             AccountSync.shared.retrySoon { self?.subscribeStates() }
         })
@@ -207,6 +212,7 @@ final class RemotePlaybackController {
         }
         state.updatedAt = nowMS
         states[index] = state
+        onStatesChanged?(activeState)
     }
 
     // MARK: - Host (macOS)
@@ -310,6 +316,7 @@ final class RemotePlaybackController {
             significantChange = force
                 || prev.service != next.service
                 || prev.title != next.title
+                || prev.artwork != next.artwork
                 || prev.hasVideo != next.hasVideo
                 || prev.playing != next.playing
                 || prev.isLive != next.isLive

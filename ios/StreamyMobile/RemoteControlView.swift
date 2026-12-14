@@ -137,6 +137,7 @@ struct RemoteControlSheet: View {
                         Label(error, systemImage: "exclamationmark.circle")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                    lockScreenToggle
                 }
                 .frame(maxWidth: 440)
                 .padding(24)
@@ -152,6 +153,21 @@ struct RemoteControlSheet: View {
             if let current, current == pickedID { remote.selectedDeviceID = current }
         }
         .presentationDragIndicator(.visible)
+    }
+
+    private var lockScreenToggle: some View {
+        let lockScreen = LockScreenRemote.shared
+        return VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(get: { lockScreen.isEnabled }, set: { lockScreen.isEnabled = $0 })) {
+                Label("Lock Screen Controls", systemImage: "lock.iphone")
+                    .font(.subheadline.weight(.medium))
+            }
+            Text("Show playback controls on your Lock Screen and Control Center while watching on Mac.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 14, style: .continuous))
     }
 }
 

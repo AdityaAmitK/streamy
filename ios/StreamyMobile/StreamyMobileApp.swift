@@ -24,6 +24,7 @@ final class MobileWorkspace {
         StreamyAccount.shared.afterDelete = { [weak self] in self?.eraseDevice() }
         PlayRequests.open = { NativePlayback.open($0) }
         PlayRequests.startListening()
+        RemotePlaybackController.shared.onStatesChanged = { LockScreenRemote.shared.sync($0) }
         RemotePlaybackController.shared.startWatchingStates()
         Self.removeYouTubeSession()
     }
