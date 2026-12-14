@@ -5,6 +5,7 @@ import UIKit
 struct HomeScreen: View {
     let workspace: MobileWorkspace
     @Binding var tab: AppTab
+    let openRemote: () -> Void
     @AppStorage("serviceOrder") private var serviceOrder = ""
     @AppStorage("visibleServices") private var visible = ServiceSelection.defaultVisible
     @AppStorage("catalogCountry") private var country = "IN"
@@ -42,6 +43,11 @@ struct HomeScreen: View {
             .libraryCanvas()
             .navigationTitle("Home")
             .toolbar {
+                if !RemotePlaybackController.shared.macDevices.isEmpty || RemotePlaybackController.shared.hasActiveRemotePlayback {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Remote Control", systemImage: "appletvremote.gen4", action: openRemote)
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { tab = .history } label: { Label("History", systemImage: "clock.arrow.circlepath") }
                 }

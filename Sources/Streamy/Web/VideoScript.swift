@@ -336,6 +336,7 @@ enum VideoScript {
           waiting: !!video && !video.paused && !video.ended && (waiting || video.readyState < 3),
           pageURL: location.href, pageTitle,
           ended: !!video?.ended, volume: video?.volume ?? 1, muted: !!video?.muted,
+          playbackRate: video && Number.isFinite(video.playbackRate) && video.playbackRate > 0 ? video.playbackRate : 1,
           canPictureInPicture: !!video && (!!document.pictureInPictureEnabled || !!video.webkitSupportsPresentationMode?.('picture-in-picture')),
           pictureInPicture: !!document.pictureInPictureElement || video?.webkitPresentationMode === 'picture-in-picture',
           hasCaptions: tracks.length > 0, captionsEnabled: tracks.some(t => t.mode === 'showing'), artwork,
@@ -534,7 +535,7 @@ enum VideoScript {
       for (const event of ['playing', 'canplay', 'seeked', 'ended']) document.addEventListener(event, e => {
         if (e.target === primary) { waiting = false; report(); }
       }, true);
-      const MEDIA_EVENTS = ['loadedmetadata', 'resize', 'durationchange', 'play', 'playing', 'pause', 'ended', 'emptied', 'fullscreenchange', 'volumechange', 'enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged', 'seeked', 'progress', 'error'];
+      const MEDIA_EVENTS = ['loadedmetadata', 'resize', 'durationchange', 'play', 'playing', 'pause', 'ended', 'emptied', 'fullscreenchange', 'volumechange', 'ratechange', 'enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged', 'seeked', 'progress', 'error'];
       for (const name of MEDIA_EVENTS) document.addEventListener(name, scheduleScan, true);
       document.addEventListener('visibilitychange', () => {
         report();

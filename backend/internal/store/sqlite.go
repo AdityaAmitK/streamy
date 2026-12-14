@@ -32,6 +32,11 @@ type Store struct {
 	// Protect the signaling room registry. Each room locks its own queues.
 	signalMu     sync.RWMutex
 	signalAccess map[string]*signalParty
+
+	// Ephemeral remote playback state and command queues per account/device.
+	remoteMu       sync.RWMutex
+	remoteStates   map[string]map[string]remotePlaybackState
+	remoteCommands map[string]map[string][]remoteCommand
 }
 
 const schema = `
@@ -187,7 +192,11 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{
-		DB: db, partyLocks: make(map[string]*partyLock), signalAccess: make(map[string]*signalParty),
+		DB:             db,
+		partyLocks:     make(map[string]*partyLock),
+		signalAccess:   make(map[string]*signalParty),
+		remoteStates:   make(map[string]map[string]remotePlaybackState),
+		remoteCommands: make(map[string]map[string][]remoteCommand),
 	}
 	if err := s.ensureWatchlistSchema(context.Background()); err != nil {
 		db.Close()
@@ -255,6 +264,8 @@ func (s *Store) Call(ctx context.Context, id auth.Identity, fn string, raw json.
 		return s.syncItems(ctx, id.Subject, fn, raw)
 	case strings.HasPrefix(fn, "devices:"), strings.HasPrefix(fn, "play:"):
 		return s.devicesAndPlay(ctx, id.Subject, fn, raw)
+	case strings.HasPrefix(fn, "remote:"):
+		return s.remoteCall(ctx, id.Subject, fn, raw)
 	default:
 		return nil, InputError("Unknown function.")
 	}
@@ -276,8 +287,20 @@ func signalTopic(code, peerID string) string { return partyTopic("signals", code
 
 func SubscriptionTopic(fn, subject string, raw json.RawMessage) (string, error) {
 	switch fn {
-	case "sync:changes", "devices:list", "play:pending", "watchParty:myRooms", "watchlist:list":
+	case "sync:changes", "devices:list", "play:pending", "watchParty:myRooms", "watchlist:list", "remote:states":
 		return accountTopic(fn, subject), nil
+	case "remote:commands":
+		var args struct {
+			DeviceID string `json:"deviceId"`
+		}
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return "", InputError("Invalid arguments.")
+		}
+		deviceID := strings.TrimSpace(args.DeviceID)
+		if deviceID == "" || len(deviceID) > 128 {
+			return "", InputError("Invalid device ID.")
+		}
+		return remoteCommandTopic(subject, deviceID), nil
 	case "watchlist:detail", "watchlist:changes":
 		var args struct {
 			WatchlistID string `json:"watchlistId"`

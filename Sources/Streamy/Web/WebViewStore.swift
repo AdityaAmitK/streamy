@@ -685,6 +685,24 @@ final class WebViewStore {
     private func updateNowPlaying(service: StreamingService, state: VideoState) {
         guard handlesMediaKeys else { return }
         let controller = controller(for: service)
+        RemotePlaybackController.shared.publishHostState(
+            service: service.rawValue,
+            serviceName: service.displayName,
+            title: state.pageTitle.isEmpty ? controller.title : state.pageTitle,
+            url: state.pageURL ?? controller.currentURL,
+            artwork: state.artwork,
+            hasVideo: state.hasVideo,
+            playing: state.playing,
+            position: state.position,
+            duration: state.duration,
+            isLive: state.isLive,
+            volume: state.volume,
+            muted: state.muted,
+            playbackRate: state.playbackRate,
+            inFullscreen: state.inFullscreen || controller.fullscreenState != .notInFullscreen,
+            hasCaptions: state.hasCaptions,
+            captionsEnabled: state.captionsEnabled
+        )
         if controller.usesPlayerHost {
             // Streamy Player's Chromium publishes its own Now Playing entry and receives media keys for its
             // pages (MediaSession). Streamy steps aside so there is one owner; Streamy's own menus and
@@ -713,6 +731,14 @@ final class WebViewStore {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             MPNowPlayingInfoCenter.default().playbackState = .stopped
         }
+    }
+
+    func handleRemoteCommand(_ action: String, value: Double = 0) {
+        if action == "fullscreen" {
+            toggleFullScreen()
+            return
+        }
+        remotePlaybackCommand(action, value: value)
     }
 
     private func remotePlaybackCommand(_ action: String, value: Double = 0) {
