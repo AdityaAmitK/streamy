@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage(LiveSportsStore.menuBarKey) private var menuBarSports = true
     @AppStorage(LiveSportsStore.favoriteTeamsKey) private var favoriteTeamsRaw = ""
     @AppStorage("unloadIdleServices") private var unloadIdle = false
+    @AppStorage(YouTubeJumpAhead.enabledKey) private var youtubeAutoJumpAhead = false
     @AppStorage("catalogCountry") private var country = "IN"
     @State private var managesSources = false
     @State private var managesTeams = false
@@ -199,6 +200,15 @@ struct SettingsView: View {
 
     private var playback: some View {
         Form {
+            Section("YouTube") {
+                Toggle(isOn: $youtubeAutoJumpAhead) {
+                    Text("Auto Jump Ahead (YouTube Premium)")
+                    Text("Silently skips sponsored and commonly skipped segments using YouTube Premium’s built-in Jump Ahead button.")
+                }
+                .onChange(of: youtubeAutoJumpAhead) { _, _ in
+                    NotificationCenter.default.post(name: YouTubeJumpAhead.changed, object: nil)
+                }
+            }
             Section {
                 ForEach(store.services) { service in
                     DisclosureGroup {

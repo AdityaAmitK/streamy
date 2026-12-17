@@ -70,6 +70,7 @@ final class ServiceWebController {
     @ObservationIgnored private var storedWebView: WKWebView?
     @ObservationIgnored private var adGuardSetup: Task<Void, Never>?
     @ObservationIgnored private var adGuardObserverTask: Task<Void, Never>?
+    @ObservationIgnored private var jumpAheadObserverTask: Task<Void, Never>?
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private let delegate: ServiceWebDelegate
@@ -97,6 +98,9 @@ final class ServiceWebController {
         self.delegate.onFinish = { [weak self] in
             self?.isRecovering = false
             self?.applySearchTerm()
+            if self?.service == .youtube {
+                YouTubeJumpAhead.applyEnabledState(to: self?.storedWebView)
+            }
         }
         self.delegate.onFailure = { [weak self] error in self?.navigationFailed(error) }
         self.delegate.onTermination = { [weak self] in
@@ -122,10 +126,19 @@ final class ServiceWebController {
                 self?.reapplyAdGuard()
             }
         }
+        if service == .youtube {
+            self.jumpAheadObserverTask = Task { @MainActor [weak self] in
+                for await _ in NotificationCenter.default.notifications(named: YouTubeJumpAhead.changed) {
+                    guard !Task.isCancelled else { break }
+                    YouTubeJumpAhead.applyEnabledState(to: self?.storedWebView)
+                }
+            }
+        }
     }
 
     deinit {
         adGuardObserverTask?.cancel()
+        jumpAheadObserverTask?.cancel()
     }
 
     private func reapplyAdGuard() {
@@ -135,6 +148,9 @@ final class ServiceWebController {
         controller.removeAllUserScripts()
         controller.addUserScript(VideoScript.userScript())
         controller.addUserScript(VideoScript.fullscreenRouteScript())
+        if service == .youtube {
+            controller.addUserScript(YouTubeJumpAhead.userScript())
+        }
         adGuardSetup = AdGuardBlocker.shared.attach(to: webView)
         if webView.url != nil {
             if let setup = adGuardSetup {
@@ -571,6 +587,9 @@ final class ServiceWebController {
         configuration.userContentController.add(VideoMessageProxy(target: self), contentWorld: .defaultClient, name: VideoScript.messageName)
         configuration.userContentController.addUserScript(VideoScript.fullscreenRouteScript())
         configuration.userContentController.addScriptMessageHandler(FullscreenRouteProxy(target: self), contentWorld: .page, name: VideoScript.fullscreenRouteName)
+        if service == .youtube {
+            configuration.userContentController.addUserScript(YouTubeJumpAhead.userScript())
+        }
         let webView = WKWebView(frame: .zero, configuration: configuration)
 
         adGuardSetup = AdGuardBlocker.shared.attach(to: webView)
