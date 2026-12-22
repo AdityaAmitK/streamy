@@ -19,7 +19,7 @@ Streamy is a native desktop & mobile companion for your streaming services — b
 - **Shared Cross-Platform Queue**: Queue videos from YouTube, Netflix, Prime Video, JioHotstar, SonyLIV, ZEE5, FanCode, or any URL — add from Title Detail, right-click menus, current page, or pasted links, reorder/play any item, and auto-advance across platforms.
 - **Per-Platform Series Next Episode Sync**: Platform-specific episode identity matching and native player hooks (Netflix Cadmium, YouTube `#movie_player`, plus JioHotstar, Prime Video, SonyLIV, ZEE5, and FanCode) keep episodes, play/pause, and seeks tightly synced across Mac and Windows.
 - **Unified Search, Watchlist & History**: Search across all streaming platforms + YouTube in one place (`⌘K` / `Ctrl+K`), see where titles stream in your region, track Continue Watching, and sync across devices.
-- **Built-in Ad Blocking**: Consolidated AdGuard rules and scriptlets served from the backend and enforced natively in WebKit (`WKContentRuleList`) and WebView2.
+- **Built-in Ad Blocking**: Consolidated AdGuard rules and scriptlets served from the backend and enforced natively in WebKit (`WKContentRuleList`) and WebView2. On the Mac, each source has its own switch.
 
 ---
 

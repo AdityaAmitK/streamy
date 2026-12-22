@@ -156,7 +156,11 @@
 
     const startYouTubeObserver = () => {
       if (!document.documentElement) return;
-      const obs = new MutationObserver(handleYouTubeAd);
+      // YouTube changes classes many times a second during playback; check at most every 100 ms.
+      let pending = 0;
+      const obs = new MutationObserver(() => {
+        if (!pending) pending = setTimeout(() => { pending = 0; handleYouTubeAd(); }, 100);
+      });
       obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
       setInterval(handleYouTubeAd, 500);
     };

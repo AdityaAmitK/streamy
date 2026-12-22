@@ -69,6 +69,8 @@ final class ServiceWebController {
     @ObservationIgnored private var restoreURL: URL?
     @ObservationIgnored private var storedWebView: WKWebView?
     @ObservationIgnored private var adGuardSetup: Task<Void, Never>?
+    /// Whether the current web view was set up with ad blocking.
+    @ObservationIgnored private var blocksAds = false
     @ObservationIgnored private var adGuardObserverTask: Task<Void, Never>?
     @ObservationIgnored private var jumpAheadObserverTask: Task<Void, Never>?
     @ObservationIgnored private var loadGeneration = 0
@@ -141,6 +143,8 @@ final class ServiceWebController {
         jumpAheadObserverTask?.cancel()
     }
 
+    /// Follows a change to the filters or to this source's switch. Only a switch reloads the page: refreshed
+    /// filters must not interrupt playback, so their scripts wait for the next load.
     private func reapplyAdGuard() {
         guard !usesPlayerHost, let webView = storedWebView else { return }
         let controller = webView.configuration.userContentController
@@ -151,8 +155,14 @@ final class ServiceWebController {
         if service == .youtube {
             controller.addUserScript(YouTubeJumpAhead.userScript())
         }
-        adGuardSetup = AdGuardBlocker.shared.attach(to: webView)
-        if webView.url != nil {
+        adGuardSetup = AdGuardBlocker.shared.attach(to: webView, for: service)
+        let blocked = blocksAds
+        blocksAds = AdGuardBlocker.shared.isEnabled(for: service)
+        guard blocksAds != blocked else { return }
+        // The visible source returns to its saved position; a background one just reloads.
+        if !isSuspended, webView.url != nil {
+            retryPlayback()
+        } else if webView.url != nil {
             if let setup = adGuardSetup {
                 Task { @MainActor [weak webView] in
                     await setup.value
@@ -592,7 +602,8 @@ final class ServiceWebController {
         }
         let webView = WKWebView(frame: .zero, configuration: configuration)
 
-        adGuardSetup = AdGuardBlocker.shared.attach(to: webView)
+        adGuardSetup = AdGuardBlocker.shared.attach(to: webView, for: service)
+        blocksAds = AdGuardBlocker.shared.isEnabled(for: service)
 
         webView.setAllMediaPlaybackSuspended(isSuspended)
         webView.customUserAgent = Self.userAgent
@@ -714,6 +725,7 @@ final class ServiceWebController {
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         screenObserver = nil
         applyVideoSettings()
+        storedWebView?.evaluateJavaScript("window.__streamyFullscreenEnded?.();", in: nil, in: .page) { _ in }
         // Return the web view only if no other host took it while it was away.
         if let webView = storedWebView, webView.window === window {
             rememberPageFocus(webView)

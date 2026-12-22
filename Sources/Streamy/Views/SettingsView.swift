@@ -124,7 +124,17 @@ struct SettingsView: View {
                 let blocker = AdGuardBlocker.shared
                 Toggle(isOn: Binding(get: { blocker.isEnabled }, set: { blocker.isEnabled = $0 })) {
                     Text("Block ads in built-in players")
-                    Text("Applies AdGuard filter lists, cosmetic hiding, and scriptlets across WebKit and Streamy Player. Reload open tabs after changing.")
+                    Text("Turn it off for a source whose videos won’t play. Changing a source reloads it.")
+                }
+                if blocker.isEnabled {
+                    ForEach(store.services) { service in
+                        Toggle(isOn: Binding(get: { blocker.isSelected(service) }, set: { blocker.setSelected($0, for: service) })) {
+                            HStack(spacing: 10) { ServiceBadge(service: service, size: 22); Text(service.displayName) }
+                            if !AdGuardBlocker.supportedServices.contains(service) {
+                                Text("No rules made for this source. Blocking may stop its videos.")
+                            }
+                        }
+                    }
                 }
                 HStack {
                     if blocker.isUpdating {
