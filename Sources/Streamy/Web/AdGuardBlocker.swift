@@ -17,6 +17,7 @@ final class AdGuardBlocker {
     static let changed = Notification.Name("StreamyAdGuardChanged")
 
     private static let enabledKey = "adguard.enabled"
+    private static let servicesKey = "adguard.services"
     private static let lastUpdatedKey = "adguard.lastUpdated"
     private static let ruleCountKey = "adguard.ruleCount"
     private static let rulesVersionKey = "adguard.rulesVersion"
@@ -33,6 +34,10 @@ final class AdGuardBlocker {
     /// Services whose players hang or show ads unless Google IMA3 is redirected/stubbed.
     nonisolated static let defaultImaStubHosts = ["sonyliv.com", "zee5.com", "fancode.com"]
 
+    /// Sources with ad rules written for their players. Blocking starts off everywhere else, where the generic
+    /// domain rules have no ads to remove and can stop a player that waits on a blocked request.
+    static let supportedServices: Set<StreamingService> = [.youtube, .sonyliv, .zee5, .jiohotstar, .fancode]
+
     private struct CachedBundle: Sendable {
         let etag: String?
         let rulesJSON: String
@@ -42,12 +47,31 @@ final class AdGuardBlocker {
         let imaStubHosts: [String]
     }
 
+    /// The master switch. Sources also have their own; see `isEnabled(for:)`.
     var isEnabled: Bool {
         didSet {
             guard isEnabled != oldValue else { return }
             UserDefaults.standard.set(isEnabled, forKey: Self.enabledKey)
             NotificationCenter.default.post(name: Self.changed, object: nil)
+            warmUp()
         }
+    }
+
+    /// The user's per-source choices, by service ID. Sources without one use `supportedServices`.
+    private var serviceChoices: [String: Bool]
+
+    func isSelected(_ service: StreamingService) -> Bool {
+        serviceChoices[service.rawValue] ?? Self.supportedServices.contains(service)
+    }
+
+    /// Whether ads are blocked in this source's player.
+    func isEnabled(for service: StreamingService) -> Bool { isEnabled && isSelected(service) }
+
+    func setSelected(_ selected: Bool, for service: StreamingService) {
+        guard selected != isSelected(service) else { return }
+        serviceChoices[service.rawValue] = selected
+        UserDefaults.standard.set(serviceChoices, forKey: Self.servicesKey)
+        NotificationCenter.default.post(name: Self.changed, object: nil)
     }
 
     private(set) var lastUpdated: Date?
@@ -67,6 +91,7 @@ final class AdGuardBlocker {
         } else {
             self.isEnabled = defaults.bool(forKey: Self.enabledKey)
         }
+        self.serviceChoices = defaults.dictionary(forKey: Self.servicesKey) as? [String: Bool] ?? [:]
         self.lastUpdated = defaults.object(forKey: Self.lastUpdatedKey) as? Date
         self.ruleCount = defaults.integer(forKey: Self.ruleCountKey)
 
@@ -93,11 +118,11 @@ final class AdGuardBlocker {
         Task { await updateFilters() }
     }
 
-    /// Attaches AdGuard content rules and scriptlets to a player `WKWebView`.
+    /// Attaches AdGuard content rules and scriptlets to a source's `WKWebView`, if blocking is on for that source.
     /// Safe to call right after `WKWebView` creation on both macOS and iOS.
     @discardableResult
-    func attach(to webView: WKWebView) -> Task<Void, Never>? {
-        guard isEnabled else { return nil }
+    func attach(to webView: WKWebView, for service: StreamingService) -> Task<Void, Never>? {
+        guard isEnabled(for: service) else { return nil }
         let controller = webView.configuration.userContentController
 
         if let scriptletSource = cachedBundle?.scriptlets ?? Self.loadBundledScriptletsSource() {
@@ -130,7 +155,7 @@ final class AdGuardBlocker {
 
         let task = ensureRuleList()
         return Task { @MainActor [weak webView] in
-            guard let list = await task.value, let webView, self.isEnabled else { return }
+            guard let list = await task.value, let webView, self.isEnabled(for: service) else { return }
             webView.configuration.userContentController.add(list)
         }
     }
@@ -230,7 +255,7 @@ final class AdGuardBlocker {
                 return existing
             }
             let json = self.cachedBundle?.rulesJSON ?? Self.loadBundledRulesJSON()
-            guard let json else { return nil }
+            guard let json else { self.compileTask = nil; return nil }
             do {
                 if let list = try await WKContentRuleListStore.default().compileContentRuleList(
                     forIdentifier: Self.ruleListIdentifier,
@@ -256,6 +281,8 @@ final class AdGuardBlocker {
                     return fallbackList
                 }
             }
+            // Let the next player try again instead of remembering the failure until relaunch.
+            self.compileTask = nil
             return nil
         }
         compileTask = task

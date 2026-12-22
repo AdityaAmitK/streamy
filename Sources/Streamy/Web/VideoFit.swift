@@ -129,7 +129,7 @@ final class VideoMessageProxy: NSObject, WKScriptMessageHandler {
     }
 }
 
-/// Answers the page-world full-screen shim: "handled" when Streamy presented the video, otherwise "native".
+/// Answers the page-world full-screen shim: "entered" or "exited" when Streamy handled the request, otherwise "native".
 final class FullscreenRouteProxy: NSObject, WKScriptMessageHandlerWithReply {
     private weak var target: ServiceWebController?
 
@@ -140,7 +140,13 @@ final class FullscreenRouteProxy: NSObject, WKScriptMessageHandlerWithReply {
 
     @MainActor
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
-        (target?.routePageFullscreen() == true ? "handled" : "native", nil)
+        guard let target else { return ("native", nil) }
+        if message.body as? String == "exit" {
+            target.exitDisplayFullscreen()
+            return ("exited", nil)
+        }
+        guard target.routePageFullscreen() else { return ("native", nil) }
+        return (target.fillsDisplay ? "entered" : "exited", nil)
     }
 }
 

@@ -680,7 +680,7 @@ struct ContentView: View {
         add(isViewing ? "Exit Viewing Mode" : "Enter Viewing Mode") { if isViewing { exitViewing() } else { focusMode = true } }
         add(store.miniPlayer ? "Exit Mini-player" : "Mini-player", enabled: video.hasVideo) { store.toggleMiniPlayer() }
         add("Picture in Picture", enabled: video.canPictureInPicture) { store.playbackCommand("pip") }
-        add("Full Screen Video", enabled: video.hasVideo && !store.fullscreenTransitioning) { store.toggleFullScreen() }
+        add(video.inFullscreen ? "Exit Full Screen Video" : "Full Screen Video", enabled: (video.hasVideo || video.inFullscreen) && !store.fullscreenTransitioning) { store.toggleFullScreen() }
         add("Full Screen Window", enabled: !store.fullscreenTransitioning) { store.toggleWindowFullScreen() }
         add(store.selectedController.fillsVideo ? "Turn Off Zoom to Fill" : "Zoom to Fill", enabled: video.hasVideo) { store.setFillsVideo(!store.selectedController.fillsVideo) }
         let watchalong = NSMenu(title: "Watchalong")
@@ -702,6 +702,11 @@ struct ContentView: View {
         menu.addItem(watchalongItem)
         menu.addItem(.separator())
         add("Retry Playback") { store.selectedController.retryPlayback() }
+        if AdGuardBlocker.shared.isEnabled {
+            let service = store.selectedController.service
+            let blocking = AdGuardBlocker.shared.isSelected(service)
+            add("\(blocking ? "Turn Off" : "Turn On") Ad Blocking for \(service.displayName)") { AdGuardBlocker.shared.setSelected(!blocking, for: service) }
+        }
         add("Playback Quality…") { store.showsDiagnostics = true }
         add("Open in Safari") { store.openCurrentInSafari() }
         return menu

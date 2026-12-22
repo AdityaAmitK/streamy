@@ -13,6 +13,10 @@ struct PlaybackRecoveryBanner: View {
                 Text(issue).font(.callout).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button("Retry playback") { controller.retryPlayback() }.buttonStyle(.borderedProminent)
+                    if AdGuardBlocker.shared.isEnabled(for: controller.service) {
+                        Button("Turn Off Ad Blocking") { AdGuardBlocker.shared.setSelected(false, for: controller.service) }
+                            .help("Stops blocking ads on \(controller.service.displayName) only, then retries")
+                    }
                     Button("Open in Safari", action: onOpenInSafari)
                     Spacer(minLength: 0)
                     Button("Dismiss") { controller.dismissPlaybackIssue() }

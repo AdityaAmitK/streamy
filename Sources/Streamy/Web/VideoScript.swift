@@ -26,14 +26,50 @@ enum VideoScript {
       const handler = window.webkit?.messageHandlers?.streamyFullscreen;
       if (!handler || window.__streamyFullscreenRoute) return;
       window.__streamyFullscreenRoute = true;
+
+      // In Safari, JioHotstar takes its player out of the page before asking for full screen and puts it back only once
+      // `fullscreenchange` reports its own element. Streamy's window is not page full screen, so report it here;
+      // otherwise the player never returns and the screen stays black.
+      const reports = /(^|\.)(jio)?hotstar\.com$/i.test(location.hostname);
+      let presented = null;
+      const present = element => {
+        if (!reports || presented === element) return;
+        const target = element || presented;
+        presented = element;
+        (target.isConnected ? target : document).dispatchEvent(new Event('fullscreenchange', { bubbles: true }));
+      };
+      if (reports) {
+        for (const name of ['fullscreenElement', 'webkitFullscreenElement', 'webkitCurrentFullScreenElement']) {
+          const native = Object.getOwnPropertyDescriptor(Document.prototype, name)?.get;
+          if (native) Object.defineProperty(document, name, { configurable: true, get: () => presented || native.call(document) });
+        }
+        for (const name of ['exitFullscreen', 'webkitExitFullscreen', 'webkitCancelFullScreen']) {
+          const native = document[name];
+          if (typeof native === 'function') document[name] = () =>
+            presented ? handler.postMessage('exit').then(() => present(null)) : native.call(document);
+        }
+        // Streamy calls this when its window closes by any other route, such as Escape.
+        window.__streamyFullscreenEnded = () => present(null);
+      }
+
       const wrap = (prototype, name) => {
         const original = prototype?.[name];
         if (typeof original !== 'function') return;
         prototype[name] = function (...args) {
+          if (presented) return Promise.resolve();
           if (document.fullscreenElement || document.webkitFullscreenElement || !navigator.userActivation?.isActive)
             return original.apply(this, args);
+          // The element the provider would show full screen holds its controls; the page script can use it as the player.
+          document.querySelector('[data-streamy-fullscreen-target]')?.removeAttribute('data-streamy-fullscreen-target');
+          this.setAttribute('data-streamy-fullscreen-target', '');
           return handler.postMessage('toggle').then(
-            reply => reply === 'handled' ? undefined : original.apply(this, args),
+            reply => {
+              if (reply === 'native') return original.apply(this, args);
+              present(this);
+              // Full screen was started from Streamy's own menu, so this request ended it. Report both, or the player
+              // the page just removed would not come back.
+              if (reply === 'exited') setTimeout(() => present(null), 150);
+            },
             () => original.apply(this, args));
         };
       };
@@ -157,10 +193,15 @@ enum VideoScript {
         const rect = video.getBoundingClientRect();
         if (rect.width < 2 || rect.height < 2) return 0;
         const style = getComputedStyle(video);
-        if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return 0;
+        if (style.display === 'none' || Number(style.opacity) === 0) return 0;
         const width = Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0);
         const height = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0);
-        return width > 0 && height > 0 ? width * height : 0;
+        const area = width > 0 && height > 0 ? width * height : 0;
+        // Isolation hides everything outside the player, including a player-sized video the provider switches to
+        // (an ad ending, the next episode). Still count that one, or full screen stays black on the old video.
+        if (style.visibility === 'hidden' &&
+            !(root.hasAttribute('data-streamy-isolate') && area >= window.innerWidth * window.innerHeight / 2)) return 0;
+        return area;
       }
 
       function findPrimary() {
@@ -215,6 +256,10 @@ enum VideoScript {
       const PLAYER_PATH_OVERRIDES = { width: '100%', height: '100%', 'max-width': 'none', 'max-height': 'none', 'min-height': '0', padding: '0', margin: '0' };
       let isolatedAncestors = [];
       let player = null;
+      // The last player pinned in this full-screen session, for when the page is measured mid-resize.
+      let lastPlayer = null;
+      // The provider's page is already a full-window player, so it is shown as it is.
+      let pageFills = false;
       // An embedded frame that isolates its video asks this document to pin the frame element itself.
       let isolatingFrame = null;
       let notifiedParent = false;
@@ -222,16 +267,35 @@ enum VideoScript {
 
       // The provider's player box: the highest ancestor that still closely wraps the video, so its controls stay usable.
       function findPlayer() {
-        const video = primary.getBoundingClientRect();
+        // YouTube sizes its video in inline pixels, which lag behind a resize or a page restore. Measuring from the video
+        // then finds no player and hides every control, so measure from YouTube's own player box.
+        const known = primary.closest('.html5-video-player');
+        const video = (known || primary).getBoundingClientRect();
         const area = video.width * video.height;
-        let found = null;
-        for (let element = parentOf(primary); element && element !== root && element !== document.body; element = parentOf(element)) {
+        let found = known;
+        for (let element = parentOf(known || primary); element && element !== root && element !== document.body; element = parentOf(element)) {
           const box = element.getBoundingClientRect();
           if (box.left > video.left + 2 || box.top > video.top + 2 || box.right < video.right - 2 || box.bottom < video.bottom - 2) continue;
           if (box.width * box.height > area * 1.5) break;
           found = element;
         }
-        return found;
+        if (found) return found;
+        const target = document.querySelector('[data-streamy-fullscreen-target]');
+        return [target, lastPlayer].find(element => element?.isConnected && element !== primary && element !== root &&
+          element !== document.body && element.contains(primary)) || null;
+      }
+
+      // JioHotstar lays its player out over the whole window, with controls and spare videos beside the
+      // video's own box. Pinning that box would hide them, and a larger window is all full screen needs.
+      function fillsPage() {
+        const video = primary.getBoundingClientRect();
+        return video.left <= 2 && video.top <= 2 && video.right >= window.innerWidth - 2 && video.bottom >= window.innerHeight - 2;
+      }
+
+      function endIsolation() {
+        pageFills = false;
+        lastPlayer = null;
+        document.querySelector('[data-streamy-fullscreen-target]')?.removeAttribute('data-streamy-fullscreen-target');
       }
 
       function notifyParent(isolated) {
@@ -267,10 +331,18 @@ enum VideoScript {
         // Swift isolates only the frame that owns the active video; its parents pin the frame element instead.
         const anchor = isolatingFrame?.isConnected ? isolatingFrame : (config.isolate ? primary : null);
         notifyParent(!!anchor);
+        if (!config.isolate || !config.isolatePlayer) endIsolation();
         if (!anchor) return;
+        if (anchor === primary && config.isolatePlayer) {
+          pageFills ||= !primary.closest('.html5-video-player') && fillsPage();
+          if (pageFills) return;
+        }
         // Measure before isolating: the page's own layout identifies the player box.
         player = anchor === isolatingFrame ? anchor : (config.isolatePlayer ? findPlayer() : null);
-        if (player) player.setAttribute('data-streamy-player', '');
+        if (player) {
+          player.setAttribute('data-streamy-player', '');
+          if (player !== isolatingFrame) lastPlayer = player;
+        }
         // "frame" pins only the embedded frame; this document's own video stays hidden.
         root.setAttribute('data-streamy-isolate', anchor === isolatingFrame ? 'frame' : '');
         // Rounded overflow clips (YouTube's player) still crop a fixed video in WebKit; cross shadow roots too.
@@ -286,6 +358,8 @@ enum VideoScript {
           }
           isolatedAncestors.push({ element, saved });
         }
+        // Players place their controls from script on resize, and pinning resizes the player without one.
+        if (config.isolatePlayer) setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
       }
 
       function detach() {
@@ -370,7 +444,7 @@ enum VideoScript {
           if (primary) primary.setAttribute('data-streamy-primary', '');
         }
         updateInlineFill();
-        if (config.isolate && !isolatingFrame && (!primary !== !root.hasAttribute('data-streamy-isolate') || (primary && !isolatedAncestors.length))) updateIsolation();
+        if (config.isolate && !pageFills && !isolatingFrame && (!primary !== !root.hasAttribute('data-streamy-isolate') || (primary && !isolatedAncestors.length))) updateIsolation();
         const nextKey = primary ? location.href + '|' + primary.currentSrc : '';
         if (mediaKey !== nextKey) { mediaKey = nextKey; mediaChangedAt = Date.now(); mediaIsLive = false; stalls = 0; waiting = false; }
         scheduleReport();
@@ -585,7 +659,7 @@ enum VideoScript {
             case 'f':
               if (window.webkit?.messageHandlers?.streamyFullscreen) {
                 window.webkit.messageHandlers.streamyFullscreen.postMessage('toggle').then(
-                  reply => { if (reply !== 'handled') void command('fullscreen'); },
+                  reply => { if (reply === 'native') void command('fullscreen'); },
                   () => { void command('fullscreen'); }
                 );
               } else {
