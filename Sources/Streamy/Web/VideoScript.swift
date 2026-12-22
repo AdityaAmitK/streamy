@@ -267,13 +267,15 @@ enum VideoScript {
 
       // The provider's player box: the highest ancestor that still closely wraps the video, so its controls stay usable.
       function findPlayer() {
-        // YouTube sizes its video in inline pixels, which lag behind a resize or a page restore. Measuring from the video
-        // then finds no player and hides every control, so measure from YouTube's own player box.
+        // Pin YouTube's own player, never a box around it: YouTube moves the player between containers when its layout
+        // changes width, which would leave an empty box over the video. Its inline pixel sizes also lag behind a resize,
+        // so measuring from the video can find no player at all.
         const known = primary.closest('.html5-video-player');
-        const video = (known || primary).getBoundingClientRect();
+        if (known) return known;
+        const video = primary.getBoundingClientRect();
         const area = video.width * video.height;
-        let found = known;
-        for (let element = parentOf(known || primary); element && element !== root && element !== document.body; element = parentOf(element)) {
+        let found = null;
+        for (let element = parentOf(primary); element && element !== root && element !== document.body; element = parentOf(element)) {
           const box = element.getBoundingClientRect();
           if (box.left > video.left + 2 || box.top > video.top + 2 || box.right < video.right - 2 || box.bottom < video.bottom - 2) continue;
           if (box.width * box.height > area * 1.5) break;
@@ -290,6 +292,16 @@ enum VideoScript {
       function fillsPage() {
         const video = primary.getBoundingClientRect();
         return video.left <= 2 && video.top <= 2 && video.right >= window.innerWidth - 2 && video.bottom >= window.innerHeight - 2;
+      }
+
+      // The page moved the video or its player since the last isolation, so the wrong elements are pinned or restyled.
+      function isolationMoved() {
+        let element = parentOf(primary);
+        for (const ancestor of isolatedAncestors) {
+          if (ancestor.element !== element) return true;
+          element = parentOf(element);
+        }
+        return false;
       }
 
       function endIsolation() {
@@ -444,7 +456,7 @@ enum VideoScript {
           if (primary) primary.setAttribute('data-streamy-primary', '');
         }
         updateInlineFill();
-        if (config.isolate && !pageFills && !isolatingFrame && (!primary !== !root.hasAttribute('data-streamy-isolate') || (primary && !isolatedAncestors.length))) updateIsolation();
+        if (config.isolate && !pageFills && !isolatingFrame && (!primary !== !root.hasAttribute('data-streamy-isolate') || (primary && (!isolatedAncestors.length || isolationMoved())))) updateIsolation();
         const nextKey = primary ? location.href + '|' + primary.currentSrc : '';
         if (mediaKey !== nextKey) { mediaKey = nextKey; mediaChangedAt = Date.now(); mediaIsLive = false; stalls = 0; waiting = false; }
         scheduleReport();
