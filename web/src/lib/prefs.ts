@@ -75,14 +75,6 @@ serviceOrder.subscribe(() => writeJSON("streamy.serviceOrder", serviceOrder.get(
 export const onboardingCompleted = new Store<boolean>(readJSON<boolean>("streamy.onboardingCompleted", false));
 onboardingCompleted.subscribe(() => writeJSON("streamy.onboardingCompleted", onboardingCompleted.get()));
 
-/** Whether the user wants live Cricket & Football scores shown on Home (synced as `homeShowsLiveSports`). */
-export const liveSportsEnabled = new Store<boolean>(readJSON<boolean>("streamy.liveSportsEnabled", false));
-liveSportsEnabled.subscribe(() => writeJSON("streamy.liveSportsEnabled", liveSportsEnabled.get()));
-
-/** Selected favorite Football & Cricket team IDs (synced as `favoriteSportsTeams`, comma-joined). */
-export const favoriteTeams = new Store<string[]>(readJSON<string[]>("streamy.favoriteTeams", []));
-favoriteTeams.subscribe(() => writeJSON("streamy.favoriteTeams", favoriteTeams.get()));
-
 /** Accounts that finished setup on any device; synced, so finishing once skips setup everywhere. */
 export const onboardedAccounts = new Store<string[]>(readJSON<string[]>("streamy.onboardedAccounts", []));
 onboardedAccounts.subscribe(() => writeJSON("streamy.onboardedAccounts", onboardedAccounts.get()));
@@ -151,14 +143,10 @@ export function isOnboardingComplete(accountId: string | null | undefined): bool
 export function finishOnboarding({
   services,
   country: code,
-  watchesLiveSports = false,
-  teams = [],
   accountId,
 }: {
   services: readonly ServiceId[];
   country: string;
-  watchesLiveSports?: boolean;
-  teams?: readonly string[];
   accountId?: string | null;
 }) {
   const chosen = parseServiceIds(services);
@@ -168,8 +156,6 @@ export function finishOnboarding({
   visibleServices.set(chosen);
   country.set(code);
   writeString("streamy.country", code);
-  liveSportsEnabled.set(watchesLiveSports);
-  favoriteTeams.set(watchesLiveSports ? [...new Set(teams.filter(Boolean))] : []);
   if (accountId && !onboardedAccounts.get().includes(accountId)) onboardedAccounts.set((prev) => [...prev, accountId]);
   onboardingCompleted.set(true);
   signInDeferred.set(false);

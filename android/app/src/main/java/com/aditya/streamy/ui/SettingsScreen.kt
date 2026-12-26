@@ -31,7 +31,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -49,7 +48,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aditya.streamy.BuildConfig
 import com.aditya.streamy.data.CatalogLanguage
-import com.aditya.streamy.data.FavoriteTeam
 import com.aditya.streamy.data.StreamingService
 import com.aditya.streamy.data.StreamyRelay
 import com.aditya.streamy.data.StreamyWorkspace
@@ -86,15 +84,12 @@ fun SettingsScreen(workspace: StreamyWorkspace) {
     val country by workspace.country.collectAsState()
     val languagesRaw by workspace.languages.collectAsState()
     val visibleRaw by workspace.visibleServices.collectAsState()
-    val showsLiveSports by workspace.showsLiveSports.collectAsState()
-    val favoriteTeams by workspace.favoriteTeams.collectAsState()
     val devices by workspace.devices.collectAsState()
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showRegionPicker by remember { mutableStateOf(false) }
     var showLanguagesPicker by remember { mutableStateOf(false) }
     var showServicesPicker by remember { mutableStateOf(false) }
-    var showTeamsPicker by remember { mutableStateOf(false) }
 
     val selectedLangs = CatalogLanguage.selected(languagesRaw)
     val visibleSet = visibleRaw.split(",").filter { it.isNotBlank() }.toSet()
@@ -186,24 +181,6 @@ fun SettingsScreen(workspace: StreamyWorkspace) {
                     SettingsRow("Languages", selectedLangs.joinToString(", ") { it.title }) { showLanguagesPicker = true }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                     SettingsRow("Services", "${visibleSet.size} shown") { showServicesPicker = true }
-                }
-            }
-
-            item {
-                SettingsGroup("Live Sports") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Live Matches on Home", style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = showsLiveSports, onCheckedChange = { workspace.setShowsLiveSports(it) })
-                    }
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    SettingsRow(
-                        "Favorite Teams",
-                        if (favoriteTeams.isEmpty()) "None" else "${favoriteTeams.size} selected",
-                    ) { showTeamsPicker = true }
                 }
             }
 
@@ -355,36 +332,6 @@ fun SettingsScreen(workspace: StreamyWorkspace) {
                 }
             },
             confirmButton = { TextButton(onClick = { showServicesPicker = false }) { Text("Done") } },
-        )
-    }
-
-    if (showTeamsPicker) {
-        AlertDialog(
-            onDismissRequest = { showTeamsPicker = false },
-            title = { Text("Favorite Teams") },
-            text = {
-                LazyColumn(modifier = Modifier.height(340.dp)) {
-                    items(FavoriteTeam.catalog.size) { i ->
-                        val team = FavoriteTeam.catalog[i]
-                        val checked = team.id in favoriteTeams
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { workspace.toggleFavoriteTeam(team.id) }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(checked = checked, onCheckedChange = null)
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text(team.name, style = MaterialTheme.typography.bodyMedium)
-                                Text(team.leagueHint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showTeamsPicker = false }) { Text("Done") } },
         )
     }
 }

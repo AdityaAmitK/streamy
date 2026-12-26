@@ -756,53 +756,6 @@ button.provider:hover { background: var(--surface-2); }
 .region-more { font-size: 14px; font-weight: 500; color: var(--muted); }
 .setup-hint { margin: 12px 0 0; font-size: 12px; color: var(--muted); }
 
-/* Live sports gate: two large radio cards, like the Mac/iOS setup */
-.sports-choices { display: grid; gap: 14px; }
-.sports-choice {
-  display: flex; align-items: center; gap: 16px; width: 100%; padding: 20px; border: 0; border-radius: 18px;
-  text-align: left; cursor: pointer; color: var(--ink); background: var(--tile-bg); box-shadow: inset 0 0 0 1px var(--line-2);
-  transition: background 0.2s, box-shadow 0.2s;
-}
-.sports-choice:hover { box-shadow: inset 0 0 0 1px var(--faint); }
-.sports-choice[aria-checked="true"] { background: color-mix(in srgb, var(--blue) 10%, var(--tile-bg)); box-shadow: inset 0 0 0 2px var(--blue); }
-.sports-choice:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
-.sports-choice-icon { flex: none; width: 36px; display: grid; place-items: center; color: var(--muted); }
-.sports-choice-icon svg { width: 26px; height: 26px; }
-.sports-choice[aria-checked="true"] .sports-choice-icon, .sports-choice[aria-checked="true"] .sports-choice-mark { color: var(--blue); }
-.sports-choice-text { flex: 1; min-width: 0; display: grid; gap: 3px; }
-.sports-choice-text b { font-size: 17px; font-weight: 600; }
-.sports-choice-text span { font-size: 14px; line-height: 1.35; color: var(--muted); }
-.sports-choice-mark { flex: none; display: grid; place-items: center; color: var(--faint); }
-.sports-choice-mark svg { width: 24px; height: 24px; }
-
-/* Favorite teams picker */
-.team-picker { display: grid; gap: 18px; }
-.team-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.team-search { flex: 1; min-width: 200px; }
-.team-search .input { width: 100%; }
-.team-count { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.team-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
-.team-tile {
-  display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 12px; border: 0; border-radius: 14px;
-  text-align: left; cursor: pointer; color: var(--ink); background: var(--tile-bg); box-shadow: inset 0 0 0 1px var(--line-2);
-  transition: background 0.2s, box-shadow 0.2s;
-}
-.team-tile:hover { box-shadow: inset 0 0 0 1px var(--faint); }
-.team-tile[aria-pressed="true"] { background: color-mix(in srgb, var(--blue) 12%, var(--tile-bg)); box-shadow: inset 0 0 0 2px var(--blue); }
-.team-tile:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
-.team-logo {
-  flex: none; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; overflow: hidden;
-  background: #fff; color: #1d1d1f; font: 700 11px var(--font); letter-spacing: 0.02em; box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.12);
-}
-.team-logo img { width: 32px; height: 32px; object-fit: contain; }
-.team-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
-.team-text b, .team-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.team-text b { font-size: 14px; font-weight: 600; }
-.team-text span { font-size: 12px; color: var(--muted); }
-.team-tile .tile-check { position: static; flex: none; }
-.team-tile[aria-pressed="true"] .tile-check { background: var(--blue); box-shadow: none; }
-.team-empty { margin: 8px 0; font-size: 14px; color: var(--muted); }
-
 .setup-foot { position: sticky; bottom: 0; border-top: 1px solid var(--line); background: var(--glass); backdrop-filter: saturate(1.8) blur(20px); -webkit-backdrop-filter: saturate(1.8) blur(20px); padding-bottom: env(safe-area-inset-bottom); }
 .setup-foot-inner { max-width: 840px; margin: 0 auto; padding: 14px 40px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .setup-foot-end { display: flex; align-items: center; gap: 14px; }
@@ -827,12 +780,6 @@ button.provider:hover { background: var(--surface-2); }
   .region-select { width: 100%; }
   .region-divider { margin-left: 16px; }
   .region-services { padding: 14px 16px; }
-  .sports-choice { padding: 16px; border-radius: 16px; gap: 14px; }
-  .sports-choice-text b { font-size: 16px; }
-  .team-controls .segmented { width: 100%; }
-  .team-controls .segmented button { flex: 1; justify-content: center; }
-  .team-search { min-width: 100%; }
-  .team-tiles { grid-template-columns: minmax(0, 1fr); }
   .setup-foot-end { gap: 8px; }
 }
 
@@ -853,44 +800,3 @@ button.provider:hover { background: var(--surface-2); }
 .service-chip:disabled { cursor: default; }
 .service-chip:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .service-chip svg { width: 13px; height: 13px; }
-
-/* ───────── Live sports tray (Home) ───────── */
-.live-sports .section-head { align-items: center; }
-.live-sports .section-head button:disabled { opacity: 0.5; cursor: default; }
-.live-sports .section-head button svg { width: 13px; height: 13px; }
-.live-sports .spinning { animation: spin 0.9s linear infinite; }
-.live-count { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--red); font-variant-numeric: tabular-nums; }
-.live-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; animation: live-pulse 1.6s ease-in-out infinite; }
-@keyframes live-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.8); } }
-
-.shelf.live { grid-auto-columns: 272px; gap: 12px; }
-.shelf-wrap:has(.shelf.live) .shelf-arrow { bottom: 6px; }
-.match-card { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 12px; border-radius: 14px; background: var(--surface); box-shadow: inset 0 0 0 0.5px var(--line-2); transition: box-shadow 0.18s, transform 0.18s; }
-.match-card:hover { box-shadow: inset 0 0 0 0.5px var(--line-2), var(--shadow-sm); }
-.match-card.is-live { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 50%, transparent); }
-.match-card.skeleton { height: 140px; box-shadow: none; animation: breathe 1.6s ease-in-out infinite; }
-
-.match-top { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11px; }
-.live-pill { display: inline-flex; align-items: center; gap: 4px; flex: none; height: 17px; padding: 0 6px; border-radius: 999px; background: var(--red); color: #fff; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; }
-.match-status { flex: none; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.match-status.live { color: var(--red); }
-.match-comp { margin-left: auto; min-width: 0; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.match-teams { display: flex; flex-direction: column; gap: 6px; }
-.team-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.team-logo { width: 22px; height: 22px; flex: none; object-fit: contain; }
-.team-logo.fallback { display: grid; place-items: center; border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 8px; font-weight: 700; letter-spacing: 0.02em; }
-.team-name { min-width: 0; font-size: 13px; font-weight: 500; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.team-score { margin-left: auto; font-family: var(--mono); font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink); }
-
-.match-watch { display: flex; align-items: center; gap: 7px; margin-top: auto; padding-top: 10px; border-top: 0.5px solid var(--line-2); font-size: 12px; font-weight: 500; color: var(--ink-2); text-align: left; border-radius: 0 0 6px 6px; }
-.match-watch span:not(.service-badge) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.match-watch > svg { width: 11px; height: 11px; margin-left: auto; color: var(--faint); flex: none; transition: color 0.15s; }
-.match-watch .service-badge { box-shadow: none; flex: none; }
-.match-watch:hover { color: var(--ink); }
-.match-watch:hover > svg { color: var(--blue); }
-.match-watch:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-
-@media (prefers-reduced-motion: reduce) {
-  .live-dot, .live-sports .spinning, .match-card.skeleton { animation: none; }
-}

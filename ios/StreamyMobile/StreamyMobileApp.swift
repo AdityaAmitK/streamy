@@ -46,7 +46,7 @@ final class MobileWorkspace {
     }
 
     /// After the account is deleted this device starts over as a fresh install: the library, watchlist, history,
-    /// services, region, sports and setup are all removed, and the app returns to the welcome screen.
+    /// services, region and setup are all removed, and the app returns to the welcome screen.
     private func eraseDevice() {
         AccountSync.shared.wipeLocalData()
         let defaults = UserDefaults.standard

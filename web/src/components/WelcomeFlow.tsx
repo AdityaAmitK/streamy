@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { AlertTriangle, Check, CircleCheck, Circle, Clapperboard, Search, Trophy, X } from "lucide-react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { AlertTriangle, Check } from "lucide-react";
 import { session, signInWithGoogle, type Session } from "../lib/auth";
 import {
   COUNTRIES,
@@ -7,7 +7,6 @@ import {
   countryChosen,
   countryFlag,
   countryName,
-  favoriteTeams,
   finishOnboarding,
   isOnboardingComplete,
   onboardedAccounts,
@@ -19,7 +18,6 @@ import {
   suggestedCountry,
   visibleServices,
 } from "../lib/prefs";
-import { SPORT_NAMES, TEAM_CATALOG, teamById, type FavoriteTeam, type Sport } from "../lib/sports";
 import { serviceById, serviceIcon, type ServiceId, type StreamingService } from "../lib/services";
 import { useStore } from "../lib/store";
 import { library } from "../lib/sync";
@@ -154,19 +152,16 @@ function BadgeFan() {
 
 // MARK: - First-run setup
 
-type Step = 1 | 2 | 3 | 4;
+type Step = 1 | 2;
+const STEP_COUNT = 2;
 
 const STEP_TITLES: Record<Step, string> = {
   1: "Which services do you use?",
   2: "Where do you watch?",
-  3: "Do you watch live sports?",
-  4: "Favorite teams",
 };
 const STEP_LEDES: Record<Step, string> = {
   1: "Streamy keeps them in one place and searches across all of them. Choose at least one.",
   2: "What’s on each service depends on the country. Streamy uses this to show what you can actually watch.",
-  3: "Follow live Cricket & Football scores right on Home with one tap to watch.",
-  4: "Pick your favorite Football & Cricket teams so their live matches appear on Home.",
 };
 
 function SetupView() {
@@ -181,10 +176,6 @@ function SetupView() {
   const chosenInOrder = services.filter((s) => chosen.has(s.id));
   const firstName = user?.name?.trim().split(/\s+/)[0];
   const canLeaveToWelcome = !user && !onboardingRequested.get();
-  const [watchesLiveSports, setWatchesLiveSports] = useState<boolean | null>(null);
-  const [teams, setTeams] = useState<string[]>(() => favoriteTeams.get().filter((id) => teamById(id)));
-  // The teams step only exists once the person says they watch live sports.
-  const stepCount = watchesLiveSports ? 4 : 3;
 
   // Each step starts at the top, like a new page.
   useEffect(() => {
@@ -202,13 +193,10 @@ function SetupView() {
       else next.add(id);
       return next;
     });
-  const toggleTeam = (id: string) => setTeams((prev) => (prev.includes(id) ? prev.filter((t) => t !== id) : [...prev, id]));
-  const finish = (sports: { watches: boolean; teams: string[] }) =>
+  const finish = () =>
     finishOnboarding({
       services: chosenInOrder.map((s) => s.id),
       country,
-      watchesLiveSports: sports.watches,
-      teams: sports.teams,
       accountId: user?.id,
     });
 
@@ -217,11 +205,11 @@ function SetupView() {
       <main className="setup-body">
         <header className="setup-head">
           <div className="setup-steps">
-            {Array.from({ length: stepCount }, (_, i) => (
+            {Array.from({ length: STEP_COUNT }, (_, i) => (
               <span key={i} className="step-pill" data-on={i + 1 <= step || undefined} data-current={i + 1 === step || undefined} />
             ))}
             <span className="step-label">
-              Step {step} of {stepCount}
+              Step {step} of {STEP_COUNT}
             </span>
           </div>
           {step === 1 && firstName && <p className="setup-greeting">Welcome, {firstName}</p>}
@@ -236,25 +224,6 @@ function SetupView() {
                 <ServiceTile key={service.id} service={service} selected={chosen.has(service.id)} toggle={() => toggle(service.id)} />
               ))}
             </div>
-          ) : step === 3 ? (
-            <div className="sports-choices" role="radiogroup" aria-label="Do you watch live sports?">
-              <SportsChoice
-                selected={watchesLiveSports === true}
-                icon={<Trophy />}
-                heading="Yes, I watch live sports"
-                detail="Pick your favorite Cricket & Football teams to see live scores on Home."
-                onSelect={() => setWatchesLiveSports(true)}
-              />
-              <SportsChoice
-                selected={watchesLiveSports === false}
-                icon={<Clapperboard />}
-                heading="No, skip live sports"
-                detail="Hide the live sports section. You can turn it on anytime in Settings."
-                onSelect={() => setWatchesLiveSports(false)}
-              />
-            </div>
-          ) : step === 4 ? (
-            <TeamPicker selection={teams} toggle={toggleTeam} />
           ) : (
             <>
               <div className="region-card">
@@ -304,7 +273,7 @@ function SetupView() {
               </span>
             )
           ) : (
-            <button className="btn lg" onClick={() => go((step - 1) as Step)}>
+            <button className="btn lg" onClick={() => go(1)}>
               Back
             </button>
           )}
@@ -314,26 +283,12 @@ function SetupView() {
                 {chosen.size ? `${chosen.size} selected` : "None selected"}
               </span>
             )}
-            {step === 4 && (
-              <button className="btn lg" onClick={() => finish({ watches: true, teams: [] })}>
-                Choose Later
-              </button>
-            )}
             {step === 1 ? (
               <PrimaryButton disabled={!chosen.size} onClick={() => go(2)}>
                 Continue
               </PrimaryButton>
-            ) : step === 2 ? (
-              <PrimaryButton onClick={() => go(3)}>Continue</PrimaryButton>
-            ) : step === 3 ? (
-              <PrimaryButton
-                disabled={watchesLiveSports == null}
-                onClick={() => (watchesLiveSports ? go(4) : finish({ watches: false, teams: [] }))}
-              >
-                {watchesLiveSports === false ? "Start Watching" : "Continue"}
-              </PrimaryButton>
             ) : (
-              <PrimaryButton onClick={() => finish({ watches: true, teams })}>Start Watching</PrimaryButton>
+              <PrimaryButton onClick={finish}>Start Watching</PrimaryButton>
             )}
           </div>
         </div>
@@ -364,112 +319,6 @@ function ServiceTile({ service, selected, toggle }: { service: StreamingService;
         <ServiceBadge service={service.id} size={60} />
       </span>
       <span className="tile-name">{service.name}</span>
-      <span className="tile-check" aria-hidden="true">
-        {selected && <Check strokeWidth={3} />}
-      </span>
-    </button>
-  );
-}
-
-function SportsChoice({ selected, icon, heading, detail, onSelect }: { selected: boolean; icon: ReactNode; heading: string; detail: string; onSelect: () => void }) {
-  return (
-    <button type="button" role="radio" aria-checked={selected} className="sports-choice" onClick={onSelect}>
-      <span className="sports-choice-icon" aria-hidden="true">
-        {icon}
-      </span>
-      <span className="sports-choice-text">
-        <b>{heading}</b>
-        <span>{detail}</span>
-      </span>
-      <span className="sports-choice-mark" aria-hidden="true">
-        {selected ? <CircleCheck /> : <Circle />}
-      </span>
-    </button>
-  );
-}
-
-type TeamFilter = "all" | Sport;
-const TEAM_FILTERS: { id: TeamFilter; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "football", label: SPORT_NAMES.football },
-  { id: "cricket", label: SPORT_NAMES.cricket },
-];
-
-/** Mirrors `FavoriteTeamsPicker` in Sources/Streamy/Views/LiveSportsViews.swift. */
-function TeamPicker({ selection, toggle }: { selection: string[]; toggle: (id: string) => void }) {
-  const [filter, setFilter] = useState<TeamFilter>("all");
-  const [query, setQuery] = useState("");
-  const q = query.trim().toLowerCase();
-  const visible = useMemo(
-    () =>
-      TEAM_CATALOG.filter(
-        (t) =>
-          (filter === "all" || t.sport === filter) &&
-          (!q || [t.name, t.shortName, t.league].some((field) => field.toLowerCase().includes(q))),
-      ),
-    [filter, q],
-  );
-  // Custom teams picked on another device stay visible so they can be removed here.
-  const extras = selection
-    .map(teamById)
-    .filter((t): t is FavoriteTeam => !!t && t.league === "Custom" && (filter === "all" || t.sport === filter));
-
-  return (
-    <div className="team-picker">
-      <div className="team-controls">
-        <div className="segmented" role="group" aria-label="Sport">
-          {TEAM_FILTERS.map((f) => (
-            <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
-              {f.label}
-            </button>
-          ))}
-        </div>
-        <div className="input-wrap team-search">
-          <Search />
-          <input
-            className="input xl"
-            type="search"
-            placeholder="Search teams or leagues"
-            aria-label="Search teams"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {query && (
-            <button type="button" className="clear" aria-label="Clear search" onClick={() => setQuery("")}>
-              <X />
-            </button>
-          )}
-        </div>
-        <span className="team-count" aria-live="polite">
-          {selection.length ? `${selection.length} selected` : "None selected"}
-        </span>
-      </div>
-      {visible.length || extras.length ? (
-        <div className="team-tiles" role="group" aria-label="Teams">
-          {[...extras, ...visible].map((team) => (
-            <TeamTile key={team.id} team={team} selected={selection.includes(team.id)} toggle={() => toggle(team.id)} />
-          ))}
-        </div>
-      ) : (
-        <p className="team-empty">No teams match “{query.trim()}”. Try another name or league.</p>
-      )}
-    </div>
-  );
-}
-
-function TeamTile({ team, selected, toggle }: { team: FavoriteTeam; selected: boolean; toggle: () => void }) {
-  const [logoFailed, setLogoFailed] = useState(false);
-  return (
-    <button type="button" className="team-tile" aria-pressed={selected} title={selected ? `Remove ${team.name}` : `Add ${team.name}`} onClick={toggle}>
-      <span className="team-logo" aria-hidden="true">
-        {team.logo && !logoFailed ? <img src={team.logo} alt="" loading="lazy" onError={() => setLogoFailed(true)} /> : team.shortName}
-      </span>
-      <span className="team-text">
-        <b>{team.name}</b>
-        <span>
-          {SPORT_NAMES[team.sport]} · {team.league}
-        </span>
-      </span>
       <span className="tile-check" aria-hidden="true">
         {selected && <Check strokeWidth={3} />}
       </span>

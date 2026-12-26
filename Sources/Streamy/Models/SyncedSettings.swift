@@ -6,9 +6,9 @@ import Foundation
 final class SyncedSettings: SyncSource {
     static let stringKeys = [
         "catalogCountry", "catalogLanguages", "discoveryFilter", "visibleServices", "serviceOrder",
-        Onboarding.accountsKey, LiveSportsStore.favoriteTeamsKey,
+        Onboarding.accountsKey,
     ]
-    static let boolKeys = ["homeShowsSubscriptions", Onboarding.completedKey, LiveSportsStore.enabledKey]
+    static let boolKeys = ["homeShowsSubscriptions", Onboarding.completedKey]
     private static let modifiedKey = "syncedSettingsModified"
     private static let snapshotKey = "syncedSettingsSnapshot"
 
@@ -37,11 +37,20 @@ final class SyncedSettings: SyncSource {
         return snapshot
     }
 
+    /// A saved snapshot reduced to the keys this version syncs, so a key that a later version drops never looks like an
+    /// edit after updating (which would push this device's settings over newer ones on the account).
+    private static func normalized(_ data: Data) -> Data {
+        guard var snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) else { return data }
+        snapshot.strings = snapshot.strings.filter { stringKeys.contains($0.key) }
+        snapshot.bools = snapshot.bools.filter { boolKeys.contains($0.key) }
+        return (try? encoder.encode(snapshot)) ?? data
+    }
+
     /// Stamps a new modification date only when a synced value actually changed.
     private func noteLocalChange() {
         guard !applying, let data = try? Self.encoder.encode(current()) else { return }
         let defaults = UserDefaults.standard
-        let previous = defaults.data(forKey: Self.snapshotKey)
+        let previous = defaults.data(forKey: Self.snapshotKey).map(Self.normalized)
         guard previous != data else { return }
         applying = true
         defaults.set(data, forKey: Self.snapshotKey)

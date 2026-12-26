@@ -1,13 +1,11 @@
 package com.aditya.streamy.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,7 +16,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
@@ -41,7 +38,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -50,7 +46,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.aditya.streamy.data.CatalogTitle
-import com.aditya.streamy.data.LiveMatch
 import com.aditya.streamy.data.StreamyWorkspace
 import kotlinx.coroutines.launch
 
@@ -78,7 +73,6 @@ fun HomeScreen(
     val discoveryFilter by workspace.discoveryFilter.collectAsState()
     val upcoming by workspace.upcomingEpisodes.collectAsState()
     val followed by workspace.followed.collectAsState()
-    val liveMatches by workspace.liveMatches.collectAsState()
 
     val services = workspace.activeServices()
     val upNext = favorites.filterNot { it.isWatched }.take(12)
@@ -88,9 +82,6 @@ fun HomeScreen(
     }
     LaunchedEffect(followed) {
         workspace.refreshUpcoming()
-    }
-    LaunchedEffect(Unit) {
-        workspace.refreshLiveSports()
     }
 
     Scaffold(
@@ -106,7 +97,6 @@ fun HomeScreen(
                             workspace.syncNow()
                             workspace.refreshDiscovery()
                             workspace.refreshUpcoming()
-                            workspace.refreshLiveSports()
                         }
                     }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh")
@@ -122,25 +112,6 @@ fun HomeScreen(
             contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
-            if (liveMatches.isNotEmpty()) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SectionHeader("Live & Today's Matches")
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            items(liveMatches, key = { it.id }) { match ->
-                                Column {
-                                    LiveMatchCard(match) { openExternalUrl(context, match.watchUrl) }
-                                    PlayOnAction(workspace, "${match.homeName} vs ${match.awayName}", match.watchUrl)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             val continuing = history.filter { it.isInProgress }.take(12)
             if (continuing.isNotEmpty()) {
                 item {
@@ -360,38 +331,6 @@ private fun RankedShelf(
                     )
                     PosterCard(workspace = workspace, title = item, onClick = { onOpenTitle(item) })
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LiveMatchCard(match: LiveMatch, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier
-            .width(230.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (match.isLive) {
-                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF22C55E)))
-                }
-                Text(match.league, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, modifier = Modifier.weight(1f))
-                Text(match.statusText, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = if (match.isLive) Color(0xFF22C55E) else MaterialTheme.colorScheme.primary)
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(match.homeName, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Spacer(Modifier.width(8.dp))
-                Text(match.homeScore, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(match.awayName, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Spacer(Modifier.width(8.dp))
-                Text(match.awayScore, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
             }
         }
     }

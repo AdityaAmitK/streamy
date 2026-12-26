@@ -5,7 +5,7 @@ import { session, signIn, signOut } from "../lib/auth";
 import { api, client, deviceId, errorMessage, type Device } from "../lib/client";
 import { useLiveQuery, useTitle } from "../lib/hooks";
 import { relativeTime } from "../lib/media";
-import { COUNTRIES, country, countryName, displayName, favoriteTeams, liveSportsEnabled, orderedServices, resetOnboarding, serviceOrder, theme, visibleServices } from "../lib/prefs";
+import { COUNTRIES, country, countryName, displayName, orderedServices, resetOnboarding, serviceOrder, theme, visibleServices } from "../lib/prefs";
 import type { ServiceId } from "../lib/services";
 import { useStore } from "../lib/store";
 import { library } from "../lib/sync";
@@ -17,8 +17,6 @@ export function Settings() {
   const lib = useStore(library);
   const region = useStore(country);
   const mode = useStore(theme);
-  const sportsOn = useStore(liveSportsEnabled);
-  const teamCount = useStore(favoriteTeams).length;
   const name = useStore(displayName);
   const devices = useLiveQuery(api.devices.list, user ? {} : null, true);
   const [busy, setBusy] = useState(false);
@@ -162,19 +160,6 @@ export function Settings() {
               <Switch checked={mode === "dark"} onChange={(dark) => theme.set(dark ? "dark" : "light")} label="Dark mode" />
             </div>
           </div>
-          {user && (
-            <div className="setting">
-              <div className="label">
-                <b>Live sports on Home</b>
-                <span>
-                  {teamCount
-                    ? `Scores and where to watch for your ${teamCount === 1 ? "team" : `${teamCount} teams`}.`
-                    : "Pick favorite teams in onboarding to see their matches."}
-                </span>
-              </div>
-              <Switch checked={sportsOn} onChange={(on) => liveSportsEnabled.set(on)} label="Live sports on Home" />
-            </div>
-          )}
           <div className="setting">
             <div className="label">
               <b>Setup</b>

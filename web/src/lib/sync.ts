@@ -1,6 +1,6 @@
 import { currentSessionEpoch, session } from "./auth";
 import { api, client, errorMessage, whileAuthenticated, type SyncChange } from "./client";
-import { country, favoriteTeams, liveSportsEnabled, onboardedAccounts, onboardingCompleted, parseServiceIds, serviceOrder, signInDeferred, visibleServices } from "./prefs";
+import { country, onboardedAccounts, onboardingCompleted, parseServiceIds, serviceOrder, signInDeferred, visibleServices } from "./prefs";
 import { Store } from "./store";
 import { readJSON, uuid, writeJSON, writeString } from "./storage";
 
@@ -356,7 +356,7 @@ export function recordHistory(entry: { service: string; url: string; title: stri
 
 // MARK: Settings
 
-/** Matches `SyncedSettings.Snapshot`: keys this client doesn't know (languages, sports, filters) ride along untouched. */
+/** Matches `SyncedSettings.Snapshot`: keys this client doesn't know (languages, filters) ride along untouched. */
 interface SettingsSnapshot {
   strings?: Record<string, string>;
   bools?: Record<string, boolean>;
@@ -384,8 +384,6 @@ function applySettings(row: Row | undefined) {
     serviceOrder.set(strings.serviceOrder != null ? parseServiceIds(strings.serviceOrder) : null);
     onboardedAccounts.set((strings.onboardedAccounts ?? "").split(",").filter(Boolean));
     onboardingCompleted.set(bools.onboardingCompleted ?? false);
-    if (bools.homeShowsLiveSports != null) liveSportsEnabled.set(bools.homeShowsLiveSports);
-    if (strings.favoriteSportsTeams != null) favoriteTeams.set(strings.favoriteSportsTeams.split(",").filter(Boolean));
   } finally {
     applyingSettings = false;
   }
@@ -427,9 +425,7 @@ function pushSettings() {
   if (order) strings.serviceOrder = order.join(",");
   else delete strings.serviceOrder;
   strings.onboardedAccounts = onboardedAccounts.get().join(",");
-  strings.favoriteSportsTeams = favoriteTeams.get().join(",");
   bools.onboardingCompleted = onboardingCompleted.get();
-  bools.homeShowsLiveSports = liveSportsEnabled.get();
   const next = { bools: sortedRecord(bools), strings: sortedRecord(strings) };
   if (rows[k] && JSON.stringify(next) === rows[k].data) return;
   edit(SETTINGS, SETTINGS_ID, next);
@@ -471,7 +467,7 @@ export function startSync(): () => void {
   load(session.get()?.user.id ?? "anon");
   switchOwner();
   const unsubscribeSession = session.subscribe(switchOwner);
-  const settingsStores = [country, visibleServices, serviceOrder, onboardedAccounts, onboardingCompleted, liveSportsEnabled, favoriteTeams];
+  const settingsStores = [country, visibleServices, serviceOrder, onboardedAccounts, onboardingCompleted];
   const unsubscribeSettings = settingsStores.map((store) => store.subscribe(noteSettingsChange));
   const stop = whileAuthenticated(() => {
     subscribe();
