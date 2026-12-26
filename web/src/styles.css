@@ -441,6 +441,9 @@ button.provider:hover { background: var(--surface-2); }
 .toolbar .grow { flex: 1; min-width: 180px; }
 .list { display: grid; gap: 0; border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 0.5px var(--line); overflow: hidden; }
 .list-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 8px 10px; }
+/* Remember measured row heights offscreen. The device modal still uses the viewport. */
+.library-rows { display: block; }
+.library-rows > .list-row:not(:has(> .actions > .overlay)) { content-visibility: auto; contain-intrinsic-block-size: auto 54px; }
 .list-row + .list-row { border-top: 1px solid var(--line); }
 .list-row:hover { background: var(--surface); }
 .list-row .thumb { position: relative; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: var(--surface-2); }
@@ -454,6 +457,7 @@ button.provider:hover { background: var(--surface-2); }
 .list-row .actions { display: flex; gap: 4px; }
 @media (max-width: 640px) {
   .list-row { grid-template-columns: 84px minmax(0, 1fr); }
+  .library-rows > .list-row:not(:has(> .actions > .overlay)) { contain-intrinsic-block-size: auto 83.25px; }
   .list-row .actions { grid-column: 1 / -1; justify-content: flex-end; }
 }
 

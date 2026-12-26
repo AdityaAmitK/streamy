@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { Bookmark, Check, Copy, ExternalLink, History as HistoryIcon, LogIn, Plus, Search, Share2, Trash2, Users } from "lucide-react";
 import { HistoryRow, WatchlistRow, cleanTitle } from "../components/LibraryCards";
@@ -12,8 +12,17 @@ import { isInProgress, library } from "../lib/sync";
 import { toast } from "../lib/toast";
 
 const LIBRARY_BATCH_SIZE = 50;
-const PersonalWatchlistRow = memo(WatchlistRow);
-const PersonalHistoryRow = memo(HistoryRow);
+const LIBRARY_RESTORE_STEP = 250;
+// Sync rebuilds the item objects even when their persisted fields are unchanged.
+function sameRowItem<T extends object>({ item: previous }: { item: T }, { item: next }: { item: T }) {
+  if (previous === next) return true;
+  const keys = Object.keys(previous) as (keyof T)[];
+  return keys.length === Object.keys(next).length &&
+    keys.every((key) => Object.is(previous[key], next[key]));
+}
+
+const PersonalWatchlistRow = memo(WatchlistRow, sameRowItem);
+const PersonalHistoryRow = memo(HistoryRow, sameRowItem);
 
 function useLibraryRows(total: number, view: string) {
   const [limit, setLimit] = useState<number>(() => window.history.state?.streamyLibraryRows ?? LIBRARY_BATCH_SIZE);
@@ -27,11 +36,14 @@ function useLibraryRows(total: number, view: string) {
   }
 
   useLayoutEffect(() => {
-    // Back/Forward needs the previous document height for native scroll restoration.
+    // Save enough height for Back/Forward without writing history on every batch.
     const state = window.history.state;
-    if ((state?.streamyLibraryRows ?? LIBRARY_BATCH_SIZE) !== limit) {
+    const restoreLimit = limit === LIBRARY_BATCH_SIZE
+      ? limit
+      : Math.ceil(limit / LIBRARY_RESTORE_STEP) * LIBRARY_RESTORE_STEP;
+    if ((state?.streamyLibraryRows ?? LIBRARY_BATCH_SIZE) !== restoreLimit) {
       try {
-        window.history.replaceState({ ...state, streamyLibraryRows: limit }, "");
+        window.history.replaceState({ ...state, streamyLibraryRows: restoreLimit }, "");
       } catch {
         // Browsers can limit history writes during rapid scrolling.
       }
@@ -51,12 +63,18 @@ function useLibraryRows(total: number, view: string) {
 
   return {
     limit,
+    deferOffscreen: total > LIBRARY_BATCH_SIZE && limit > LIBRARY_BATCH_SIZE,
     sentinel: hasMore ? <div ref={sentinel} aria-hidden="true" /> : null,
     append: hasMore ? () => setLimit(limit + LIBRARY_BATCH_SIZE) : undefined,
   };
 }
 
-function LibraryRows({ children, append }: { children: ReactNode; append?: () => void }) {
+function LibraryRows({ children, items, append, deferOffscreen }: {
+  children: ReactNode;
+  items: readonly object[];
+  append?: () => void;
+  deferOffscreen: boolean;
+}) {
   const focused = useRef<{ button: HTMLButtonElement; row: Element; index: number; action: number } | null>(null);
   const list = useRef<HTMLDivElement>(null);
 
@@ -72,11 +90,11 @@ function LibraryRows({ children, append }: { children: ReactNode; append?: () =>
       const row = rows[Math.min(previous.index, rows.length - 1)];
       row?.querySelectorAll("button")[previous.action]?.focus({ preventScroll: true });
     }
-  });
+  }, [items]);
 
   return (
     <div
-      className="list"
+      className={deferOffscreen ? "list library-rows" : "list"}
       ref={list}
       onFocus={(event) => {
         const button = event.target;
@@ -242,12 +260,15 @@ export function Watchlist() {
     }
   }
 
-  const services = [...new Set(lib.watchlist.map((i) => i.service))];
-  const items = lib.watchlist.filter(
+  const services = useMemo(() => [...new Set(lib.watchlist.map((i) => i.service))], [lib.watchlist]);
+  const items = useMemo(() => lib.watchlist.filter(
     (i) => (status === "all" || (status === "watched") === !!i.watchedAt) && (!service || i.service === service) && matches(i.title, i.service, query),
-  );
+  ), [lib.watchlist, status, service, query]);
 
   const rows = useLibraryRows(activeShared ? 0 : items.length, JSON.stringify([activeShared?.id, status, service, query]));
+  const rowElements = useMemo(() => activeShared ? [] : items.map((item) => (
+    <PersonalWatchlistRow key={item.id} item={item} />
+  )), [activeShared, items]);
 
   const visibleSharedItems = sharedItems
     .filter((i) => {
@@ -416,10 +437,8 @@ export function Watchlist() {
             <p className="muted">Nothing matches these filters.</p>
           ) : (
             <>
-              <LibraryRows append={rows.append}>
-                {items.slice(0, rows.limit).map((item) => (
-                  <PersonalWatchlistRow key={item.id} item={item} />
-                ))}
+              <LibraryRows items={items} append={rows.append} deferOffscreen={rows.deferOffscreen}>
+                {rowElements.slice(0, rows.limit)}
               </LibraryRows>
               {rows.sentinel}
             </>
@@ -437,13 +456,16 @@ export function History() {
   const [scope, setScope] = useState<"all" | "progress" | "finished">("all");
   const [service, setService] = useState("");
   const [query, setQuery] = useState("");
-  const services = [...new Set(lib.history.map((i) => i.service))];
-  const items = lib.history.filter(
+  const services = useMemo(() => [...new Set(lib.history.map((i) => i.service))], [lib.history]);
+  const items = useMemo(() => lib.history.filter(
     (i) =>
       (scope === "all" || (scope === "progress" ? isInProgress(i) : i.completed)) && (!service || i.service === service) && matches(i.title, i.service, query),
-  );
+  ), [lib.history, scope, service, query]);
 
   const rows = useLibraryRows(items.length, JSON.stringify([scope, service, query]));
+  const rowElements = useMemo(() => items.map((item) => (
+    <PersonalHistoryRow key={`${item.service}:${item.url}`} item={item} />
+  )), [items]);
 
   return (
     <>
@@ -491,10 +513,8 @@ export function History() {
             <p className="muted">Nothing matches these filters.</p>
           ) : (
             <>
-              <LibraryRows append={rows.append}>
-                {items.slice(0, rows.limit).map((item) => (
-                  <PersonalHistoryRow key={`${item.service}:${item.url}`} item={item} />
-                ))}
+              <LibraryRows items={items} append={rows.append} deferOffscreen={rows.deferOffscreen}>
+                {rowElements.slice(0, rows.limit)}
               </LibraryRows>
               {rows.sentinel}
             </>
