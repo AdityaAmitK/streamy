@@ -271,12 +271,13 @@ final class AccountSync {
 
     private func enqueue(type: String, saved: [String], deleted: [String]) {
         var queue = pending
+        var seen = Set(queue)
         // The latest state of each item is read when sending, so one entry per item is enough.
         for id in saved + deleted {
             let key = "\(type)\(Self.separator)\(id)"
             // Edited while a send is under way: that send may carry the older state, so the item stays queued.
             if isPushing { editedDuringPush.insert(key) }
-            if !queue.contains(key) { queue.append(key) }
+            if seen.insert(key).inserted { queue.append(key) }
         }
         pending = queue
         schedulePush(after: .milliseconds(800))

@@ -25,13 +25,20 @@ struct PlaybackItem: Identifiable, Codable, Sendable {
 
 @MainActor @Observable
 final class PlaybackHistory {
-    private(set) var items: [PlaybackItem] = []
+    private(set) var items: [PlaybackItem] = [] {
+        didSet {
+            indexByServiceURL = nil
+            indexByID = nil
+        }
+    }
     private(set) var error: String?
     @ObservationIgnored private let file: URL
     @ObservationIgnored fileprivate var canPersist = true
     @ObservationIgnored private var lastSave = Date.distantPast
     /// Netflix titles already looked up this session, so playback updates don't repeat the request.
     @ObservationIgnored private var lookedUp = Set<String>()
+    @ObservationIgnored private var indexByServiceURL: [StreamingService: [URL: Int]]?
+    @ObservationIgnored private var indexByID: [String: Int]?
 
     init() {
         file = FavoritesStore.defaultFileURL().deletingLastPathComponent().appendingPathComponent("playback.json")
@@ -149,6 +156,27 @@ final class PlaybackHistory {
     }
 
     static func normalizedURL(_ url: URL, service: StreamingService) -> URL {
+        if url.baseURL == nil {
+            let raw = url.absoluteString
+            if !raw.utf8.contains(UInt8(ascii: "#")) {
+                if !raw.utf8.contains(UInt8(ascii: "?")) {
+                    if service != .youtube {
+                        return url
+                    }
+                    if raw.hasPrefix("https://www.youtube.com/"),
+                       !raw.contains("/shorts/"), !raw.contains("/live/"), !raw.contains("/embed/") {
+                        return url
+                    }
+                } else if service == .youtube, raw.hasPrefix("https://www.youtube.com/watch?v=") {
+                    let tail = raw.dropFirst("https://www.youtube.com/watch?v=".count)
+                    if !tail.isEmpty, tail.utf8.allSatisfy({ b in
+                        (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
+                    }) {
+                        return url
+                    }
+                }
+            }
+        }
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
         let host = components.host?.lowercased() ?? ""
         if service == .youtube, host == "youtu.be" || host == "youtube.com" || host.hasSuffix(".youtube.com") {
@@ -194,7 +222,9 @@ extension PlaybackHistory: SyncSource {
     var syncType: String { "HistoryItem" }
     var syncIDs: [String] { items.map(\.id) }
     func syncPayload(for id: String) -> (data: Data, modified: Date)? {
-        guard let item = items.first(where: { $0.id == id }), let data = try? JSONEncoder().encode(item) else { return nil }
+        guard let index = ensureIDIndex()[id] else { return nil }
+        let item = items[index]
+        guard let data = try? JSONEncoder().encode(item) else { return nil }
         return (data, item.updatedAt)
     }
     func applySyncPage(_ changes: [LibrarySyncChange]) -> Bool {
@@ -267,9 +297,34 @@ extension PlaybackItem {
 }
 
 extension PlaybackHistory {
+    fileprivate func ensureIDIndex() -> [String: Int] {
+        if let indexByID { return indexByID }
+        var map: [String: Int] = [:]
+        map.reserveCapacity(items.count)
+        for (index, item) in items.enumerated() {
+            let key = item.id
+            if map[key] == nil { map[key] = index }
+        }
+        indexByID = map
+        return map
+    }
+
+    private func ensureServiceURLIndex() -> [StreamingService: [URL: Int]] {
+        if let indexByServiceURL { return indexByServiceURL }
+        var map: [StreamingService: [URL: Int]] = [:]
+        for (index, item) in items.enumerated() {
+            if map[item.service]?[item.url] == nil {
+                map[item.service, default: [:]][item.url] = index
+            }
+        }
+        indexByServiceURL = map
+        return map
+    }
+
     /// The playback record for a saved page, matched with the same URL normalization history uses.
     func entry(for item: FavoriteItem) -> PlaybackItem? {
+        guard !items.isEmpty, let table = ensureServiceURLIndex()[item.service] else { return nil }
         let url = Self.normalizedURL(item.url, service: item.service)
-        return items.first { $0.service == item.service && $0.url == url }
+        return table[url].map { items[$0] }
     }
 }
