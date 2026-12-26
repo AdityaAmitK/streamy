@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { Bookmark, Check, Copy, ExternalLink, History as HistoryIcon, LogIn, Plus, Search, Share2, Trash2, Users } from "lucide-react";
 import { HistoryRow, WatchlistRow, cleanTitle } from "../components/LibraryCards";
 import { Empty, Notice, ServiceBadge, serviceName } from "../components/ui";
@@ -9,6 +10,119 @@ import { Link, useLocation } from "../lib/router";
 import { useStore } from "../lib/store";
 import { isInProgress, library } from "../lib/sync";
 import { toast } from "../lib/toast";
+
+const LIBRARY_BATCH_SIZE = 50;
+const LIBRARY_RESTORE_STEP = 250;
+// Sync rebuilds the item objects even when their persisted fields are unchanged.
+function sameRowItem<T extends object>({ item: previous }: { item: T }, { item: next }: { item: T }) {
+  if (previous === next) return true;
+  const keys = Object.keys(previous) as (keyof T)[];
+  return keys.length === Object.keys(next).length &&
+    keys.every((key) => Object.is(previous[key], next[key]));
+}
+
+const PersonalWatchlistRow = memo(WatchlistRow, sameRowItem);
+const PersonalHistoryRow = memo(HistoryRow, sameRowItem);
+
+function useLibraryRows(total: number, view: string) {
+  const [limit, setLimit] = useState<number>(() => window.history.state?.streamyLibraryRows ?? LIBRARY_BATCH_SIZE);
+  const [previousView, setPreviousView] = useState(view);
+  const sentinel = useRef<HTMLDivElement>(null);
+  const hasMore = total > limit;
+
+  if (previousView !== view) {
+    setPreviousView(view);
+    setLimit(LIBRARY_BATCH_SIZE);
+  }
+
+  useLayoutEffect(() => {
+    // Save enough height for Back/Forward without writing history on every batch.
+    const state = window.history.state;
+    const restoreLimit = limit === LIBRARY_BATCH_SIZE
+      ? limit
+      : Math.ceil(limit / LIBRARY_RESTORE_STEP) * LIBRARY_RESTORE_STEP;
+    if ((state?.streamyLibraryRows ?? LIBRARY_BATCH_SIZE) !== restoreLimit) {
+      try {
+        window.history.replaceState({ ...state, streamyLibraryRows: restoreLimit }, "");
+      } catch {
+        // Browsers can limit history writes during rapid scrolling.
+      }
+    }
+  }, [limit]);
+
+  useEffect(() => {
+    if (!hasMore || !sentinel.current) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      setLimit((current) => current === limit ? current + LIBRARY_BATCH_SIZE : current);
+    }, { rootMargin: "0px 0px 800px" });
+    observer.observe(sentinel.current);
+    return () => observer.disconnect();
+  }, [hasMore, limit, view]);
+
+  return {
+    limit,
+    deferOffscreen: total > LIBRARY_BATCH_SIZE && limit > LIBRARY_BATCH_SIZE,
+    sentinel: hasMore ? <div ref={sentinel} aria-hidden="true" /> : null,
+    append: hasMore ? () => setLimit(limit + LIBRARY_BATCH_SIZE) : undefined,
+  };
+}
+
+function LibraryRows({ children, items, append, deferOffscreen }: {
+  children: ReactNode;
+  items: readonly object[];
+  append?: () => void;
+  deferOffscreen: boolean;
+}) {
+  const focused = useRef<{ button: HTMLButtonElement; row: Element; index: number; action: number } | null>(null);
+  const list = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const previous = focused.current;
+    if (!previous || !list.current) return;
+    const rows = list.current.children;
+    if (previous.button.isConnected) {
+      previous.index = Array.prototype.indexOf.call(rows, previous.row);
+    } else {
+      focused.current = null;
+      if (document.activeElement !== document.body) return;
+      const row = rows[Math.min(previous.index, rows.length - 1)];
+      row?.querySelectorAll("button")[previous.action]?.focus({ preventScroll: true });
+    }
+  }, [items]);
+
+  return (
+    <div
+      className={deferOffscreen ? "list library-rows" : "list"}
+      ref={list}
+      onFocus={(event) => {
+        const button = event.target;
+        if (!(button instanceof HTMLButtonElement)) return;
+        const row = button.closest(".list-row");
+        if (!row) return;
+        focused.current = {
+          button,
+          row,
+          index: Array.prototype.indexOf.call(event.currentTarget.children, row),
+          action: Array.prototype.indexOf.call(row.querySelectorAll("button"), button),
+        };
+      }}
+      onBlur={(event) => {
+        if (event.relatedTarget) focused.current = null;
+      }}
+      onKeyDown={(event) => {
+        if (!append || event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+        const tail = event.currentTarget.lastElementChild;
+        if (event.target !== tail?.querySelector(".actions > button:last-child")) return;
+        // Extend the list before the browser resolves the next Tab stop.
+        flushSync(append);
+      }}
+    >
+      {children}
+    </div>
+  );
+}
 
 function LibraryTabs({ active }: { active: "watchlist" | "history" }) {
   return (
@@ -146,10 +260,15 @@ export function Watchlist() {
     }
   }
 
-  const services = [...new Set(lib.watchlist.map((i) => i.service))];
-  const items = lib.watchlist.filter(
+  const services = useMemo(() => [...new Set(lib.watchlist.map((i) => i.service))], [lib.watchlist]);
+  const items = useMemo(() => lib.watchlist.filter(
     (i) => (status === "all" || (status === "watched") === !!i.watchedAt) && (!service || i.service === service) && matches(i.title, i.service, query),
-  );
+  ), [lib.watchlist, status, service, query]);
+
+  const rows = useLibraryRows(activeShared ? 0 : items.length, JSON.stringify([activeShared?.id, status, service, query]));
+  const rowElements = useMemo(() => activeShared ? [] : items.map((item) => (
+    <PersonalWatchlistRow key={item.id} item={item} />
+  )), [activeShared, items]);
 
   const visibleSharedItems = sharedItems
     .filter((i) => {
@@ -317,11 +436,12 @@ export function Watchlist() {
           {items.length === 0 ? (
             <p className="muted">Nothing matches these filters.</p>
           ) : (
-            <div className="list">
-              {items.map((item) => (
-                <WatchlistRow key={item.id} item={item} />
-              ))}
-            </div>
+            <>
+              <LibraryRows items={items} append={rows.append} deferOffscreen={rows.deferOffscreen}>
+                {rowElements.slice(0, rows.limit)}
+              </LibraryRows>
+              {rows.sentinel}
+            </>
           )}
         </>
       )}
@@ -336,11 +456,16 @@ export function History() {
   const [scope, setScope] = useState<"all" | "progress" | "finished">("all");
   const [service, setService] = useState("");
   const [query, setQuery] = useState("");
-  const services = [...new Set(lib.history.map((i) => i.service))];
-  const items = lib.history.filter(
+  const services = useMemo(() => [...new Set(lib.history.map((i) => i.service))], [lib.history]);
+  const items = useMemo(() => lib.history.filter(
     (i) =>
       (scope === "all" || (scope === "progress" ? isInProgress(i) : i.completed)) && (!service || i.service === service) && matches(i.title, i.service, query),
-  );
+  ), [lib.history, scope, service, query]);
+
+  const rows = useLibraryRows(items.length, JSON.stringify([scope, service, query]));
+  const rowElements = useMemo(() => items.map((item) => (
+    <PersonalHistoryRow key={`${item.service}:${item.url}`} item={item} />
+  )), [items]);
 
   return (
     <>
@@ -387,11 +512,12 @@ export function History() {
           {items.length === 0 ? (
             <p className="muted">Nothing matches these filters.</p>
           ) : (
-            <div className="list">
-              {items.map((item) => (
-                <HistoryRow key={`${item.service}:${item.url}`} item={item} />
-              ))}
-            </div>
+            <>
+              <LibraryRows items={items} append={rows.append} deferOffscreen={rows.deferOffscreen}>
+                {rowElements.slice(0, rows.limit)}
+              </LibraryRows>
+              {rows.sentinel}
+            </>
           )}
         </>
       )}
