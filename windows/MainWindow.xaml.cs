@@ -110,7 +110,6 @@ namespace Streamy
                     TryJoinPendingParty();
                 }
                 UpdateOnboardingGate();
-                UpdateLiveSports();
                 if (_activeSection == "settings") RenderSettings();
             });
 
@@ -660,9 +659,6 @@ namespace Streamy
         {
             var offset = LibraryScrollView.VerticalOffset;
             LibraryContent.Children.Clear();
-
-            // Live Sports: only for signed-in accounts with it turned on and favorite teams picked.
-            AddLiveSportsTray();
 
             if (_catalogLoaded)
             {
@@ -1497,15 +1493,10 @@ namespace Streamy
             var retakeBtn = new Button { Content = "Retake Onboarding…", Style = (Style)FindResource("SecondaryButton"), Padding = new Thickness(14, 7, 14, 7) };
             retakeBtn.Click += (s, e) => RetakeOnboarding();
 
-            var discoveryRows = new List<FrameworkElement>
-            {
+            page.Children.Add(MakeSettingsGroup("Discovery",
                 MakeSettingsRow("\uE909", "Streaming region", "Popular titles and where-to-watch links follow this region.", regionRow),
                 MakeSettingsRow("\uE7F4", "Streaming services", "Choose the services shown in the sidebar. Streamy searches across the ones you pick.", servicesRow),
-            };
-            // Live sports scores are an account feature, like on the web.
-            if (_backend.IsSignedIn) discoveryRows.Add(MakeLiveSportsSettingsRow());
-            discoveryRows.Add(MakeSettingsRow("\uE72C", "Onboarding", "Choose your services and country again, step by step.", retakeBtn));
-            page.Children.Add(MakeSettingsGroup("Discovery", discoveryRows.ToArray()));
+                MakeSettingsRow("\uE72C", "Onboarding", "Choose your services and country again, step by step.", retakeBtn)));
 
             // Updates
             var currentVer = AppUpdater.CurrentVersionString;
@@ -2245,8 +2236,8 @@ namespace Streamy
             PlayerWebView.CoreWebView2.Navigate(uri.AbsoluteUri);
         }
 
-        // prefs.json holds per-PC preferences plus this PC's copy of the onboarding choices (services, order, region,
-        // live sports and favorite teams), which also travel with the account's synced settings when signed in.
+        // prefs.json holds per-PC preferences plus this PC's copy of the onboarding choices (services, order and
+        // region), which also travel with the account's synced settings when signed in.
         private void LoadPrefs()
         {
             try
@@ -2276,11 +2267,6 @@ namespace Streamy
                     _onboardingCompleted = true;
                 if (root.TryGetProperty("syncedSettingsAccount", out var account) && account.ValueKind == JsonValueKind.String)
                     _settingsAccountId = account.GetString();
-                if (root.TryGetProperty("homeShowsLiveSports", out var liveSports)
-                    && (liveSports.ValueKind == JsonValueKind.True || liveSports.ValueKind == JsonValueKind.False))
-                    _homeShowsLiveSports = liveSports.GetBoolean();
-                if (root.TryGetProperty("favoriteSportsTeams", out _))
-                    _favoriteSportsTeams = ReadIdList(root, "favoriteSportsTeams");
                 if (root.TryGetProperty("localOnboardingPending", out var pending) && pending.ValueKind == JsonValueKind.True)
                     _localOnboardingPending = true;
             }
@@ -2314,8 +2300,6 @@ namespace Streamy
                 };
                 if (_regionConfigured) prefs["region"] = _region;
                 if (!string.IsNullOrEmpty(_settingsAccountId)) prefs["syncedSettingsAccount"] = _settingsAccountId;
-                if (_homeShowsLiveSports.HasValue) prefs["homeShowsLiveSports"] = _homeShowsLiveSports.Value;
-                if (_favoriteSportsTeams != null) prefs["favoriteSportsTeams"] = _favoriteSportsTeams.ToArray();
                 if (_localOnboardingPending) prefs["localOnboardingPending"] = true;
                 File.WriteAllText(_prefsPath, JsonSerializer.Serialize(prefs));
             }

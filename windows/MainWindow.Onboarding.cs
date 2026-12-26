@@ -14,7 +14,7 @@ using System.Windows.Threading;
 
 namespace Streamy
 {
-    // First-run onboarding (sign-in, then services, region, live sports and favorite teams), mirroring
+    // First-run onboarding (sign-in, then services and region), mirroring
     // WelcomeFlow.swift / Onboarding.swift. Setup runs once per Streamy account; the accounts that finished it travel
     // with the synced settings, so finishing on one device skips it on the rest. Signed out, "Sign up later" runs setup
     // for this PC only, and the first account signed in afterwards adopts those choices instead of repeating setup.
@@ -26,12 +26,6 @@ namespace Streamy
 
         private const int StepServices = 1;
         private const int StepRegion = 2;
-        private const int StepLiveSports = 3;
-        private const int StepTeams = 4;
-
-        private const string TeamFilterAll = "all";
-        private const string SportFootball = "football";
-        private const string SportCricket = "cricket";
 
         // Same order as the Mac and iPhone welcome screens.
         private static readonly string[] ShowcaseServiceIds = { "zee5", "primevideo", "netflix", "youtube", "jiohotstar", "sonyliv", "fancode" };
@@ -42,10 +36,6 @@ namespace Streamy
         private bool _onboardingCompleted;
         private bool _regionConfigured;
         private string _settingsAccountId;
-        // Live sports on Home (synced as "homeShowsLiveSports"); null until chosen here or on another device.
-        private bool? _homeShowsLiveSports;
-        // Canonical FavoriteTeam ids (synced as "favoriteSportsTeams"); null until chosen here or on another device.
-        private List<string> _favoriteSportsTeams;
         // Setup finished while signed out; the next account without setup adopts these choices.
         private bool _localOnboardingPending;
 
@@ -58,13 +48,8 @@ namespace Streamy
         private int _setupStep = 1;
         private HashSet<string> _setupChosen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private string _setupRegion = "IN";
-        private bool? _setupWatchesLiveSports;
-        private List<string> _setupTeams = new List<string>();
-        private string _setupTeamFilter = TeamFilterAll;
-        private string _setupTeamQuery = string.Empty;
         private TextBlock _setupCountText;
         private Button _setupContinueButton;
-        private StackPanel _setupProgress;
         private UIElement _onboardingFocus;
 
         private bool OnboardingActive => OnboardingOverlay.Visibility == Visibility.Visible;
@@ -187,103 +172,11 @@ namespace Streamy
         }
 
         // ============================================================
-        // Live sports teams
-        // ============================================================
-
-        private sealed class SportsTeam
-        {
-            public SportsTeam(string id, string name, string shortName, string sport, string league)
-            {
-                Id = id;
-                Name = name;
-                ShortName = shortName;
-                Sport = sport;
-                League = league;
-            }
-
-            public string Id { get; }
-            public string Name { get; }
-            public string ShortName { get; }
-            public string Sport { get; }
-            public string League { get; }
-        }
-
-        // FavoriteTeam.catalog in LiveSports.swift, in the same order and with the same ids, so a selection made here
-        // means the same teams on the Mac, iPhone and web.
-        private static readonly SportsTeam[] SportsTeamCatalog =
-        {
-            new SportsTeam("arsenal", "Arsenal", "ARS", SportFootball, "Premier League"),
-            new SportsTeam("chelsea", "Chelsea", "CHE", SportFootball, "Premier League"),
-            new SportsTeam("liverpool", "Liverpool", "LIV", SportFootball, "Premier League"),
-            new SportsTeam("man-city", "Manchester City", "MCI", SportFootball, "Premier League"),
-            new SportsTeam("man-utd", "Manchester United", "MUN", SportFootball, "Premier League"),
-            new SportsTeam("tottenham", "Tottenham Hotspur", "TOT", SportFootball, "Premier League"),
-            new SportsTeam("newcastle", "Newcastle United", "NEW", SportFootball, "Premier League"),
-            new SportsTeam("aston-villa", "Aston Villa", "AVL", SportFootball, "Premier League"),
-            new SportsTeam("real-madrid", "Real Madrid", "RMA", SportFootball, "La Liga"),
-            new SportsTeam("barcelona", "Barcelona", "BAR", SportFootball, "La Liga"),
-            new SportsTeam("atletico", "Atlético Madrid", "ATM", SportFootball, "La Liga"),
-            new SportsTeam("bayern", "Bayern Munich", "BAY", SportFootball, "Bundesliga"),
-            new SportsTeam("dortmund", "Borussia Dortmund", "BVB", SportFootball, "Bundesliga"),
-            new SportsTeam("leverkusen", "Bayer Leverkusen", "B04", SportFootball, "Bundesliga"),
-            new SportsTeam("psg", "Paris Saint-Germain", "PSG", SportFootball, "Ligue 1"),
-            new SportsTeam("inter-milan", "Inter Milan", "INT", SportFootball, "Serie A"),
-            new SportsTeam("ac-milan", "AC Milan", "ACM", SportFootball, "Serie A"),
-            new SportsTeam("juventus", "Juventus", "JUV", SportFootball, "Serie A"),
-            new SportsTeam("napoli", "Napoli", "NAP", SportFootball, "Serie A"),
-            new SportsTeam("inter-miami", "Inter Miami", "MIA", SportFootball, "MLS"),
-            new SportsTeam("al-nassr", "Al Nassr", "NAS", SportFootball, "Saudi Pro League"),
-            new SportsTeam("mohun-bagan", "Mohun Bagan SG", "MBSG", SportFootball, "ISL"),
-            new SportsTeam("mumbai-city", "Mumbai City", "MCFC", SportFootball, "ISL"),
-            new SportsTeam("bengaluru-fc", "Bengaluru FC", "BFC", SportFootball, "ISL"),
-            new SportsTeam("kerala-blasters", "Kerala Blasters", "KBFC", SportFootball, "ISL"),
-            new SportsTeam("india-football", "India", "IND", SportFootball, "International"),
-            new SportsTeam("argentina-football", "Argentina", "ARG", SportFootball, "International"),
-            new SportsTeam("brazil-football", "Brazil", "BRA", SportFootball, "International"),
-            new SportsTeam("england-football", "England", "ENG", SportFootball, "International"),
-            new SportsTeam("spain-football", "Spain", "ESP", SportFootball, "International"),
-            new SportsTeam("france-football", "France", "FRA", SportFootball, "International"),
-            new SportsTeam("portugal-football", "Portugal", "POR", SportFootball, "International"),
-            new SportsTeam("germany-football", "Germany", "GER", SportFootball, "International"),
-            new SportsTeam("india-cricket", "India", "IND", SportCricket, "International"),
-            new SportsTeam("australia-cricket", "Australia", "AUS", SportCricket, "International"),
-            new SportsTeam("england-cricket", "England", "ENG", SportCricket, "International"),
-            new SportsTeam("south-africa-cricket", "South Africa", "SA", SportCricket, "International"),
-            new SportsTeam("new-zealand-cricket", "New Zealand", "NZ", SportCricket, "International"),
-            new SportsTeam("pakistan-cricket", "Pakistan", "PAK", SportCricket, "International"),
-            new SportsTeam("sri-lanka-cricket", "Sri Lanka", "SL", SportCricket, "International"),
-            new SportsTeam("west-indies-cricket", "West Indies", "WI", SportCricket, "International"),
-            new SportsTeam("afghanistan-cricket", "Afghanistan", "AFG", SportCricket, "International"),
-            new SportsTeam("mi", "Mumbai Indians", "MI", SportCricket, "IPL"),
-            new SportsTeam("csk", "Chennai Super Kings", "CSK", SportCricket, "IPL"),
-            new SportsTeam("rcb", "Royal Challengers Bengaluru", "RCB", SportCricket, "IPL"),
-            new SportsTeam("kkr", "Kolkata Knight Riders", "KKR", SportCricket, "IPL"),
-            new SportsTeam("srh", "Sunrisers Hyderabad", "SRH", SportCricket, "IPL"),
-            new SportsTeam("rr", "Rajasthan Royals", "RR", SportCricket, "IPL"),
-            new SportsTeam("dc", "Delhi Capitals", "DC", SportCricket, "IPL"),
-            new SportsTeam("pbks", "Punjab Kings", "PBKS", SportCricket, "IPL"),
-            new SportsTeam("gt", "Gujarat Titans", "GT", SportCricket, "IPL"),
-            new SportsTeam("lsg", "Lucknow Super Giants", "LSG", SportCricket, "IPL"),
-        };
-
-        private static string SportDisplayName(string sport) => sport == SportCricket ? "Cricket" : "Football";
-
-        private static bool TeamMatches(SportsTeam team, string query)
-        {
-            if (string.IsNullOrEmpty(query)) return true;
-            var culture = System.Globalization.CultureInfo.CurrentCulture.CompareInfo;
-            const System.Globalization.CompareOptions options = System.Globalization.CompareOptions.IgnoreCase | System.Globalization.CompareOptions.IgnoreNonSpace;
-            return culture.IndexOf(team.Name, query, options) >= 0
-                || culture.IndexOf(team.ShortName, query, options) >= 0
-                || culture.IndexOf(team.League, query, options) >= 0;
-        }
-
-        // ============================================================
         // Cross-device settings
         // ============================================================
 
         /// Uploads the settings Windows manages; every other synced key (languages, subscriptions…) is kept by
-        /// LibraryStore from the account's last snapshot. Live-sports keys go up only once they have a value here.
+        /// LibraryStore from the account's last snapshot.
         private void PushSyncedSettings()
         {
             if (!_backend.IsSignedIn) return;
@@ -294,9 +187,7 @@ namespace Streamy
                 { "onboardedAccounts", _onboardedAccounts.Count > 0 ? string.Join(",", _onboardedAccounts) : null },
             };
             if (_regionConfigured) strings["catalogCountry"] = _region;
-            if (_favoriteSportsTeams != null) strings["favoriteSportsTeams"] = string.Join(",", _favoriteSportsTeams);
             var bools = new Dictionary<string, bool> { { "onboardingCompleted", _onboardingCompleted } };
-            if (_homeShowsLiveSports.HasValue) bools["homeShowsLiveSports"] = _homeShowsLiveSports.Value;
             _ = _library.PushSettingsAsync(strings, bools);
         }
 
@@ -323,9 +214,6 @@ namespace Streamy
                 // Like SyncedSettings.swift: a key missing from the account's settings means it was never set there.
                 _visibleServices = SplitIds(snapshot.GetString("visibleServices"));
                 _serviceOrder = SplitIds(snapshot.GetString("serviceOrder"));
-                _homeShowsLiveSports = snapshot.GetBool("homeShowsLiveSports");
-                var teams = snapshot.GetString("favoriteSportsTeams");
-                _favoriteSportsTeams = teams == null ? null : SplitIds(teams);
                 var completed = snapshot.GetBool("onboardingCompleted");
                 if (completed.HasValue) _onboardingCompleted = completed.Value;
             }
@@ -337,7 +225,6 @@ namespace Streamy
             AdoptLocalOnboardingIfNeeded();
             if (_activeSection == "settings") RenderSettings();
             UpdateOnboardingGate();
-            UpdateLiveSports();
         }
 
         /// Syncs the signed-in account, showing "Loading your library…" while its settings decide whether setup is needed.
@@ -358,7 +245,7 @@ namespace Streamy
         }
 
         /// After "Sign up later", the first account signed in that hasn't been set up anywhere takes this PC's
-        /// services, region and live-sports choices instead of asking again. Waits for a complete sync of the
+        /// services and region instead of asking again. Waits for a complete sync of the
         /// account, so choices made on another device are never overwritten by an offline guess.
         private void AdoptLocalOnboardingIfNeeded()
         {
@@ -438,11 +325,6 @@ namespace Streamy
             _setupStep = StepServices;
             _setupChosen = new HashSet<string>(_visibleServices.Where(id => Routes.FindSourceById(id) != null), StringComparer.OrdinalIgnoreCase);
             _setupRegion = _regionConfigured ? _region : SuggestedRegion();
-            // Asked every time, like the Mac; saved teams stay pre-selected if the answer is yes.
-            _setupWatchesLiveSports = null;
-            _setupTeams = _favoriteSportsTeams != null ? new List<string>(_favoriteSportsTeams) : new List<string>();
-            _setupTeamFilter = TeamFilterAll;
-            _setupTeamQuery = string.Empty;
         }
 
         private void ShowOnboardingOverlay()
@@ -464,7 +346,6 @@ namespace Streamy
             _onboardingFocus = null;
             _setupCountText = null;
             _setupContinueButton = null;
-            _setupProgress = null;
             UpdateAccountFooter();
             TryJoinPendingParty();
         }
@@ -754,7 +635,7 @@ namespace Streamy
         }
 
         // ============================================================
-        // Setup: services, region, live sports, then favorite teams
+        // Setup: services, then region
         // ============================================================
 
         private FrameworkElement BuildSetupStage()
@@ -767,15 +648,7 @@ namespace Streamy
 
             var column = new StackPanel { MaxWidth = 760, Margin = new Thickness(40, 56, 40, 24), HorizontalAlignment = HorizontalAlignment.Stretch };
             column.Children.Add(BuildSetupHeader());
-            FrameworkElement body;
-            switch (_setupStep)
-            {
-                case StepRegion: body = BuildRegionStep(); break;
-                case StepLiveSports: body = BuildLiveSportsStep(); break;
-                case StepTeams: body = BuildTeamsStep(); break;
-                default: body = BuildServicesStep(); break;
-            }
-            column.Children.Add(body);
+            column.Children.Add(_setupStep == StepRegion ? BuildRegionStep() : BuildServicesStep());
             root.Children.Add(MakeOnboardingScroll(column));
             return root;
         }
@@ -784,9 +657,7 @@ namespace Streamy
         {
             var header = new StackPanel { Margin = new Thickness(0, 0, 0, 28) };
 
-            _setupProgress = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
-            FillSetupProgress();
-            header.Children.Add(_setupProgress);
+            header.Children.Add(BuildSetupProgress());
 
             var name = _backend.IsSignedIn ? _backend.CurrentUser?.Name : null;
             var firstName = string.IsNullOrWhiteSpace(name) ? null : name.Trim().Split(' ')[0];
@@ -826,39 +697,18 @@ namespace Streamy
             return header;
         }
 
-        private string SetupTitle()
-        {
-            switch (_setupStep)
-            {
-                case StepRegion: return "Where do you watch?";
-                case StepLiveSports: return "Do you watch live sports?";
-                case StepTeams: return "Favorite teams";
-                default: return "Which services do you use?";
-            }
-        }
+        private string SetupTitle() => _setupStep == StepRegion ? "Where do you watch?" : "Which services do you use?";
 
-        private string SetupSubtitle()
-        {
-            switch (_setupStep)
-            {
-                case StepRegion: return "What’s on each service depends on the country. Streamy uses this to show what you can actually watch.";
-                case StepLiveSports: return "Follow live Cricket & Football scores right on Home with one tap to watch.";
-                case StepTeams: return "Pick your favorite Football & Cricket teams so their live matches appear on Home.";
-                default: return "Streamy keeps them in one place and searches across all of them. Choose at least one.";
-            }
-        }
+        private string SetupSubtitle() => _setupStep == StepRegion
+            ? "What’s on each service depends on the country. Streamy uses this to show what you can actually watch."
+            : "Streamy keeps them in one place and searches across all of them. Choose at least one.";
 
-        /// Three steps, or four once "Yes, I watch live sports" adds the favorite-teams step.
-        private int SetupStepCount => _setupWatchesLiveSports == true ? StepTeams : StepLiveSports;
-
-        private void FillSetupProgress()
+        private FrameworkElement BuildSetupProgress()
         {
-            if (_setupProgress == null) return;
-            _setupProgress.Children.Clear();
-            var total = SetupStepCount;
-            for (int step = 1; step <= total; step++)
+            var progress = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            for (int step = StepServices; step <= StepRegion; step++)
             {
-                _setupProgress.Children.Add(new Border
+                progress.Children.Add(new Border
                 {
                     Width = step == _setupStep ? 28 : 14,
                     Height = 6,
@@ -868,8 +718,8 @@ namespace Streamy
                     VerticalAlignment = VerticalAlignment.Center,
                 });
             }
-            var label = "Step " + _setupStep + " of " + total;
-            _setupProgress.Children.Add(new TextBlock
+            var label = "Step " + _setupStep + " of " + StepRegion;
+            progress.Children.Add(new TextBlock
             {
                 Text = label,
                 FontSize = 12,
@@ -878,7 +728,8 @@ namespace Streamy
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(4, 0, 0, 0),
             });
-            AutomationProperties.SetName(_setupProgress, label);
+            AutomationProperties.SetName(progress, label);
+            return progress;
         }
 
         private FrameworkElement BuildServicesStep()
@@ -1076,282 +927,6 @@ namespace Streamy
         }
 
         // ============================================================
-        // Setup: live sports
-        // ============================================================
-
-        private FrameworkElement BuildLiveSportsStep()
-        {
-            var stack = new StackPanel { MaxWidth = 640, HorizontalAlignment = HorizontalAlignment.Left };
-            var applies = new List<Action>();
-            var yes = MakeLiveSportsChoice("", "Yes, I watch live sports", "Pick your favorite Cricket & Football teams to see live scores on Home.", true, applies);
-            var no = MakeLiveSportsChoice("", "No, skip live sports", "Hide the live sports section. You can turn it on anytime in Settings.", false, applies);
-            no.Margin = new Thickness(0, 14, 0, 0);
-            stack.Children.Add(yes);
-            stack.Children.Add(no);
-            _onboardingFocus = _setupWatchesLiveSports == false ? no : yes;
-            return stack;
-        }
-
-        private Button MakeLiveSportsChoice(string glyph, string heading, string detail, bool answer, List<Action> applies)
-        {
-            var shape = new Border { CornerRadius = new CornerRadius(18), SnapsToDevicePixels = true };
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var icon = Glyph(glyph, 22);
-            icon.HorizontalAlignment = HorizontalAlignment.Center;
-            grid.Children.Add(icon);
-
-            var text = new StackPanel { Margin = new Thickness(16, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-            text.Children.Add(new TextBlock { Text = heading, FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Res("TextPrimary"), TextWrapping = TextWrapping.Wrap });
-            text.Children.Add(new TextBlock { Text = detail, FontSize = 13, LineHeight = 19, Foreground = Res("TextSecondary"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
-            Grid.SetColumn(text, 1);
-            grid.Children.Add(text);
-
-            var checkGlyph = Glyph("", 11, Brushes.White);
-            checkGlyph.HorizontalAlignment = HorizontalAlignment.Center;
-            var indicator = new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(11), VerticalAlignment = VerticalAlignment.Center, Child = checkGlyph };
-            Grid.SetColumn(indicator, 2);
-            grid.Children.Add(indicator);
-            shape.Child = grid;
-
-            var tile = new Button { Style = (Style)FindResource("CardButton"), Content = shape };
-            AutomationProperties.SetName(tile, heading);
-            AutomationProperties.SetHelpText(tile, detail);
-
-            void Apply()
-            {
-                var selected = _setupWatchesLiveSports == answer;
-                shape.Background = selected ? new SolidColorBrush(Color.FromArgb(0x1F, 0x0A, 0x84, 0xFF)) : Res("BgCard");
-                shape.BorderBrush = selected ? Res("AccentBrush") : (tile.IsMouseOver ? Res("BorderStrong") : Res("BorderSubtle"));
-                shape.BorderThickness = new Thickness(selected ? 2 : 1);
-                // Padding shrinks as the border grows so the content never shifts.
-                shape.Padding = selected ? new Thickness(19) : new Thickness(20);
-                icon.Foreground = selected ? Res("AccentText") : Res("TextSecondary");
-                indicator.Background = selected ? Res("AccentBrush") : Brushes.Transparent;
-                indicator.BorderBrush = selected ? Brushes.Transparent : Res("BorderStrong");
-                indicator.BorderThickness = new Thickness(selected ? 0 : 1.5);
-                checkGlyph.Visibility = selected ? Visibility.Visible : Visibility.Hidden;
-                AutomationProperties.SetItemStatus(tile, selected ? "Selected" : "Not selected");
-            }
-            applies.Add(Apply);
-
-            tile.Click += (s, e) =>
-            {
-                _setupWatchesLiveSports = answer;
-                foreach (var apply in applies) apply();
-                FillSetupProgress();
-                UpdateSetupFooter();
-            };
-            tile.MouseEnter += (s, e) => Apply();
-            tile.MouseLeave += (s, e) => Apply();
-            Apply();
-            return tile;
-        }
-
-        // ============================================================
-        // Setup: favorite teams
-        // ============================================================
-
-        private FrameworkElement BuildTeamsStep()
-        {
-            var stack = new StackPanel();
-
-            // Sport filter and search
-            var controls = new DockPanel { LastChildFill = true };
-            var filters = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            DockPanel.SetDock(filters, Dock.Left);
-            controls.Children.Add(filters);
-
-            var searchField = new Border
-            {
-                Style = (Style)FindResource("InputField"),
-                Background = Res("BgInput"),
-                CornerRadius = new CornerRadius(8),
-                Height = 34,
-                Width = 260,
-                Padding = new Thickness(10, 0, 10, 0),
-                Margin = new Thickness(12, 0, 0, 0),
-                HorizontalAlignment = HorizontalAlignment.Right,
-            };
-            var searchGrid = new Grid();
-            searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            searchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var searchIcon = Glyph("", 13, Res("TextTertiary"));
-            searchIcon.Margin = new Thickness(0, 0, 8, 0);
-            searchGrid.Children.Add(searchIcon);
-            var placeholder = new TextBlock
-            {
-                Text = "Search teams or leagues",
-                FontSize = 13,
-                Foreground = Res("TextTertiary"),
-                VerticalAlignment = VerticalAlignment.Center,
-                IsHitTestVisible = false,
-                Visibility = string.IsNullOrEmpty(_setupTeamQuery) ? Visibility.Visible : Visibility.Collapsed,
-            };
-            Grid.SetColumn(placeholder, 1);
-            searchGrid.Children.Add(placeholder);
-            var searchBox = new TextBox { Style = (Style)FindResource("BareInput"), Text = _setupTeamQuery };
-            AutomationProperties.SetName(searchBox, "Search teams");
-            Grid.SetColumn(searchBox, 1);
-            searchGrid.Children.Add(searchBox);
-            searchField.Child = searchGrid;
-            controls.Children.Add(searchField);
-            stack.Children.Add(controls);
-
-            var countText = new TextBlock { FontSize = 12.5, Foreground = Res("TextSecondary"), Margin = new Thickness(2, 14, 0, 0) };
-            AutomationProperties.SetLiveSetting(countText, AutomationLiveSetting.Polite);
-            stack.Children.Add(countText);
-
-            var teamsHost = new StackPanel();
-            stack.Children.Add(teamsHost);
-
-            stack.Children.Add(new TextBlock
-            {
-                Text = "You can change your teams anytime in Settings.",
-                FontSize = 12.5,
-                Foreground = Res("TextTertiary"),
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(2, 22, 0, 0),
-            });
-
-            void UpdateCount()
-            {
-                var count = _setupTeams.Count;
-                countText.Text = count == 0 ? "No teams selected" : count == 1 ? "1 team selected" : count + " teams selected";
-            }
-
-            Button MakeTeamChip(SportsTeam team)
-            {
-                var check = new TextBlock
-                {
-                    Text = "",
-                    FontFamily = (FontFamily)FindResource("IconFont"),
-                    FontSize = 10,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 0, 7, 0),
-                };
-                var label = new StackPanel { Orientation = Orientation.Horizontal };
-                label.Children.Add(check);
-                label.Children.Add(new TextBlock { Text = team.Name, VerticalAlignment = VerticalAlignment.Center });
-                label.Children.Add(new TextBlock { Text = team.ShortName, FontSize = 11, Opacity = 0.65, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 0, 0, 0) });
-
-                var chip = new Button
-                {
-                    Content = label,
-                    Style = (Style)FindResource("ChipButton"),
-                    Height = 34,
-                    Padding = new Thickness(13, 0, 13, 0),
-                    FontSize = 13,
-                    Margin = new Thickness(0, 4, 8, 4),
-                    ToolTip = team.League + " · " + SportDisplayName(team.Sport),
-                };
-                AutomationProperties.SetName(chip, team.Name + ", " + SportDisplayName(team.Sport));
-
-                void ApplyChip()
-                {
-                    var selected = _setupTeams.Contains(team.Id);
-                    chip.Tag = selected ? "active" : null;
-                    check.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
-                    AutomationProperties.SetItemStatus(chip, selected ? "Selected" : "Not selected");
-                }
-
-                chip.Click += (s, e) =>
-                {
-                    if (!_setupTeams.Remove(team.Id)) _setupTeams.Add(team.Id);
-                    ApplyChip();
-                    UpdateCount();
-                };
-                ApplyChip();
-                return chip;
-            }
-
-            void FillTeams()
-            {
-                teamsHost.Children.Clear();
-                var query = (_setupTeamQuery ?? string.Empty).Trim();
-                var visible = SportsTeamCatalog
-                    .Where(t => _setupTeamFilter == TeamFilterAll || t.Sport == _setupTeamFilter)
-                    .Where(t => TeamMatches(t, query))
-                    .ToList();
-                if (visible.Count == 0)
-                {
-                    teamsHost.Children.Add(new TextBlock
-                    {
-                        Text = "No teams match “" + query + "”.",
-                        FontSize = 13.5,
-                        Foreground = Res("TextSecondary"),
-                        TextWrapping = TextWrapping.Wrap,
-                        Margin = new Thickness(2, 20, 0, 0),
-                    });
-                    return;
-                }
-                foreach (var leagueTeams in visible.GroupBy(t => t.Sport + "|" + t.League))
-                {
-                    var first = leagueTeams.First();
-                    teamsHost.Children.Add(new TextBlock
-                    {
-                        Text = _setupTeamFilter == TeamFilterAll ? SportDisplayName(first.Sport) + " · " + first.League : first.League,
-                        FontSize = 12,
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = Res("TextTertiary"),
-                        Margin = new Thickness(2, 18, 0, 6),
-                    });
-                    var wrap = new WrapPanel();
-                    foreach (var team in leagueTeams) wrap.Children.Add(MakeTeamChip(team));
-                    teamsHost.Children.Add(wrap);
-                }
-            }
-
-            var filterButtons = new List<Button>();
-            foreach (var option in new[] { TeamFilterAll, SportFootball, SportCricket })
-            {
-                var title = option == TeamFilterAll ? "All" : SportDisplayName(option);
-                var pill = new Button
-                {
-                    Content = title,
-                    CommandParameter = option,
-                    Style = (Style)FindResource("ChipButton"),
-                    Height = 32,
-                    MinWidth = 76,
-                    FontSize = 13,
-                    Margin = new Thickness(0, 0, 8, 0),
-                };
-                AutomationProperties.SetName(pill, title);
-                pill.Click += (s, e) =>
-                {
-                    _setupTeamFilter = (string)pill.CommandParameter;
-                    foreach (var b in filterButtons)
-                    {
-                        var active = (string)b.CommandParameter == _setupTeamFilter;
-                        b.Tag = active ? "active" : null;
-                        AutomationProperties.SetItemStatus(b, active ? "Selected" : "Not selected");
-                    }
-                    FillTeams();
-                };
-                var isActive = option == _setupTeamFilter;
-                pill.Tag = isActive ? "active" : null;
-                AutomationProperties.SetItemStatus(pill, isActive ? "Selected" : "Not selected");
-                filterButtons.Add(pill);
-                filters.Children.Add(pill);
-            }
-
-            searchBox.TextChanged += (s, e) =>
-            {
-                _setupTeamQuery = searchBox.Text;
-                placeholder.Visibility = string.IsNullOrEmpty(searchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
-                FillTeams();
-            };
-
-            UpdateCount();
-            FillTeams();
-            _onboardingFocus = filterButtons.FirstOrDefault(b => (string)b.CommandParameter == _setupTeamFilter) ?? filterButtons.FirstOrDefault();
-            return stack;
-        }
-
-        // ============================================================
         // Setup: footer and finish
         // ============================================================
 
@@ -1386,97 +961,52 @@ namespace Streamy
                     MinWidth = 90,
                     HorizontalAlignment = HorizontalAlignment.Left,
                 };
-                back.Click += (s, e) => GoToSetupStep(_setupStep - 1);
+                back.Click += (s, e) => GoToSetupStep(StepServices);
                 grid.Children.Add(back);
             }
 
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            Grid.SetColumn(actions, 1);
-            grid.Children.Add(actions);
-
-            if (_setupStep == StepTeams)
+            var title = _setupStep == StepRegion ? "Start Watching" : "Continue";
+            _setupContinueButton = new Button
             {
-                var later = new Button
-                {
-                    Content = "Choose Later",
-                    Style = (Style)FindResource("SecondaryButton"),
-                    MinHeight = 36,
-                    MinWidth = 120,
-                    FontSize = 13.5,
-                    Margin = new Thickness(0, 0, 10, 0),
-                };
-                later.Click += (s, e) => FinishOnboarding(true, null);
-                actions.Children.Add(later);
-
-                var start = new Button
-                {
-                    Content = "Start Watching",
-                    Style = (Style)FindResource("PrimaryButton"),
-                    MinHeight = 36,
-                    MinWidth = 140,
-                    FontSize = 13.5,
-                };
-                start.Click += (s, e) => FinishOnboarding(true, _setupTeams);
-                actions.Children.Add(start);
-            }
-            else
-            {
-                _setupContinueButton = new Button
-                {
-                    Content = "Continue",
-                    Style = (Style)FindResource("PrimaryButton"),
-                    MinHeight = 36,
-                    MinWidth = 140,
-                    FontSize = 13.5,
-                };
-                _setupContinueButton.Click += (s, e) => AdvanceSetup();
-                actions.Children.Add(_setupContinueButton);
-                UpdateSetupFooter();
-            }
+                Content = title,
+                Style = (Style)FindResource("PrimaryButton"),
+                MinHeight = 36,
+                MinWidth = 140,
+                FontSize = 13.5,
+                HorizontalAlignment = HorizontalAlignment.Right,
+            };
+            AutomationProperties.SetName(_setupContinueButton, title);
+            _setupContinueButton.Click += (s, e) => AdvanceSetup();
+            Grid.SetColumn(_setupContinueButton, 1);
+            grid.Children.Add(_setupContinueButton);
+            UpdateSetupFooter();
             bar.Child = grid;
             return bar;
         }
 
         private void GoToSetupStep(int step)
         {
-            _setupStep = Math.Max(StepServices, Math.Min(StepTeams, step));
+            _setupStep = step;
             RenderOnboarding();
         }
 
         private void AdvanceSetup()
         {
             if (!_setupChosen.Any(id => Routes.FindSourceById(id) != null)) return;
-            switch (_setupStep)
-            {
-                case StepServices:
-                    GoToSetupStep(StepRegion);
-                    break;
-                case StepRegion:
-                    GoToSetupStep(StepLiveSports);
-                    break;
-                case StepLiveSports:
-                    if (_setupWatchesLiveSports == true) GoToSetupStep(StepTeams);
-                    else if (_setupWatchesLiveSports == false) FinishOnboarding(false, null);
-                    break;
-            }
+            if (_setupStep == StepServices) GoToSetupStep(StepRegion);
+            else FinishOnboarding();
         }
 
         private void UpdateSetupFooter()
         {
             var count = _setupChosen.Count(id => Routes.FindSourceById(id) != null);
             if (_setupCountText != null) _setupCountText.Text = count == 0 ? "None selected" : count + " selected";
-            if (_setupContinueButton == null) return;
-            var title = _setupStep == StepLiveSports && _setupWatchesLiveSports == false ? "Start Watching" : "Continue";
-            _setupContinueButton.Content = title;
-            AutomationProperties.SetName(_setupContinueButton, title);
-            _setupContinueButton.IsEnabled = count > 0 && (_setupStep != StepLiveSports || _setupWatchesLiveSports.HasValue);
+            if (_setupContinueButton != null) _setupContinueButton.IsEnabled = count > 0;
         }
 
         /// Writes the choices into the settings the rest of the app reads. Chosen services move to the front of the
         /// sidebar order, keeping their relative order; unchosen ones stay available to turn on later in Settings.
-        /// Live sports follows Onboarding.finish: "No" clears the teams and hides the Home section; "Yes" shows it
-        /// and saves the picked teams, while "Choose Later" (teams == null) keeps any teams already saved.
-        private void FinishOnboarding(bool watchesLiveSports, IEnumerable<string> teams)
+        private void FinishOnboarding()
         {
             var ordered = OrderedSources();
             var chosen = ordered.Where(s => _setupChosen.Contains(s.Id)).Select(s => s.Id).ToList();
@@ -1493,11 +1023,6 @@ namespace Streamy
             _region = _setupRegion;
             _regionConfigured = true;
 
-            _homeShowsLiveSports = watchesLiveSports;
-            if (!watchesLiveSports) _favoriteSportsTeams = new List<string>();
-            else if (teams != null) _favoriteSportsTeams = teams.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToList();
-            else if (_favoriteSportsTeams == null) _favoriteSportsTeams = new List<string>();
-
             var account = CurrentAccountId;
             if (account != null && !_onboardedAccounts.Contains(account)) _onboardedAccounts.Add(account);
             // Signed out, these choices wait for the first account signed in later (AdoptLocalOnboardingIfNeeded).
@@ -1510,7 +1035,6 @@ namespace Streamy
             BuildSourcesSidebar();
             PushSyncedSettings();
             UpdateOnboardingGate();
-            UpdateLiveSports(force: true);
             if (regionChanged || !_catalogLoaded) _ = LoadDiscoverAsync();
             if (_activeSection == "settings") RenderSettings();
         }

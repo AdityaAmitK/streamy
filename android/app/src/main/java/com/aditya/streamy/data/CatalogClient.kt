@@ -5,16 +5,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URLEncoder
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 
 class CatalogClient(
     private val http: OkHttpClient,
@@ -151,67 +144,6 @@ class CatalogClient(
             if (videos.size >= 10) break
         }
         videos
-    }
-
-    suspend fun fetchLiveFootball(favoriteTeamIds: Set<String>): List<LiveMatch> = withContext(Dispatchers.IO) {
-        if (favoriteTeamIds.isEmpty()) return@withContext emptyList()
-        val favTeams = FavoriteTeam.catalog.filter { it.id in favoriteTeamIds && it.sport == "football" }
-        if (favTeams.isEmpty()) return@withContext emptyList()
-        val aliases = favTeams.flatMap { listOf(it.name) + it.aliases }.map { it.lowercase() }.toSet()
-
-        val dateParam = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE)
-        val req = Request.Builder()
-            .url("https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?dates=$dateParam")
-            .get()
-            .build()
-        val raw = http.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return@withContext emptyList()
-            res.body?.string().orEmpty()
-        }
-        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return@withContext emptyList()
-        val events = root["events"] as? JsonArray ?: return@withContext emptyList()
-        val matches = mutableListOf<LiveMatch>()
-        for (ev in events) {
-            val obj = ev as? JsonObject ?: continue
-            val id = obj["id"]?.jsonPrimitive?.content ?: continue
-            val competitions = obj["competitions"]?.jsonArray ?: continue
-            val comp = competitions.firstOrNull()?.jsonObject ?: continue
-            val competitors = comp["competitors"]?.jsonArray ?: continue
-            if (competitors.size < 2) continue
-            val home = competitors.firstOrNull { it.jsonObject["homeAway"]?.jsonPrimitive?.content == "home" }?.jsonObject
-                ?: competitors[0].jsonObject
-            val away = competitors.firstOrNull { it.jsonObject["homeAway"]?.jsonPrimitive?.content == "away" }?.jsonObject
-                ?: competitors[1].jsonObject
-
-            val homeName = home["team"]?.jsonObject?.get("displayName")?.jsonPrimitive?.content.orEmpty()
-            val awayName = away["team"]?.jsonObject?.get("displayName")?.jsonPrimitive?.content.orEmpty()
-            val isTracked = aliases.any { alias ->
-                homeName.lowercase().contains(alias) || awayName.lowercase().contains(alias)
-            }
-            if (!isTracked) continue
-
-            val homeScore = home["score"]?.jsonPrimitive?.content ?: "0"
-            val awayScore = away["score"]?.jsonPrimitive?.content ?: "0"
-            val statusObj = comp["status"]?.jsonObject
-            val state = statusObj?.get("type")?.jsonObject?.get("state")?.jsonPrimitive?.content ?: ""
-            val detail = statusObj?.get("type")?.jsonObject?.get("shortDetail")?.jsonPrimitive?.content ?: ""
-            val league = obj["season"]?.jsonObject?.get("slug")?.jsonPrimitive?.content ?: "Football"
-
-            matches.add(
-                LiveMatch(
-                    id = id,
-                    league = league.replace('-', ' ').replaceFirstChar { it.uppercase() },
-                    homeName = homeName,
-                    awayName = awayName,
-                    homeScore = homeScore,
-                    awayScore = awayScore,
-                    statusText = detail.ifBlank { if (state == "in") "LIVE" else "Today" },
-                    isLive = state == "in",
-                    watchUrl = "https://www.hotstar.com/in/sports",
-                )
-            )
-        }
-        matches
     }
 
     private fun tmdbGet(path: String, query: Map<String, String> = emptyMap()): String {

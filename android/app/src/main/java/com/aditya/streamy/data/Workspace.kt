@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
@@ -75,14 +77,6 @@ class StreamyWorkspace(private val context: Context) {
     private val _discoveryFilter = MutableStateFlow(prefs.getString("discoveryFilter", "") ?: "")
     val discoveryFilter: StateFlow<String> = _discoveryFilter.asStateFlow()
 
-    private val _showsLiveSports = MutableStateFlow(prefs.getBoolean("showsLiveSports", true))
-    val showsLiveSports: StateFlow<Boolean> = _showsLiveSports.asStateFlow()
-
-    private val _favoriteTeams = MutableStateFlow(
-        (prefs.getString("favoriteTeams", "") ?: "").split(",").filter { it.isNotBlank() }.toSet()
-    )
-    val favoriteTeams: StateFlow<Set<String>> = _favoriteTeams.asStateFlow()
-
     // --- Library Stores ---
     private val _favorites = MutableStateFlow<List<FavoriteItem>>(loadFile("watchlist.json") ?: emptyList())
     val favorites: StateFlow<List<FavoriteItem>> = _favorites.asStateFlow()
@@ -142,9 +136,6 @@ class StreamyWorkspace(private val context: Context) {
 
     private val _upcomingEpisodes = MutableStateFlow<List<UpcomingEpisode>>(emptyList())
     val upcomingEpisodes: StateFlow<List<UpcomingEpisode>> = _upcomingEpisodes.asStateFlow()
-
-    private val _liveMatches = MutableStateFlow<List<LiveMatch>>(emptyList())
-    val liveMatches: StateFlow<List<LiveMatch>> = _liveMatches.asStateFlow()
 
     private var activeAccountId: String? = null
     private var syncUnsub: (() -> Unit)? = null
@@ -278,8 +269,6 @@ class StreamyWorkspace(private val context: Context) {
         _visibleServices.value = StreamingService.defaultVisible
         _serviceOrder.value = ""
         _discoveryFilter.value = ""
-        _showsLiveSports.value = true
-        _favoriteTeams.value = emptySet()
     }
 
     @Serializable
@@ -387,7 +376,8 @@ class StreamyWorkspace(private val context: Context) {
     @Serializable
     private data class SettingsSnapshot(
         val strings: Map<String, String> = emptyMap(),
-        val bools: Map<String, Boolean> = emptyMap(),
+        // Written even when empty: the Mac and iPhone apps can't read a snapshot without it.
+        @OptIn(ExperimentalSerializationApi::class) @EncodeDefault val bools: Map<String, Boolean> = emptyMap(),
     )
 
     private fun applySyncedSettings(raw: String) {
@@ -398,11 +388,6 @@ class StreamyWorkspace(private val context: Context) {
         snap.strings["visibleServices"]?.let { _visibleServices.value = it; editor.putString("visibleServices", it) }
         snap.strings["serviceOrder"]?.let { _serviceOrder.value = it; editor.putString("serviceOrder", it) }
         snap.strings["discoveryFilter"]?.let { _discoveryFilter.value = it; editor.putString("discoveryFilter", it) }
-        snap.strings["favoriteTeams"]?.let {
-            editor.putString("favoriteTeams", it)
-            _favoriteTeams.value = it.split(",").filter { s -> s.isNotBlank() }.toSet()
-        }
-        snap.bools["showsLiveSports"]?.let { _showsLiveSports.value = it; editor.putBoolean("showsLiveSports", it) }
         editor.apply()
     }
 
@@ -437,9 +422,7 @@ class StreamyWorkspace(private val context: Context) {
                                 "visibleServices" to _visibleServices.value,
                                 "serviceOrder" to _serviceOrder.value,
                                 "discoveryFilter" to _discoveryFilter.value,
-                                "favoriteTeams" to _favoriteTeams.value.joinToString(","),
                             ),
-                            bools = mapOf("showsLiveSports" to _showsLiveSports.value),
                         )
                     )
                     else -> null
@@ -558,21 +541,6 @@ class StreamyWorkspace(private val context: Context) {
         _visibleServices.value = ordered
         prefs.edit().putString("visibleServices", ordered).apply()
         enqueueSync("Settings", "settings")
-    }
-
-    fun setShowsLiveSports(enabled: Boolean) {
-        _showsLiveSports.value = enabled
-        prefs.edit().putBoolean("showsLiveSports", enabled).apply()
-        enqueueSync("Settings", "settings")
-    }
-
-    fun toggleFavoriteTeam(teamId: String) {
-        val next = _favoriteTeams.value.toMutableSet()
-        if (!next.add(teamId)) next.remove(teamId)
-        _favoriteTeams.value = next
-        prefs.edit().putString("favoriteTeams", next.joinToString(",")).apply()
-        enqueueSync("Settings", "settings")
-        scope.launch { refreshLiveSports() }
     }
 
     // --- Devices & Play On ---
@@ -810,7 +778,7 @@ class StreamyWorkspace(private val context: Context) {
         }
     }
 
-    // --- Discovery & Live Sports ---
+    // --- Discovery ---
     suspend fun refreshDiscovery() {
         _discoveryLoading.value = true
         _discoveryError.value = null
@@ -887,14 +855,6 @@ class StreamyWorkspace(private val context: Context) {
             }
         }
         _upcomingEpisodes.value = upcoming.sortedBy { it.airDate }
-    }
-
-    suspend fun refreshLiveSports() {
-        if (!_showsLiveSports.value || _favoriteTeams.value.isEmpty()) {
-            _liveMatches.value = emptyList()
-            return
-        }
-        _liveMatches.value = runCatching { catalogClient.fetchLiveFootball(_favoriteTeams.value) }.getOrDefault(emptyList())
     }
 
     // --- File Persistence ---

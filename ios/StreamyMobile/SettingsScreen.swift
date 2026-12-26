@@ -7,8 +7,6 @@ struct SettingsScreen: View {
     let workspace: MobileWorkspace
     @AppStorage("catalogCountry") private var country = "IN"
     @AppStorage("catalogLanguages") private var languageSelection = "en,hi,mr"
-    @AppStorage(LiveSportsStore.enabledKey) private var showsLiveSports = true
-    @AppStorage(LiveSportsStore.favoriteTeamsKey) private var favoriteTeamsRaw = ""
     @AppStorage("visibleServices") private var visible = ServiceSelection.defaultVisible
     @AppStorage("serviceOrder") private var serviceOrder = ""
 
@@ -23,7 +21,6 @@ struct SettingsScreen: View {
                 // Sync and Play On only work with an account, so they stay out of the way until someone signs in.
                 if StreamyAccount.shared.user != nil { syncSection }
                 homeSection
-                sportsSection
                 if StreamyAccount.shared.user != nil {
                     remoteSection
                     devicesSection
@@ -88,35 +85,6 @@ struct SettingsScreen: View {
         }
     }
 
-    private var sportsSection: some View {
-        let count = LiveSportsStore.loadFavoriteTeams().count
-        return Section {
-            Toggle("Live Matches on Home", isOn: $showsLiveSports)
-            NavigationLink {
-                ScrollView {
-                    FavoriteTeamsPicker(
-                        selection: Binding(
-                            get: { LiveSportsStore.loadFavoriteTeams() },
-                            set: {
-                                LiveSportsStore.saveFavoriteTeams($0)
-                                Task { await LiveSportsStore.shared.refresh(force: true) }
-                            }
-                        )
-                    )
-                    .padding()
-                }
-                .navigationTitle("Favorite Teams")
-                .navigationBarTitleDisplayMode(.inline)
-            } label: {
-                LabeledContent("Favorite Teams", value: count == 0 ? "None" : "\(count) selected")
-            }
-        } header: {
-            Text("Live Sports")
-        } footer: {
-            Text("Optional. Shows live Football & Cricket scores for your favorite teams on Home.")
-        }
-    }
-
     private var remoteSection: some View {
         let lockScreen = LockScreenRemote.shared
         return Section {
@@ -136,7 +104,7 @@ struct SettingsScreen: View {
         } header: {
             Text("Setup")
         } footer: {
-            Text("Re-runs the first-run setup flow for your streaming services, region, and favorite teams.")
+            Text("Re-runs the first-run setup flow for your streaming services and region.")
         }
     }
 

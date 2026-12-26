@@ -57,8 +57,6 @@ enum Onboarding {
     static func finish(
         services chosen: [StreamingService],
         country: String,
-        watchesLiveSports: Bool = false,
-        favoriteTeams: [FavoriteTeam]? = nil,
         account: String?,
         defaults: UserDefaults = .standard
     ) {
@@ -68,15 +66,6 @@ enum Onboarding {
         defaults.set(order.map(\.rawValue).joined(separator: ","), forKey: "serviceOrder")
         defaults.set(chosen.map(\.rawValue).joined(separator: ","), forKey: "visibleServices")
         defaults.set(country, forKey: "catalogCountry")
-        if watchesLiveSports {
-            if let favoriteTeams {
-                LiveSportsStore.saveFavoriteTeams(favoriteTeams, defaults)
-            }
-            defaults.set(true, forKey: LiveSportsStore.enabledKey)
-        } else {
-            LiveSportsStore.saveFavoriteTeams([], defaults)
-            defaults.set(false, forKey: LiveSportsStore.enabledKey)
-        }
         if let account {
             let accounts = onboardedAccounts(defaults)
             if !accounts.contains(account) { defaults.set((accounts + [account]).joined(separator: ","), forKey: accountsKey) }

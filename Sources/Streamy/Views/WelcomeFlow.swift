@@ -269,7 +269,7 @@ private struct BadgeFan: View {
 // MARK: - First-run setup
 
 struct SetupView: View {
-    private enum Step: Int, CaseIterable { case services = 1, region = 2, liveSports = 3, teams = 4 }
+    private enum Step: Int, CaseIterable { case services = 1, region = 2 }
 
     private var account = StreamyAccount.shared
     @AppStorage(Onboarding.signInDeferredKey) private var signInDeferred = false
@@ -283,17 +283,12 @@ struct SetupView: View {
     @State private var forward = true
     @State private var chosen: Set<StreamingService> = Onboarding.currentServices
     @State private var country = UserDefaults.standard.string(forKey: "catalogCountry") ?? Onboarding.suggestedCountry
-    @State private var watchesLiveSports: Bool? = nil
-    @State private var favoriteTeams: [FavoriteTeam] = LiveSportsStore.loadFavoriteTeams()
     #if os(iOS)
     @State private var choosingCountry = false
     #endif
 
     private let services = StreamingService.ordered(UserDefaults.standard.string(forKey: "serviceOrder") ?? "")
     private var chosenInOrder: [StreamingService] { services.filter(chosen.contains) }
-    private var visibleSteps: [Step] {
-        watchesLiveSports == true ? [.services, .region, .liveSports, .teams] : [.services, .region, .liveSports]
-    }
 
     private var roomy: Bool {
         #if os(macOS)
@@ -324,8 +319,6 @@ struct SetupView: View {
                         switch step {
                         case .services: serviceGrid
                         case .region: region
-                        case .liveSports: liveSportsPrompt
-                        case .teams: FavoriteTeamsPicker(selection: $favoriteTeams)
                         }
                     }
                     .transition(stepTransition)
@@ -359,18 +352,18 @@ struct SetupView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                ForEach(visibleSteps, id: \.self) { item in
+                ForEach(Step.allCases, id: \.self) { item in
                     Capsule()
                         .fill(item.rawValue <= step.rawValue ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
                         .frame(width: item == step ? 28 : 14, height: 6)
                 }
-                Text("Step \(step.rawValue) of \(visibleSteps.count)")
+                Text("Step \(step.rawValue) of \(Step.allCases.count)")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.secondary)
                     .padding(.leading, 4)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Step \(step.rawValue) of \(visibleSteps.count)")
+            .accessibilityLabel("Step \(step.rawValue) of \(Step.allCases.count)")
 
             if step == .services, let firstName {
                 Text("Welcome, \(firstName)")
@@ -393,8 +386,6 @@ struct SetupView: View {
         switch step {
         case .services: "Which services do you use?"
         case .region: "Where do you watch?"
-        case .liveSports: "Do you watch live sports?"
-        case .teams: "Favorite teams"
         }
     }
 
@@ -402,8 +393,6 @@ struct SetupView: View {
         switch step {
         case .services: "Streamy keeps them in one place and searches across all of them. Choose at least one."
         case .region: "What’s on each service depends on the country. Streamy uses this to show what you can actually watch."
-        case .liveSports: "Follow live Cricket & Football scores right on Home with one tap to watch."
-        case .teams: "Pick your favorite Football & Cricket teams so their live matches appear on Home."
         }
     }
 
@@ -492,169 +481,49 @@ struct SetupView: View {
         #endif
     }
 
-    // MARK: Live Sports Gate
-
-    private var liveSportsPrompt: some View {
-        VStack(spacing: 14) {
-            liveSportsOption(
-                selected: watchesLiveSports == true,
-                symbol: "sportscourt.fill",
-                heading: "Yes, I watch live sports",
-                detail: "Pick your favorite Cricket & Football teams to see live scores on Home."
-            ) {
-                watchesLiveSports = true
-            }
-            liveSportsOption(
-                selected: watchesLiveSports == false,
-                symbol: "film.stack",
-                heading: "No, skip live sports",
-                detail: "Hide the live sports section. You can turn it on anytime in Settings."
-            ) {
-                watchesLiveSports = false
-            }
-        }
-    }
-
-    private func liveSportsOption(selected: Bool, symbol: String, heading: String, detail: String, action: @escaping () -> Void) -> some View {
-        let shape = RoundedRectangle(cornerRadius: roomy ? 18 : 16, style: .continuous)
-        return Button(action: action) {
-            HStack(spacing: 16) {
-                Image(systemName: symbol)
-                    .font(.title2)
-                    .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                    .frame(width: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(heading).font(.headline).foregroundStyle(Color.primary)
-                    Text(detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.title2)
-                    .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-            }
-            .padding(roomy ? 20 : 16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                shape.fill(Welcome.tileBackground)
-                shape.fill(Color.accentColor.opacity(selected ? 0.1 : 0))
-            }
-            .overlay {
-                shape.strokeBorder(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.separator), lineWidth: selected ? 2 : 1)
-            }
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
-    }
-
     // MARK: Footer
-
-    private var canContinue: Bool {
-        switch step {
-        case .services: !chosen.isEmpty
-        case .region: !chosen.isEmpty
-        case .liveSports: watchesLiveSports != nil
-        case .teams: !chosen.isEmpty
-        }
-    }
-
-    private var primaryButtonTitle: String {
-        switch step {
-        case .services, .region: "Continue"
-        case .liveSports: watchesLiveSports == false ? "Start Watching" : "Continue"
-        case .teams: "Start Watching"
-        }
-    }
 
     private var footer: some View {
         VStack(spacing: 0) {
             Divider()
-            if !roomy && step == .teams {
-                VStack(spacing: 10) {
-                    Button {
-                        Onboarding.finish(services: chosenInOrder, country: country, watchesLiveSports: true, favoriteTeams: favoriteTeams, account: account.user?.id)
-                    } label: {
-                        Text("Start Watching").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(chosen.isEmpty)
-                    .keyboardShortcut(.defaultAction)
-
-                    HStack {
-                        Button("Back") { go(to: .liveSports) }
-                            .keyboardShortcut(.cancelAction)
-                        Spacer()
-                        Button("Choose Later") {
-                            Onboarding.finish(services: chosenInOrder, country: country, watchesLiveSports: true, favoriteTeams: nil, account: account.user?.id)
-                        }
-                    }
-                    .font(.callout)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity)
-            } else {
-                HStack(spacing: 12) {
-                    if step == .services, account.user == nil, signInDeferred, !requested {
-                        // Came here from "Sign Up Later": go back to the welcome screen to sign in instead.
-                        Button("Back") { signInDeferred = false }
-                            .controlSize(.large)
-                            .keyboardShortcut(.cancelAction)
-                            .accessibilityHint("Returns to sign-in")
-                    } else if step != .services {
-                        Button("Back") {
-                            switch step {
-                            case .region: go(to: .services)
-                            case .liveSports: go(to: .region)
-                            case .teams: go(to: .liveSports)
-                            case .services: break
-                            }
-                        }
+            HStack(spacing: 12) {
+                if step == .services, account.user == nil, signInDeferred, !requested {
+                    // Came here from "Sign Up Later": go back to the welcome screen to sign in instead.
+                    Button("Back") { signInDeferred = false }
                         .controlSize(.large)
                         .keyboardShortcut(.cancelAction)
-                    } else {
-                        Text(chosen.isEmpty ? "None selected" : "\(chosen.count) selected")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .contentTransition(.numericText())
-                            .animation(reduceMotion ? nil : .default, value: chosen.count)
-                    }
-                    Spacer(minLength: 0)
-                    if step == .teams {
-                        Button("Choose Later") {
-                            Onboarding.finish(services: chosenInOrder, country: country, watchesLiveSports: true, favoriteTeams: nil, account: account.user?.id)
-                        }
+                        .accessibilityHint("Returns to sign-in")
+                } else if step == .region {
+                    Button("Back") { go(to: .services) }
                         .controlSize(.large)
-                    }
-                    Button {
-                        switch step {
-                        case .services: go(to: .region)
-                        case .region: go(to: .liveSports)
-                        case .liveSports:
-                            if watchesLiveSports == true {
-                                go(to: .teams)
-                            } else {
-                                Onboarding.finish(services: chosenInOrder, country: country, watchesLiveSports: false, favoriteTeams: [], account: account.user?.id)
-                            }
-                        case .teams:
-                            Onboarding.finish(services: chosenInOrder, country: country, watchesLiveSports: true, favoriteTeams: favoriteTeams, account: account.user?.id)
-                        }
-                    } label: {
-                        Text(primaryButtonTitle)
-                            .frame(minWidth: roomy ? 140 : 120)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(!canContinue)
-                    .keyboardShortcut(.defaultAction)
-                    .accessibilityHint(chosen.isEmpty ? "Choose at least one service first." : "")
+                        .keyboardShortcut(.cancelAction)
+                } else {
+                    Text(chosen.isEmpty ? "None selected" : "\(chosen.count) selected")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .contentTransition(.numericText())
+                        .animation(reduceMotion ? nil : .default, value: chosen.count)
                 }
-                .frame(maxWidth: roomy ? 760 : nil)
-                .padding(.horizontal, roomy ? 40 : 20)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity)
+                Spacer(minLength: 0)
+                Button {
+                    switch step {
+                    case .services: go(to: .region)
+                    case .region: Onboarding.finish(services: chosenInOrder, country: country, account: account.user?.id)
+                    }
+                } label: {
+                    Text(step == .region ? "Start Watching" : "Continue")
+                        .frame(minWidth: roomy ? 140 : 120)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(chosen.isEmpty)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityHint(chosen.isEmpty ? "Choose at least one service first." : "")
             }
+            .frame(maxWidth: roomy ? 760 : nil)
+            .padding(.horizontal, roomy ? 40 : 20)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
         }
         .background(.bar)
     }

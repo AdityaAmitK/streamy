@@ -6,14 +6,10 @@ struct SettingsView: View {
     let store: WebViewStore
     @AppStorage("automaticViewingMode") private var automaticViewing = true
     @AppStorage("homeShowsSubscriptions") private var showsSubscriptions = true
-    @AppStorage(LiveSportsStore.enabledKey) private var showsLiveSports = true
-    @AppStorage(LiveSportsStore.menuBarKey) private var menuBarSports = true
-    @AppStorage(LiveSportsStore.favoriteTeamsKey) private var favoriteTeamsRaw = ""
     @AppStorage("unloadIdleServices") private var unloadIdle = false
     @AppStorage(YouTubeJumpAhead.enabledKey) private var youtubeAutoJumpAhead = false
     @AppStorage("catalogCountry") private var country = "IN"
     @State private var managesSources = false
-    @State private var managesTeams = false
     @AppStorage("defaultStartService") private var defaultStartService = "lastSession"
     @AppStorage("visibleServices") private var visibleServices = StreamingService.allCases.map(\.rawValue).joined(separator: ",")
     @State private var pendingClear: StreamingService?
@@ -31,29 +27,6 @@ struct SettingsView: View {
         }
         .frame(width: 600)
         .sheet(isPresented: $managesSources) { SourcesView(store: store) }
-        .sheet(isPresented: $managesTeams) {
-            NavigationStack {
-                ScrollView {
-                    FavoriteTeamsPicker(
-                        selection: Binding(
-                            get: { LiveSportsStore.loadFavoriteTeams() },
-                            set: {
-                                LiveSportsStore.saveFavoriteTeams($0)
-                                Task { await LiveSportsStore.shared.refresh(force: true) }
-                            }
-                        )
-                    )
-                    .padding()
-                }
-                .navigationTitle("Favorite Teams")
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { managesTeams = false }
-                    }
-                }
-            }
-            .frame(minWidth: 520, idealWidth: 560, minHeight: 460, idealHeight: 540)
-        }
         .confirmationDialog("Clear website data?", isPresented: Binding(get: { pendingClear != nil }, set: { if !$0 { pendingClear = nil } }), titleVisibility: .visible, presenting: pendingClear) { service in
             Button("Clear \(service.displayName) Data", role: .destructive) { clearWebsiteData(for: service) }
             Button("Cancel", role: .cancel) { }
@@ -93,25 +66,12 @@ struct SettingsView: View {
                     Text("Uses your YouTube sign-in in Streamy. The list refreshes in the background at most every ten minutes.")
                 }
             }
-            Section("Live Sports") {
-                Toggle(isOn: $showsLiveSports) {
-                    Text("Show live & upcoming matches on Home")
-                    Text("Optional — shows live Football & Cricket scores for your favorite teams with one click to watch.")
-                }
-                Toggle(isOn: $menuBarSports) {
-                    Text("Show live score in Menu Bar")
-                    Text("Displays the top live match ticker in the macOS menu bar when your favorite teams are playing.")
-                }
-                let teamsCount = LiveSportsStore.loadFavoriteTeams().count
-                LabeledContent("Favorite Teams", value: teamsCount == 0 ? "None" : "\(teamsCount) selected")
-                Button("Choose Favorite Teams…") { managesTeams = true }
-            }
             Section("Setup") {
                 Button("Retake Onboarding…") {
                     Onboarding.reset(account: StreamyAccount.shared.user?.id)
                     NSApp.keyWindow?.close()
                 }
-                Text("Re-opens the first-run setup flow for services, region, and favorite teams.")
+                Text("Re-opens the first-run setup flow for services and region.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Viewing") {

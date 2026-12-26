@@ -29,7 +29,6 @@ targets:
           - AccountSync.swift
           - Favorites.swift
           - FollowedSeriesStore.swift
-          - LiveSports.swift
           - LocalCredentials.swift
           - PageTitle.swift
           - PlayOnDevice.swift
@@ -50,7 +49,6 @@ targets:
         includes:
           - WelcomeFlow.swift
           - PlayOnDeviceMenu.swift
-          - LiveSportsViews.swift
     entitlements:
       path: StreamyMobile/StreamyMobile.entitlements
       properties:
