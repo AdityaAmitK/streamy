@@ -186,7 +186,7 @@ fun SearchScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 items(suggestions, key = { it.key }) { title ->
-                                    PosterCard(title = title, showsKind = true, onClick = { onOpenTitle(title) })
+                                    PosterCard(workspace = workspace, title = title, showsKind = true, onClick = { onOpenTitle(title) })
                                 }
                             }
                         }
@@ -230,6 +230,7 @@ fun SearchScreen(
                                                 Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 Text(svc.displayName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
+                                            PlayOnAction(workspace, title, url)
                                         }
                                     }
                                 }
@@ -260,7 +261,7 @@ fun SearchScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 items(filteredCatalog, key = { it.key }) { title ->
-                                    PosterCard(title = title, showsKind = searchScope == SearchScope.ALL, onClick = { onOpenTitle(title) })
+                                    PosterCard(workspace = workspace, title = title, showsKind = searchScope == SearchScope.ALL, onClick = { onOpenTitle(title) })
                                 }
                             }
                             if (hasMore) {
@@ -315,6 +316,7 @@ fun SearchScreen(
                                                 openExternalUrl(context, video.url)
                                             },
                                         )
+                                        PlayOnAction(workspace, video.title, video.url)
                                         Spacer(Modifier.height(4.dp))
                                         AssistChip(
                                             onClick = { workspace.addFavorite(video.title, StreamingService.YOUTUBE, video.url, video.artworkUrl) },

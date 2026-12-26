@@ -31,6 +31,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import com.aditya.streamy.data.StreamyWorkspace
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,6 +128,7 @@ fun PosterCard(
     showsKind: Boolean = false,
     width: Dp = 114.dp,
     modifier: Modifier = Modifier,
+    workspace: StreamyWorkspace? = null,
 ) {
     Column(
         modifier = modifier
@@ -168,6 +178,7 @@ fun PosterCard(
                 maxLines = 1,
             )
         }
+        if (workspace != null) PlayOnAction(workspace, title.displayTitle, catalogTitle = title)
     }
 }
 
@@ -331,4 +342,43 @@ fun PlayOnDeviceDialog(
             TextButton(onClick = onDismiss) { Text("Close") }
         },
     )
+}
+
+/** Shared device picker for direct links and catalog titles that need MOTN resolution. */
+@Composable
+fun PlayOnAction(
+    workspace: StreamyWorkspace,
+    title: String,
+    url: String? = null,
+    catalogTitle: CatalogTitle? = null,
+) {
+    val devices by workspace.devices.collectAsState()
+    val others = devices.filter { it.deviceId != workspace.thisDeviceId }
+    var choosing by remember { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    if (others.isNotEmpty()) {
+        TextButton(onClick = { choosing = true }, enabled = !sending) {
+            Icon(Icons.Default.Devices, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(if (sending) "Sending…" else "Play On")
+        }
+    }
+    if (choosing) PlayOnDeviceDialog(title, others, onSelect = { device ->
+        choosing = false
+        sending = true
+        scope.launch {
+            try {
+                val message = if (url == null && catalogTitle != null) workspace.resolveAndSendPlayOn(catalogTitle, device)
+                else try {
+                    workspace.sendPlayOn(title, requireNotNull(url), device)
+                    "Sent to ${device.name}"
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    error.message ?: "Couldn't send to device"
+                }
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+            } finally { sending = false }
+        }
+    }, onDismiss = { choosing = false })
 }

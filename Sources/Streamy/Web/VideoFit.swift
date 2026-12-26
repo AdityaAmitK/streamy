@@ -27,6 +27,7 @@ struct VideoState: Equatable, Sendable {
     var ended = false
     var volume = 1.0
     var muted = false
+    var playbackRate = 1.0
     var pictureInPicture = false
     var canPictureInPicture = false
     var hasCaptions = false
@@ -84,6 +85,7 @@ enum VideoMessage: Sendable {
                 ended: dictionary["ended"] as? Bool ?? false,
                 volume: min(1, Self.seconds(dictionary["volume"])),
                 muted: dictionary["muted"] as? Bool ?? false,
+                playbackRate: max(0.25, min(4.0, (dictionary["playbackRate"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 1.0)),
                 pictureInPicture: dictionary["pictureInPicture"] as? Bool ?? false,
                 canPictureInPicture: dictionary["canPictureInPicture"] as? Bool ?? false,
                 hasCaptions: dictionary["hasCaptions"] as? Bool ?? false,

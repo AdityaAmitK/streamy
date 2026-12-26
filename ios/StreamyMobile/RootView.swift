@@ -12,6 +12,7 @@ struct ShelfRoute: Hashable {
 struct RootView: View {
     let workspace: MobileWorkspace
     @State private var tab: AppTab = .home
+    @State private var showingRemote = false
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     init(workspace: MobileWorkspace) {
@@ -22,10 +23,14 @@ struct RootView: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("Home", systemImage: "house", value: .home) {
-                HomeScreen(workspace: workspace, tab: $tab).sizeClass(sizeClass)
+                HomeScreen(workspace: workspace, tab: $tab, openRemote: openRemote)
+                    .remoteBar(openRemote)
+                    .sizeClass(sizeClass)
             }
             Tab("Watchlist", systemImage: "bookmark", value: .watchlist) {
-                WatchlistScreen(workspace: workspace, tab: $tab).sizeClass(sizeClass)
+                WatchlistScreen(workspace: workspace, tab: $tab)
+                    .remoteBar(openRemote)
+                    .sizeClass(sizeClass)
             }
             .badge(workspace.favorites.unwatchedCount)
             Tab("Party", systemImage: "person.2.wave.2", value: .party) {
@@ -33,16 +38,21 @@ struct RootView: View {
             }
             .badge(WatchPartyStore.shared.isInParty ? Text("LIVE") : nil)
             Tab("Settings", systemImage: "gearshape", value: .settings) {
-                SettingsScreen(workspace: workspace).sizeClass(sizeClass)
+                SettingsScreen(workspace: workspace)
+                    .remoteBar(openRemote)
+                    .sizeClass(sizeClass)
             }
             Tab(value: .search, role: .search) {
-                SearchScreen(workspace: workspace, tab: $tab).sizeClass(sizeClass)
+                SearchScreen(workspace: workspace, tab: $tab)
+                    .remoteBar(openRemote)
+                    .sizeClass(sizeClass)
             }
         }
         .tabViewStyle(.tabBarOnly)
         // A compact size class puts the tab bar at the bottom on iPad too, with no sidebar; each screen gets the real
         // size class back so iPad layouts stay roomy.
         .environment(\.horizontalSizeClass, .compact)
+        .sheet(isPresented: $showingRemote) { RemoteControlSheet() }
         .onReceive(NotificationCenter.default.publisher(for: LocalCredentials.changed)) { _ in
             // Keys entered in Settings turn on discovery without a relaunch.
             workspace.catalog.refreshCredentials()
@@ -61,9 +71,16 @@ struct RootView: View {
             }
         }
     }
+    private func openRemote() { showingRemote = true }
 }
 
 private extension View {
+    func remoteBar(_ openRemote: @escaping () -> Void) -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) {
+            RemotePlaybackMiniBar(openRemote: openRemote)
+        }
+    }
+
     func sizeClass(_ value: UserInterfaceSizeClass?) -> some View { environment(\.horizontalSizeClass, value) }
 }
 

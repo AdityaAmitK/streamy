@@ -11,7 +11,7 @@ settings:
     DEVELOPMENT_TEAM: M9K2GT5S6F
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "1.1"
+    MARKETING_VERSION: "1.2"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   StreamyMobile:
@@ -34,6 +34,7 @@ targets:
           - PageTitle.swift
           - PlayOnDevice.swift
           - PlaybackHistory.swift
+          - RemotePlayback.swift
           - SharedWatchlistStore.swift
           - StreamingDestinations.swift
           - StreamingService.swift
@@ -67,7 +68,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         UILaunchScreen: {}
-        UIBackgroundModes: [remote-notification]
+        UIBackgroundModes: [remote-notification, audio]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false

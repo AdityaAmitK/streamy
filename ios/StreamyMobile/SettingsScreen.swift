@@ -24,7 +24,10 @@ struct SettingsScreen: View {
                 if StreamyAccount.shared.user != nil { syncSection }
                 homeSection
                 sportsSection
-                if StreamyAccount.shared.user != nil { devicesSection }
+                if StreamyAccount.shared.user != nil {
+                    remoteSection
+                    devicesSection
+                }
                 setupSection
                 aboutSection
                 creditsSection
@@ -111,6 +114,17 @@ struct SettingsScreen: View {
             Text("Live Sports")
         } footer: {
             Text("Optional. Shows live Football & Cricket scores for your favorite teams on Home.")
+        }
+    }
+
+    private var remoteSection: some View {
+        let lockScreen = LockScreenRemote.shared
+        return Section {
+            Toggle("Lock Screen Controls", isOn: Binding(get: { lockScreen.isEnabled }, set: { lockScreen.isEnabled = $0 }))
+        } header: {
+            Text("Remote Control")
+        } footer: {
+            Text("Optional. Shows playback controls on your Lock Screen and Control Center while controlling Streamy on your Mac.")
         }
     }
 

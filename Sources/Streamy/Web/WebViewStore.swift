@@ -685,6 +685,34 @@ final class WebViewStore {
     private func updateNowPlaying(service: StreamingService, state: VideoState) {
         guard handlesMediaKeys else { return }
         let controller = controller(for: service)
+        let currentURL = state.pageURL ?? controller.currentURL
+        let normalizedURL = PlaybackHistory.normalizedURL(currentURL, service: service)
+        let historyMatch = history.items.first {
+            $0.service == service && PlaybackHistory.normalizedURL($0.url, service: $0.service) == normalizedURL
+        }
+        let resolvedTitle = PageTitle.clean(state.pageTitle, service: service)
+            ?? PageTitle.clean(controller.title, service: service)
+            ?? historyMatch?.displayTitle
+            ?? PageTitle.fallback(for: currentURL, service: service)
+        let resolvedArtwork = state.artwork ?? historyMatch?.artwork
+        RemotePlaybackController.shared.publishHostState(
+            service: service.rawValue,
+            serviceName: service.displayName,
+            title: resolvedTitle,
+            url: currentURL,
+            artwork: resolvedArtwork,
+            hasVideo: state.hasVideo,
+            playing: state.playing,
+            position: state.position,
+            duration: state.duration,
+            isLive: state.isLive,
+            volume: state.volume,
+            muted: state.muted,
+            playbackRate: state.playbackRate,
+            inFullscreen: state.inFullscreen || controller.fullscreenState != .notInFullscreen,
+            hasCaptions: state.hasCaptions,
+            captionsEnabled: state.captionsEnabled
+        )
         if controller.usesPlayerHost {
             // Streamy Player's Chromium publishes its own Now Playing entry and receives media keys for its
             // pages (MediaSession). Streamy steps aside so there is one owner; Streamy's own menus and
@@ -713,6 +741,14 @@ final class WebViewStore {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             MPNowPlayingInfoCenter.default().playbackState = .stopped
         }
+    }
+
+    func handleRemoteCommand(_ action: String, value: Double = 0) {
+        if action == "fullscreen" {
+            toggleFullScreen()
+            return
+        }
+        remotePlaybackCommand(action, value: value)
     }
 
     private func remotePlaybackCommand(_ action: String, value: Double = 0) {

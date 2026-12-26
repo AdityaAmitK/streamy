@@ -169,6 +169,12 @@ fun TitleDetailScreen(
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PlayOnAction(
+                        workspace, title.displayTitle,
+                        url = directLinks.filter { it.link.startsWith("https://") }
+                            .minByOrNull { listOf("subscription", "free", "addon", "rent", "buy").indexOf(it.type).let { rank -> if (rank < 0) 5 else rank } }?.link,
+                        catalogTitle = title,
+                    )
                     val primarySvc = watchSources.firstOrNull()?.first
                     if (primarySvc != null) {
                         val hasExact = exactLink(primarySvc) != null
@@ -284,6 +290,7 @@ fun TitleDetailScreen(
                                         Text(opt.service.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
                                         Text(opt.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
+                                    PlayOnAction(workspace, title.displayTitle, opt.link)
                                     Button(onClick = { openExternalUrl(context, opt.link) }) {
                                         Text("Open")
                                     }
