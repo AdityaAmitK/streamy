@@ -197,6 +197,18 @@ func (s *Store) remoteCall(_ context.Context, subject, fn string, raw json.RawMe
 		})
 		return out, nil
 
+	case "remote:watch":
+		var args struct {
+			DeviceID    string `json:"deviceId"`
+			Token       string `json:"token"`
+			Topic       string `json:"topic"`
+			Environment string `json:"environment"`
+		}
+		if err := Decode(raw, &args, "deviceId", "token", "topic", "environment"); err != nil {
+			return nil, err
+		}
+		return nil, s.watchRemote(subject, args.DeviceID, args.Token, args.Topic, args.Environment)
+
 	case "remote:command":
 		var args struct {
 			TargetDeviceID string   `json:"targetDeviceId"`

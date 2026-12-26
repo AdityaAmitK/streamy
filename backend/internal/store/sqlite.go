@@ -37,6 +37,7 @@ type Store struct {
 	remoteMu       sync.RWMutex
 	remoteStates   map[string]map[string]remotePlaybackState
 	remoteCommands map[string]map[string][]remoteCommand
+	remoteWatchers map[string]map[string]*remoteWatcher
 }
 
 const schema = `
@@ -201,6 +202,7 @@ func Open(path string) (*Store, error) {
 		signalAccess:   make(map[string]*signalParty),
 		remoteStates:   make(map[string]map[string]remotePlaybackState),
 		remoteCommands: make(map[string]map[string][]remoteCommand),
+		remoteWatchers: make(map[string]map[string]*remoteWatcher),
 	}
 	if err := s.ensureWatchlistSchema(context.Background()); err != nil {
 		db.Close()
