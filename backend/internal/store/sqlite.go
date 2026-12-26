@@ -87,6 +87,10 @@ CREATE TABLE IF NOT EXISTS watch_party_messages (
  created_at INTEGER GENERATED ALWAYS AS (json_extract(data,'$.createdAt')) VIRTUAL
 );
 CREATE INDEX IF NOT EXISTS watch_party_messages_party ON watch_party_messages(party_id,created_at);
+CREATE INDEX IF NOT EXISTS watch_party_messages_history ON watch_party_messages(party_id,created_at)
+ WHERE json_extract(data,'$.kind') IN ('chat','system');
+CREATE INDEX IF NOT EXISTS watch_party_messages_reactions ON watch_party_messages(party_id,created_at)
+ WHERE json_extract(data,'$.kind')='reaction';
 CREATE TABLE IF NOT EXISTS watch_party_saved_rooms (
  subject TEXT NOT NULL,
  party_id TEXT NOT NULL REFERENCES watch_parties(id) ON DELETE CASCADE,
