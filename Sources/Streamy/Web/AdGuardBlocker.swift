@@ -125,16 +125,6 @@ final class AdGuardBlocker {
         guard isEnabled(for: service) else { return nil }
         let controller = webView.configuration.userContentController
 
-        // Keep this independent of the downloaded bundle so cached rules work too.
-        if service == .zee5 {
-            controller.addUserScript(WKUserScript(
-                source: Self.zee5ProbeFilter,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: true,
-                in: .page
-            ))
-        }
-
         if let scriptletSource = cachedBundle?.scriptlets ?? Self.loadBundledScriptletsSource() {
             controller.addUserScript(WKUserScript(
                 source: scriptletSource,
@@ -381,30 +371,6 @@ final class AdGuardBlocker {
         }
         return nil
     }
-
-    /// ZEE5 counts rejected no-cors fetches, then checks for an ad iframe even
-    /// after a single failure. Satisfy only its four empty connectivity probes
-    /// locally. Script loads, ad requests and playback still use the normal rules.
-    private static let zee5ProbeFilter = """
-    (() => {
-      const host = location.hostname;
-      if (host !== 'zee5.com' && !host.endsWith('.zee5.com')) return;
-      const probes = new Set([
-        'https://pagead2.googlesyndication.com/pagead/show_ads.js',
-        'https://googleads.g.doubleclick.net/pagead/id',
-        'https://static.doubleclick.net/instream/ad_status.js',
-        'https://imasdk.googleapis.com/js/sdkloader/ima3.js'
-      ]);
-      const fetch = window.fetch;
-      window.fetch = function(input, init) {
-        if (input instanceof Request && init?.mode === 'no-cors' &&
-            (init.method ?? input.method) === 'GET' && probes.has(input.url)) {
-          return Promise.resolve(new Response(null, { status: 204 }));
-        }
-        return fetch.apply(this, arguments);
-      };
-    })();
-    """
 
     /// Intercepts `<script src="...ima3.js|gpt.js">` insertion on OTT hosts so
     /// WebKit's `WKContentRuleList` block never triggers `script.onerror` and real `ima3.js`

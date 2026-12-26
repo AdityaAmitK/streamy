@@ -170,6 +170,26 @@
   }
 
   if (isZee5) {
+    // ZEE5 counts failed no-cors fetches and checks for an ad iframe even
+    // after one failure. Answer only its top-level connectivity probes locally.
+    // Script loads and ad delivery remain subject to the normal network rules.
+    if (window === window.top && typeof window.fetch === 'function') {
+      const probes = new Set([
+        'https://pagead2.googlesyndication.com/pagead/show_ads.js',
+        'https://googleads.g.doubleclick.net/pagead/id',
+        'https://static.doubleclick.net/instream/ad_status.js',
+        'https://imasdk.googleapis.com/js/sdkloader/ima3.js'
+      ]);
+      const originalFetch = window.fetch;
+      window.fetch = function (input, init) {
+        if (input instanceof Request && init?.mode === 'no-cors' &&
+            (init.method ?? input.method) === 'GET' && probes.has(input.url)) {
+          return Promise.resolve(new Response(null, { status: 204 }));
+        }
+        return originalFetch.apply(this, arguments);
+      };
+    }
+
     // Hook both JSON.parse (catches XHR + fetch) and Response.prototype.json for ZEE5 playback responses.
     const looksLikePlayback = (obj) =>
       obj && typeof obj === 'object' && (
