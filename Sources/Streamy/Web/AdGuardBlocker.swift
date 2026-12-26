@@ -38,13 +38,17 @@ final class AdGuardBlocker {
     /// domain rules have no ads to remove and can stop a player that waits on a blocked request.
     static let supportedServices: Set<StreamingService> = [.youtube, .sonyliv, .zee5, .jiohotstar, .fancode]
 
-    private struct CachedBundle: Sendable {
+    private struct CachedScripts: Codable, Sendable {
         let etag: String?
-        let rulesJSON: String
         let ruleCount: Int
         let scriptlets: String?
         let imaStub: String?
         let imaStubHosts: [String]
+    }
+
+    private struct ParsedBundle: Sendable {
+        let scripts: CachedScripts
+        let rulesJSON: String
     }
 
     /// The master switch. Sources also have their own; see `isEnabled(for:)`.
@@ -79,7 +83,7 @@ final class AdGuardBlocker {
     private(set) var isUpdating = false
     private(set) var lastError: String?
 
-    @ObservationIgnored private var cachedBundle: CachedBundle?
+    @ObservationIgnored private var cachedScripts: CachedScripts?
     @ObservationIgnored private var compiledRuleList: WKContentRuleList?
     @ObservationIgnored private var compileTask: Task<WKContentRuleList?, Never>?
     @ObservationIgnored private var updateTask: Task<Void, Never>?
@@ -99,14 +103,18 @@ final class AdGuardBlocker {
             // Clear stale cached rules/bundle from an earlier schema version.
             if let legacy = Self.legacyCachedRulesFileURL { try? FileManager.default.removeItem(at: legacy) }
             if let bundleURL = Self.cachedBundleFileURL { try? FileManager.default.removeItem(at: bundleURL) }
+            if let scriptsURL = Self.cachedScriptsFileURL { try? FileManager.default.removeItem(at: scriptsURL) }
             self.lastUpdated = nil
             self.ruleCount = 0
             defaults.removeObject(forKey: Self.lastUpdatedKey)
             defaults.removeObject(forKey: Self.ruleCountKey)
             defaults.removeObject(forKey: Self.bundleETagKey)
             defaults.set(Self.currentRulesVersion, forKey: Self.rulesVersionKey)
+        } else if let scripts = Self.loadCachedScripts() {
+            self.cachedScripts = scripts
         } else if let data = Self.loadCachedBundleData(), let parsed = Self.parseBundle(data: data) {
-            self.cachedBundle = parsed
+            self.cachedScripts = parsed.scripts
+            try? Self.saveCachedScripts(parsed.scripts)
         }
     }
 
@@ -125,7 +133,7 @@ final class AdGuardBlocker {
         guard isEnabled(for: service) else { return nil }
         let controller = webView.configuration.userContentController
 
-        if let scriptletSource = cachedBundle?.scriptlets ?? Self.loadBundledScriptletsSource() {
+        if let scriptletSource = cachedScripts?.scriptlets ?? Self.loadBundledScriptletsSource() {
             controller.addUserScript(WKUserScript(
                 source: scriptletSource,
                 injectionTime: .atDocumentStart,
@@ -134,8 +142,8 @@ final class AdGuardBlocker {
             ))
         }
 
-        if let imaStubSource = cachedBundle?.imaStub ?? Self.loadBundledIMAStubSource() {
-            let hosts = cachedBundle?.imaStubHosts.isEmpty == false ? cachedBundle!.imaStubHosts : Self.defaultImaStubHosts
+        if let imaStubSource = cachedScripts?.imaStub ?? Self.loadBundledIMAStubSource() {
+            let hosts = cachedScripts?.imaStubHosts.isEmpty == false ? cachedScripts!.imaStubHosts : Self.defaultImaStubHosts
             let hostChecks = hosts
                 .map { "h === '\($0)' || h.endsWith('.\($0)')" }
                 .joined(separator: " || ")
@@ -207,19 +215,20 @@ final class AdGuardBlocker {
                 }
 
                 try Self.saveCachedBundleData(data)
-                let responseETag = parsed.etag ?? http.value(forHTTPHeaderField: "ETag")
+                try? Self.saveCachedScripts(parsed.scripts)
+                let responseETag = parsed.scripts.etag ?? http.value(forHTTPHeaderField: "ETag")
 
                 do {
                     if let list = try await WKContentRuleListStore.default().compileContentRuleList(
                         forIdentifier: Self.ruleListIdentifier,
                         encodedContentRuleList: parsed.rulesJSON
                     ) {
-                        self.cachedBundle = parsed
+                        self.cachedScripts = parsed.scripts
                         self.compiledRuleList = list
-                        self.ruleCount = parsed.ruleCount
+                        self.ruleCount = parsed.scripts.ruleCount
                         self.lastUpdated = Date()
                         UserDefaults.standard.set(self.lastUpdated, forKey: Self.lastUpdatedKey)
-                        UserDefaults.standard.set(parsed.ruleCount, forKey: Self.ruleCountKey)
+                        UserDefaults.standard.set(parsed.scripts.ruleCount, forKey: Self.ruleCountKey)
                         if let responseETag {
                             UserDefaults.standard.set(responseETag, forKey: Self.bundleETagKey)
                         }
@@ -254,7 +263,16 @@ final class AdGuardBlocker {
                 self.compiledRuleList = existing
                 return existing
             }
-            let json = self.cachedBundle?.rulesJSON ?? Self.loadBundledRulesJSON()
+            let cachedURL = Self.cachedBundleFileURL
+            let cachedParsed: ParsedBundle? = await Task.detached(priority: .userInitiated) {
+                guard let cachedURL, let data = try? Data(contentsOf: cachedURL) else { return nil }
+                return Self.parseBundle(data: data)
+            }.value
+            if let cachedParsed, self.cachedScripts == nil {
+                self.cachedScripts = cachedParsed.scripts
+                try? Self.saveCachedScripts(cachedParsed.scripts)
+            }
+            let json = cachedParsed?.rulesJSON ?? Self.loadBundledRulesJSON()
             guard let json else { self.compileTask = nil; return nil }
             do {
                 if let list = try await WKContentRuleListStore.default().compileContentRuleList(
@@ -291,7 +309,7 @@ final class AdGuardBlocker {
 
     // MARK: - Bundle Parsing & Cache I/O
 
-    private nonisolated static func parseBundle(data: Data) -> CachedBundle? {
+    private nonisolated static func parseBundle(data: Data) -> ParsedBundle? {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let rules = root["rules"] as? [[String: Any]],
               !rules.isEmpty,
@@ -303,14 +321,14 @@ final class AdGuardBlocker {
         let scriptlets = (root["scriptlets"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let imaStub = (root["imaStub"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let hosts = (root["imaStubHosts"] as? [String])?.filter { !$0.isEmpty } ?? defaultImaStubHosts
-        return CachedBundle(
+        let scripts = CachedScripts(
             etag: etag,
-            rulesJSON: rulesJSON,
             ruleCount: rules.count,
             scriptlets: scriptlets,
             imaStub: imaStub,
             imaStubHosts: hosts
         )
+        return ParsedBundle(scripts: scripts, rulesJSON: rulesJSON)
     }
 
     private static var legacyCachedRulesFileURL: URL? {
@@ -325,14 +343,32 @@ final class AdGuardBlocker {
             .appendingPathComponent("adguard-bundle.json")
     }
 
+    private static var cachedScriptsFileURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Streamy", isDirectory: true)
+            .appendingPathComponent("adguard-scripts.json")
+    }
+
     private static func loadCachedBundleData() -> Data? {
         guard let url = cachedBundleFileURL else { return nil }
         return try? Data(contentsOf: url)
     }
 
+    private static func loadCachedScripts() -> CachedScripts? {
+        guard let url = cachedScriptsFileURL, let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(CachedScripts.self, from: data)
+    }
+
     private static func saveCachedBundleData(_ data: Data) throws {
         guard let url = cachedBundleFileURL else { return }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+    }
+
+    private static func saveCachedScripts(_ scripts: CachedScripts) throws {
+        guard let url = cachedScriptsFileURL else { return }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(scripts)
         try data.write(to: url, options: .atomic)
     }
 
