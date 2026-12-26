@@ -34,26 +34,37 @@ final class FollowedSeriesStore {
 extension FollowedSeriesStore: SyncSource {
     var syncType: String { "FollowedSeries" }
     var syncIDs: [String] { items.map(\.key) }
-    /// Following has no edit history; the remote copy always applies.
-    func syncModified(for id: String) -> Date? { nil }
     func syncPayload(for id: String) -> (data: Data, modified: Date)? {
         guard let title = items.first(where: { $0.key == id }), let data = try? JSONEncoder().encode(title) else { return nil }
         return (data, Date())
     }
-    func applySynced(id: String, data: Data, modified: Date) {
-        guard canPersist, let title = try? JSONDecoder().decode(CatalogTitle.self, from: data), !items.contains(where: { $0.key == title.key }) else { return }
-        write(items + [title])
-    }
-    func applySyncedDeletion(id: String) {
-        guard canPersist, items.contains(where: { $0.key == id }) else { return }
-        write(items.filter { $0.key != id })
+    func applySyncPage(_ changes: [LibrarySyncChange]) -> Bool {
+        // Following has no edit history. A remote addition keeps an existing title with the same key.
+        let decoder = JSONDecoder()
+        var updated = items
+        var keys = Set(updated.map(\.key))
+        var changed = false
+        for change in changes {
+            if change.deleted {
+                guard keys.remove(change.itemId) != nil else { continue }
+                updated.removeAll { $0.key == change.itemId }
+            } else {
+                guard let title = try? decoder.decode(CatalogTitle.self, from: Data(change.data.utf8)),
+                      keys.insert(title.key).inserted else { continue }
+                updated.append(title)
+            }
+            changed = true
+        }
+        return !changed || (canPersist && write(updated))
     }
     func resetSynced() {
         canPersist = true
         write([])
     }
-    private func write(_ updated: [CatalogTitle]) {
-        guard (try? JSONEncoder().encode(updated).write(to: file, options: .atomic)) != nil else { return }
+    @discardableResult
+    private func write(_ updated: [CatalogTitle]) -> Bool {
+        guard (try? JSONEncoder().encode(updated).write(to: file, options: .atomic)) != nil else { return false }
         items = updated
+        return true
     }
 }

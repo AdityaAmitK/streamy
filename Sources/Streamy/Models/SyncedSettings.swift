@@ -59,7 +59,15 @@ final class SyncedSettings: SyncSource {
         return (data, syncModified(for: id) ?? .distantPast)
     }
 
-    func applySynced(id: String, data: Data, modified: Date) {
+    func applySyncPage(_ changes: [LibrarySyncChange]) -> Bool {
+        // The singleton settings row lives in preferences. Its tombstones have no effect.
+        for change in changes where !change.deleted && change.shouldApply(over: syncModified(for: change.itemId)) {
+            applySynced(data: Data(change.data.utf8), modified: change.modifiedDate)
+        }
+        return true
+    }
+
+    private func applySynced(data: Data, modified: Date) {
         guard let remote = try? JSONDecoder().decode(Snapshot.self, from: data) else { return }
         applying = true
         defer { applying = false }
@@ -73,9 +81,6 @@ final class SyncedSettings: SyncSource {
         defaults.set(try? Self.encoder.encode(current()), forKey: Self.snapshotKey)
         defaults.set(modified, forKey: Self.modifiedKey)
     }
-
-    /// Settings are never deleted remotely; a missing row just means nothing has synced yet.
-    func applySyncedDeletion(id: String) {}
 
     /// A different account signed in: its settings arrive from the account, and setup runs if it has none.
     func resetSynced() {

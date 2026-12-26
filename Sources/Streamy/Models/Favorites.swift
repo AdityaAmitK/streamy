@@ -253,9 +253,13 @@ final class FavoritesStore {
 
     @discardableResult
     fileprivate func save() -> Bool {
+        save(items)
+    }
+
+    private func save(_ snapshot: [FavoriteItem]) -> Bool {
         guard canPersist else { return false }
         do {
-            let data = try Self.encoder.encode(items)
+            let data = try Self.encoder.encode(snapshot)
             try data.write(to: fileURL, options: .atomic)
             lastError = nil
             return true
@@ -282,35 +286,172 @@ final class FavoritesStore {
 extension FavoritesStore: SyncSource {
     var syncType: String { "WatchlistItem" }
     var syncIDs: [String] { items.map(\.id.uuidString) }
-    func syncModified(for id: String) -> Date? { items.first { $0.id.uuidString == id }?.lastModified }
     func syncPayload(for id: String) -> (data: Data, modified: Date)? {
         guard let item = items.first(where: { $0.id.uuidString == id }), let data = try? Self.encoder.encode(item) else { return nil }
         return (data, item.lastModified)
     }
-    func applySynced(id: String, data: Data, modified: Date) {
-        guard canPersist, var item = try? Self.decoder.decode(FavoriteItem.self, from: data) else { return }
-        item.modifiedAt = modified
-        // The same page saved separately on two devices (or shared from the YouTube app) is kept once. Every device
-        // keeps the copy with the lower ID and deletes the other, so all of them converge on the same record.
-        if let existing = self.item(for: item.url), existing.id != item.id {
-            let loser = item.id.uuidString < existing.id.uuidString ? existing.id : item.id
-            Task { @MainActor in SyncChanges.report(self.syncType, deleted: [loser.uuidString]) }
-            guard loser == existing.id else { return }
-            items.removeAll { $0.id == existing.id }
+    func applySyncPage(_ changes: [LibrarySyncChange]) -> Bool {
+        var draft = SyncPageItems(items, indexed: changes.count > 1)
+        var changed = false
+        var deletions: [String] = []
+        for change in changes {
+            let local = draft.first(withID: change.itemId)
+            guard change.shouldApply(over: local?.lastModified) else { continue }
+            if change.deleted {
+                guard local != nil else { continue }
+                draft.remove(id: change.itemId)
+            } else {
+                guard var item = try? Self.decoder.decode(FavoriteItem.self, from: Data(change.data.utf8)) else { continue }
+                guard canPersist else { return false }
+                item.modifiedAt = change.modifiedDate
+                // The same page saved independently on two devices keeps the lower UUID.
+                if let existing = draft.first(matching: item.url), existing.id != item.id {
+                    let existingID = existing.id.uuidString
+                    let incomingID = item.id.uuidString
+                    let loser = max(incomingID, existingID)
+                    deletions.append(loser)
+                    guard loser == existingID else { continue }
+                    draft.remove(id: existingID)
+                }
+                draft.upsert(item)
+            }
+            changed = true
         }
-        if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item }
-        else { items.insert(item, at: items.firstIndex { $0.dateAdded < item.dateAdded } ?? items.endIndex) }
-        save()
-    }
-    func applySyncedDeletion(id: String) {
-        guard canPersist else { return }
-        items.removeAll { $0.id.uuidString == id }
-        save()
+        if changed {
+            let updated = draft.snapshot
+            guard save(updated) else { return false }
+            items = updated
+        }
+        SyncChanges.report(syncType, deleted: deletions)
+        return true
     }
     func resetSynced() {
         items.removeAll()
         canPersist = true
         lastError = nil
         save()
+    }
+}
+
+/// Slots stay fixed while their display order changes. Buckets retain all matches from older files,
+/// including repeated IDs or equivalent URLs, so a lookup can still take the first in display order.
+@MainActor
+private struct SyncPageItems {
+    private var rows: [FavoriteItem]
+    private var order: [Int]
+    private var removed = Set<Int>()
+    private var ids: [String: Set<Int>]?
+    private var urls: [StreamingService: [URL: Set<Int>]]?
+    private var dateOrdered: Bool
+
+    init(_ items: [FavoriteItem], indexed: Bool) {
+        rows = items
+        order = Array(items.indices)
+        dateOrdered = indexed && zip(items, items.dropFirst()).allSatisfy { $0.dateAdded >= $1.dateAdded }
+        // A single live change can find its row before reaching most of a large watchlist.
+        if indexed {
+            ids = [:]
+            for slot in order { ids?[rows[slot].id.uuidString, default: []].insert(slot) }
+        }
+    }
+
+    var snapshot: [FavoriteItem] {
+        if removed.isEmpty { return order.map { rows[$0] } }
+        return order.compactMap { removed.contains($0) ? nil : rows[$0] }
+    }
+
+    func first(withID id: String) -> FavoriteItem? {
+        slot(withID: id).map { rows[$0] }
+    }
+
+    mutating func first(matching url: URL) -> FavoriteItem? {
+        if ids == nil {
+            let slot = order.first {
+                let item = rows[$0]
+                return PlaybackHistory.normalizedURL(item.url, service: item.service)
+                    == PlaybackHistory.normalizedURL(url, service: item.service)
+            }
+            return slot.map { rows[$0] }
+        }
+        if urls == nil {
+            urls = [:]
+            for slot in order where !removed.contains(slot) { indexURL(at: slot) }
+        }
+        var matches = Set<Int>()
+        for (service, buckets) in urls ?? [:] {
+            let key = PlaybackHistory.normalizedURL(url, service: service)
+            if let slots = buckets[key] { matches.formUnion(slots) }
+        }
+        return firstSlot(in: matches).map { rows[$0] }
+    }
+
+    mutating func remove(id: String) {
+        if ids == nil {
+            order.removeAll { rows[$0].id.uuidString == id }
+            return
+        }
+        guard let slots = ids?.removeValue(forKey: id) else { return }
+        removed.formUnion(slots)
+        for slot in slots { removeURL(at: slot) }
+    }
+
+    mutating func upsert(_ item: FavoriteItem) {
+        if let slot = slot(withID: item.id.uuidString) {
+            let previous = rows[slot]
+            let urlChanged = previous.url != item.url || previous.service != item.service
+            if urlChanged { removeURL(at: slot) }
+            if previous.dateAdded != item.dateAdded { dateOrdered = false }
+            rows[slot] = item
+            if urlChanged { indexURL(at: slot) }
+        } else {
+            let offset = insertionOffset(for: item.dateAdded)
+            let slot = rows.count
+            rows.append(item)
+            order.insert(slot, at: offset)
+            ids?[item.id.uuidString, default: []].insert(slot)
+            indexURL(at: slot)
+        }
+    }
+
+    private func slot(withID id: String) -> Int? {
+        guard let ids else { return order.first { rows[$0].id.uuidString == id } }
+        return firstSlot(in: ids[id] ?? [])
+    }
+
+    private func firstSlot(in matches: Set<Int>) -> Int? {
+        if matches.count <= 1 { return matches.first }
+        return order.first { matches.contains($0) }
+    }
+
+    private mutating func indexURL(at slot: Int) {
+        guard urls != nil else { return }
+        let item = rows[slot]
+        let key = PlaybackHistory.normalizedURL(item.url, service: item.service)
+        urls?[item.service, default: [:]][key, default: []].insert(slot)
+    }
+
+    private mutating func removeURL(at slot: Int) {
+        guard urls != nil else { return }
+        let item = rows[slot]
+        let key = PlaybackHistory.normalizedURL(item.url, service: item.service)
+        urls?[item.service, default: [:]][key]?.remove(slot)
+        if urls?[item.service]?[key]?.isEmpty == true { urls?[item.service]?.removeValue(forKey: key) }
+    }
+
+    private func insertionOffset(for date: Date) -> Int {
+        // Same-ID edits replace in place, even if they change dateAdded. Preserve the first-older rule
+        // on such lists and on older files already out of order.
+        guard dateOrdered else {
+            return order.firstIndex { !removed.contains($0) && rows[$0].dateAdded < date } ?? order.endIndex
+        }
+        // Removed slots still partition a date-ordered list without affecting the visible insertion point.
+        var lower = 0
+        var upper = order.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if rows[order[middle]].dateAdded < date { upper = middle }
+            else { lower = middle + 1 }
+        }
+        return lower
     }
 }
