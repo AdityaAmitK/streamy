@@ -200,6 +200,14 @@ func (s *Sender) send(ctx context.Context, endpoint, token string, payload any, 
 	return resp.StatusCode, body, err
 }
 
+func apnsEndpoint(environment, token string) string {
+	host := "api.push.apple.com"
+	if environment == "development" {
+		host = "api.sandbox.push.apple.com"
+	}
+	return "https://" + host + "/3/device/" + url.PathEscape(token)
+}
+
 func (s *Sender) deliver(ctx context.Context, id string) error {
 	target, err := s.db.PushTarget(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -225,15 +233,11 @@ func (s *Sender) deliver(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
-		host := "api.push.apple.com"
-		if target.Environment == "development" {
-			host = "api.sandbox.push.apple.com"
-		}
 		payload := map[string]any{
 			"aps":           map[string]any{"alert": alert, "sound": "default"},
 			"playRequestId": id, "url": target.URL,
 		}
-		status, body, err := s.send(ctx, "https://"+host+"/3/device/"+url.PathEscape(target.Token), token, payload,
+		status, body, err := s.send(ctx, apnsEndpoint(target.Environment, target.Token), token, payload,
 			map[string]string{"apns-topic": target.Topic, "apns-push-type": "alert", "apns-priority": "10",
 				"apns-expiration": strconv.FormatInt(time.Now().Add(10*time.Minute).Unix(), 10)})
 		if err != nil {

@@ -19,6 +19,7 @@ targets:
     platform: iOS
     sources:
       - StreamyMobile
+      - Shared
       - path: ../Resources/ServiceIcons
         type: folder
         buildPhase: resources
@@ -82,6 +83,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
       - target: StreamyShare
+      - target: StreamyRemote
   # Share → Streamy: saves a shared YouTube video to the account's watchlist without opening the app.
   StreamyShare:
     type: app-extension
@@ -112,6 +114,35 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aditya.streamy.mobile.share
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) APP_EXTENSION
+  # Lock Screen and Control Center controls for a video playing on another device. Remote media sessions need iOS 27.
+  StreamyRemote:
+    type: extensionkit-extension
+    platform: iOS
+    deploymentTarget: "27.0"
+    sources:
+      - StreamyRemote
+      - Shared
+      - path: ../Sources/Streamy/Models
+        includes:
+          - StreamyAccount.swift
+          - StreamyRelay.swift
+    entitlements:
+      path: StreamyRemote/StreamyRemote.entitlements
+      properties:
+        keychain-access-groups: [$(AppIdentifierPrefix)com.aditya.streamy.shared]
+    info:
+      path: StreamyRemote/Info.plist
+      properties:
+        CFBundleDisplayName: Streamy
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        EXAppExtensionAttributes:
+          EXExtensionPointIdentifier: com.apple.nowplaying.remote-media
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aditya.streamy.mobile.remote
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) APP_EXTENSION
   # Never shipped. Building it once lets Xcode register com.aditya.streamy with iCloud and push, and download the

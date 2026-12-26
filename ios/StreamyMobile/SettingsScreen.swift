@@ -25,7 +25,7 @@ struct SettingsScreen: View {
                 homeSection
                 sportsSection
                 if StreamyAccount.shared.user != nil {
-                    remoteSection
+                    if LockScreenRemote.isSupported { remoteSection }
                     devicesSection
                 }
                 setupSection

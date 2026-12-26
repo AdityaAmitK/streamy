@@ -63,6 +63,7 @@ final class MobileWorkspace {
         if id != nil {
             WatchPartyStore.shared.startSavedRoomsSubscription()
         } else {
+            LockScreenRemote.shared.sync(nil)
             WatchPartyStore.shared.teardownForSessionLoss()
             WatchPartyStore.shared.stopSavedRoomsSubscription()
         }

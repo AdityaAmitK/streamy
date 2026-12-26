@@ -137,7 +137,7 @@ struct RemoteControlSheet: View {
                         Label(error, systemImage: "exclamationmark.circle")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    lockScreenToggle
+                    if LockScreenRemote.isSupported { lockScreenToggle }
                 }
                 .frame(maxWidth: 440)
                 .padding(24)

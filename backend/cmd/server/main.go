@@ -51,8 +51,9 @@ func run() error {
 			default:
 			}
 		}
-		workers.Add(1)
+		workers.Add(2)
 		go func() { defer workers.Done(); sender.Run(ctx, wake) }()
+		go func() { defer workers.Done(); sender.RunRemote(ctx) }()
 	}
 	workers.Add(1)
 	go func() { defer workers.Done(); clean(ctx, db) }()
