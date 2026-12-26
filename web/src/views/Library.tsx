@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { Bookmark, Check, Copy, ExternalLink, History as HistoryIcon, LogIn, Plus, Search, Share2, Trash2, Users } from "lucide-react";
 import { HistoryRow, WatchlistRow, cleanTitle } from "../components/LibraryCards";
 import { Empty, Notice, ServiceBadge, serviceName } from "../components/ui";
@@ -9,6 +10,97 @@ import { Link, useLocation } from "../lib/router";
 import { useStore } from "../lib/store";
 import { isInProgress, library } from "../lib/sync";
 import { toast } from "../lib/toast";
+
+const LIBRARY_BATCH_SIZE = 50;
+const PersonalWatchlistRow = memo(WatchlistRow);
+const PersonalHistoryRow = memo(HistoryRow);
+
+function useLibraryRows(total: number, view: string) {
+  const [limit, setLimit] = useState<number>(() => window.history.state?.streamyLibraryRows ?? LIBRARY_BATCH_SIZE);
+  const [previousView, setPreviousView] = useState(view);
+  const sentinel = useRef<HTMLDivElement>(null);
+  const hasMore = total > limit;
+
+  if (previousView !== view) {
+    setPreviousView(view);
+    setLimit(LIBRARY_BATCH_SIZE);
+  }
+
+  useLayoutEffect(() => {
+    // Back/Forward needs the previous document height for native scroll restoration.
+    const state = window.history.state;
+    if ((state?.streamyLibraryRows ?? LIBRARY_BATCH_SIZE) !== limit) {
+      window.history.replaceState({ ...state, streamyLibraryRows: limit }, "");
+    }
+  }, [limit]);
+
+  useEffect(() => {
+    if (!hasMore || !sentinel.current) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      setLimit((current) => current === limit ? current + LIBRARY_BATCH_SIZE : current);
+    }, { rootMargin: "0px 0px 800px" });
+    observer.observe(sentinel.current);
+    return () => observer.disconnect();
+  }, [hasMore, limit, view]);
+
+  return {
+    limit,
+    sentinel: hasMore ? <div ref={sentinel} aria-hidden="true" /> : null,
+    append: hasMore ? () => setLimit(limit + LIBRARY_BATCH_SIZE) : undefined,
+  };
+}
+
+function LibraryRows({ children, append }: { children: ReactNode; append?: () => void }) {
+  const focused = useRef<{ button: HTMLButtonElement; row: Element; index: number; action: number } | null>(null);
+  const list = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const previous = focused.current;
+    if (!previous || !list.current) return;
+    const rows = list.current.children;
+    if (previous.button.isConnected) {
+      previous.index = Array.prototype.indexOf.call(rows, previous.row);
+    } else {
+      focused.current = null;
+      if (document.activeElement !== document.body) return;
+      const row = rows[Math.min(previous.index, rows.length - 1)];
+      row?.querySelectorAll("button")[previous.action]?.focus({ preventScroll: true });
+    }
+  });
+
+  return (
+    <div
+      className="list"
+      ref={list}
+      onFocus={(event) => {
+        const button = event.target;
+        if (!(button instanceof HTMLButtonElement)) return;
+        const row = button.closest(".list-row");
+        if (!row) return;
+        focused.current = {
+          button,
+          row,
+          index: Array.prototype.indexOf.call(event.currentTarget.children, row),
+          action: Array.prototype.indexOf.call(row.querySelectorAll("button"), button),
+        };
+      }}
+      onBlur={(event) => {
+        if (event.relatedTarget) focused.current = null;
+      }}
+      onKeyDown={(event) => {
+        if (!append || event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+        const tail = event.currentTarget.lastElementChild;
+        if (event.target !== tail?.querySelector(".actions > button:last-child")) return;
+        // Extend the list before the browser resolves the next Tab stop.
+        flushSync(append);
+      }}
+    >
+      {children}
+    </div>
+  );
+}
 
 function LibraryTabs({ active }: { active: "watchlist" | "history" }) {
   return (
@@ -150,6 +242,8 @@ export function Watchlist() {
   const items = lib.watchlist.filter(
     (i) => (status === "all" || (status === "watched") === !!i.watchedAt) && (!service || i.service === service) && matches(i.title, i.service, query),
   );
+
+  const rows = useLibraryRows(activeShared ? 0 : items.length, JSON.stringify([activeShared?.id, status, service, query]));
 
   const visibleSharedItems = sharedItems
     .filter((i) => {
@@ -317,11 +411,14 @@ export function Watchlist() {
           {items.length === 0 ? (
             <p className="muted">Nothing matches these filters.</p>
           ) : (
-            <div className="list">
-              {items.map((item) => (
-                <WatchlistRow key={item.id} item={item} />
-              ))}
-            </div>
+            <>
+              <LibraryRows append={rows.append}>
+                {items.slice(0, rows.limit).map((item) => (
+                  <PersonalWatchlistRow key={item.id} item={item} />
+                ))}
+              </LibraryRows>
+              {rows.sentinel}
+            </>
           )}
         </>
       )}
@@ -341,6 +438,8 @@ export function History() {
     (i) =>
       (scope === "all" || (scope === "progress" ? isInProgress(i) : i.completed)) && (!service || i.service === service) && matches(i.title, i.service, query),
   );
+
+  const rows = useLibraryRows(items.length, JSON.stringify([scope, service, query]));
 
   return (
     <>
@@ -387,11 +486,14 @@ export function History() {
           {items.length === 0 ? (
             <p className="muted">Nothing matches these filters.</p>
           ) : (
-            <div className="list">
-              {items.map((item) => (
-                <HistoryRow key={`${item.service}:${item.url}`} item={item} />
-              ))}
-            </div>
+            <>
+              <LibraryRows append={rows.append}>
+                {items.slice(0, rows.limit).map((item) => (
+                  <PersonalHistoryRow key={`${item.service}:${item.url}`} item={item} />
+                ))}
+              </LibraryRows>
+              {rows.sentinel}
+            </>
           )}
         </>
       )}
