@@ -30,7 +30,11 @@ function useLibraryRows(total: number, view: string) {
     // Back/Forward needs the previous document height for native scroll restoration.
     const state = window.history.state;
     if ((state?.streamyLibraryRows ?? LIBRARY_BATCH_SIZE) !== limit) {
-      window.history.replaceState({ ...state, streamyLibraryRows: limit }, "");
+      try {
+        window.history.replaceState({ ...state, streamyLibraryRows: limit }, "");
+      } catch {
+        // Browsers can limit history writes during rapid scrolling.
+      }
     }
   }, [limit]);
 
