@@ -224,19 +224,28 @@ final class FavoritesStore {
     /// Filters by title or source name, then sorts. Ties keep newest first so order is stable.
     func items(matching query: String, source: StreamingService?, status: WatchlistStatus, sort: WatchlistSort) -> [FavoriteItem] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered = items.filter { item in
+        func matchesSelection(_ item: FavoriteItem) -> Bool {
             (source == nil || item.service == source)
                 && (status == .all || (status == .watched) == item.isWatched)
-                && (term.isEmpty || item.displayTitle.localizedStandardContains(term) || item.service.displayName.localizedStandardContains(term))
         }
-        switch sort {
-        case .recent: return filtered.sorted { $0.dateAdded > $1.dateAdded }
-        case .title: return filtered.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
-        case .source:
-            return filtered.sorted {
-                let order = $0.service.displayName.localizedStandardCompare($1.service.displayName)
-                return order == .orderedSame ? $0.dateAdded > $1.dateAdded : order == .orderedAscending
+        func matchesQuery(_ item: FavoriteItem, title: @autoclosure () -> String) -> Bool {
+            term.isEmpty || title().localizedStandardContains(term) || item.service.displayName.localizedStandardContains(term)
+        }
+
+        if sort == .title {
+            let titled = items.compactMap { item -> (item: FavoriteItem, title: String)? in
+                guard matchesSelection(item) else { return nil }
+                let title = item.displayTitle
+                return matchesQuery(item, title: title) ? (item, title) : nil
             }
+            return titled.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }.map(\.item)
+        }
+
+        let filtered = items.filter { matchesSelection($0) && matchesQuery($0, title: $0.displayTitle) }
+        if sort == .recent { return filtered.sorted { $0.dateAdded > $1.dateAdded } }
+        return filtered.sorted {
+            let order = $0.service.displayName.localizedStandardCompare($1.service.displayName)
+            return order == .orderedSame ? $0.dateAdded > $1.dateAdded : order == .orderedAscending
         }
     }
 

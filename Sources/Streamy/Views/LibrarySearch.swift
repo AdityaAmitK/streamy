@@ -29,12 +29,22 @@ struct LibrarySearch: View {
         StreamingService.ordered(serviceOrder).filter { store.services.contains($0) && visibleServices.split(separator: ",").contains(Substring($0.rawValue)) }
     }
     private var libraryMatches: [LibraryMatch] {
+        let term = term
         var seen = Set<String>()
-        let history = store.history.items
-            .filter { $0.title.localizedStandardContains(term) || $0.displayTitle.localizedStandardContains(term) }
-            .map(LibraryMatch.history)
-        let saved = favorites.items.filter { $0.displayTitle.localizedStandardContains(term) }.map(LibraryMatch.saved)
-        return (history + saved).filter { seen.insert($0.dedupeKey).inserted }.prefix(12).map { $0 }
+        var matches: [LibraryMatch] = []
+        for item in store.history.items where item.title.localizedStandardContains(term) || item.displayTitle.localizedStandardContains(term) {
+            let match = LibraryMatch.history(item)
+            guard seen.insert(match.dedupeKey).inserted else { continue }
+            matches.append(match)
+            if matches.count == 12 { return matches }
+        }
+        for item in favorites.items where item.displayTitle.localizedStandardContains(term) {
+            let match = LibraryMatch.saved(item)
+            guard seen.insert(match.dedupeKey).inserted else { continue }
+            matches.append(match)
+            if matches.count == 12 { break }
+        }
+        return matches
     }
     private var catalogResults: [CatalogTitle] {
         guard catalog.resultQuery == term else { return [] }
