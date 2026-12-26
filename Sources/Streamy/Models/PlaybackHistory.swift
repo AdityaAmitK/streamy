@@ -198,6 +198,7 @@ extension PlaybackHistory: SyncSource {
         return (data, item.updatedAt)
     }
     func applySyncPage(_ changes: [LibrarySyncChange]) -> Bool {
+        guard canPersist else { return true }
         let decoder = JSONDecoder()
         var updated = items.map { (id: $0.id, item: $0) }
         var changed = false

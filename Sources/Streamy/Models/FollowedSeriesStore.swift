@@ -39,6 +39,7 @@ extension FollowedSeriesStore: SyncSource {
         return (data, Date())
     }
     func applySyncPage(_ changes: [LibrarySyncChange]) -> Bool {
+        guard canPersist else { return true }
         // Following has no edit history. A remote addition keeps an existing title with the same key.
         let decoder = JSONDecoder()
         var updated = items
@@ -55,7 +56,7 @@ extension FollowedSeriesStore: SyncSource {
             }
             changed = true
         }
-        return !changed || (canPersist && write(updated))
+        return !changed || write(updated)
     }
     func resetSynced() {
         canPersist = true

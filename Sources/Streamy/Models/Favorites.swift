@@ -291,6 +291,7 @@ extension FavoritesStore: SyncSource {
         return (data, item.lastModified)
     }
     func applySyncPage(_ changes: [LibrarySyncChange]) -> Bool {
+        guard canPersist else { return true }
         var draft = SyncPageItems(items, indexed: changes.count > 1)
         var changed = false
         var deletions: [String] = []
@@ -302,7 +303,6 @@ extension FavoritesStore: SyncSource {
                 draft.remove(id: change.itemId)
             } else {
                 guard var item = try? Self.decoder.decode(FavoriteItem.self, from: Data(change.data.utf8)) else { continue }
-                guard canPersist else { return false }
                 item.modifiedAt = change.modifiedDate
                 // The same page saved independently on two devices keeps the lower UUID.
                 if let existing = draft.first(matching: item.url), existing.id != item.id {
