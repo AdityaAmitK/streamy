@@ -671,6 +671,7 @@ namespace Streamy
             var watchUrl = match.WatchUrl;
             watch.Click += (s, e) => OpenStreamingUrl(watchUrl);
             stack.Children.Add(watch);
+            stack.Children.Add(MakePlayOnButton(device => SendPlayOnAsync(match.HomeTeam + " vs " + match.AwayTeam, watchUrl, device)));
 
             var card = new Border
             {

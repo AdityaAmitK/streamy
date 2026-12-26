@@ -78,6 +78,8 @@ namespace Streamy
             App.EnableDarkTitleBar(this);
             ClampWindowToWorkArea();
 
+            _backend.OpenPlayOnUrlAsync = url => Dispatcher.InvokeAsync(() => OpenStreamingUrlAsync(url)).Task.Unwrap();
+            Closed += (s, e) => _backend.StopPlayOn();
             _library = new LibraryStore(_backend);
             _voice = new VoiceBridgeController(VoiceWebView);
             _party = new WatchPartyController(_backend, _voice);
@@ -89,6 +91,7 @@ namespace Streamy
 
             _backend.SessionChanged += () => Dispatcher.Invoke(() =>
             {
+                _backend.StartPlayOn();
                 UpdateAccountFooter();
                 if (_backend.IsSignedIn)
                 {
@@ -134,6 +137,7 @@ namespace Streamy
 
             Loaded += async (s, e) =>
             {
+                _backend.StartPlayOn();
                 if (_backend.IsSignedIn)
                 {
                     // Sessions from before settings sync: adopt the signed-in account without resetting its settings.
@@ -793,6 +797,7 @@ namespace Streamy
             watch.Content = watchContent;
             watch.Click += (s, e) => _ = ShowTitleDetailAsync(item);
             actions.Children.Add(watch);
+            actions.Children.Add(MakePlayOnButton(device => ResolveAndPlayOnAsync(item, device)));
             copy.Children.Add(actions);
             host.Children.Add(copy);
             return host;
@@ -845,6 +850,17 @@ namespace Streamy
             box.KeyDown += async (s, e) => { if (e.Key == Key.Enter) await RunSearchAsync(box.Text); };
             LibraryContent.Children.Add(field);
             Dispatcher.BeginInvoke(new Action(() => { box.Focus(); box.CaretIndex = box.Text.Length; }), System.Windows.Threading.DispatcherPriority.Input);
+
+            if (!string.IsNullOrWhiteSpace(_lastSearchQuery))
+            {
+                var libraryMatches = new WrapPanel();
+                var seenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in _library.Watchlist.Where(item => (item.Title ?? "").IndexOf(_lastSearchQuery, StringComparison.OrdinalIgnoreCase) >= 0))
+                    if (seenUrls.Add(item.Url)) libraryMatches.Children.Add(MakeWatchlistCard(item));
+                foreach (var item in _library.History.Where(item => (item.Title ?? "").IndexOf(_lastSearchQuery, StringComparison.OrdinalIgnoreCase) >= 0))
+                    if (seenUrls.Add(item.Url)) libraryMatches.Children.Add(MakeHistoryCard(item));
+                if (libraryMatches.Children.Count > 0) LibraryContent.Children.Add(libraryMatches);
+            }
 
             if (_searching)
             {
@@ -1163,6 +1179,7 @@ namespace Streamy
                 menu.Items.Add(rem);
 
                 card.ContextMenu = menu;
+                AttachPlayOn(card, item.Title, item.MediaUrl);
                 wrap.Children.Add(card);
             }
             LibraryContent.Children.Add(wrap);
@@ -1576,6 +1593,7 @@ namespace Streamy
             menu.Items.Add(addWl);
 
             card.ContextMenu = menu;
+            AttachPlayOn(card, device => ResolveAndPlayOnAsync(item, device));
             return card;
         }
 
@@ -1665,6 +1683,7 @@ namespace Streamy
             menu.Items.Add(remove);
 
             card.ContextMenu = menu;
+            AttachPlayOn(card, item.Title, item.Url);
             return card;
         }
 
@@ -1697,6 +1716,7 @@ namespace Streamy
             menu.Items.Add(remove);
 
             card.ContextMenu = menu;
+            AttachPlayOn(card, item.Title, item.Url);
             return card;
         }
 
@@ -1996,6 +2016,7 @@ namespace Streamy
             body.Children.Add(providersPanel);
             DetailOverlayContent.Children.Add(body);
 
+            body.Children.Add(MakePlayOnButton(device => ResolveAndPlayOnAsync(item, device)));
             var links = await _backend.FetchWatchLinksAsync(item.MediaType, item.TmdbId, _region);
             providersPanel.Children.Clear();
 
@@ -2033,6 +2054,7 @@ namespace Streamy
                         OpenStreamingUrl(l.Url);
                     };
                     providersPanel.Children.Add(playBtn);
+                    providersPanel.Children.Add(MakePlayOnButton(device => SendPlayOnAsync(item.Title, l.Url, device)));
                     firstLink = false;
                 }
 
@@ -2199,8 +2221,15 @@ namespace Streamy
 
         private async void OpenStreamingUrl(string rawUrl)
         {
+            try { await OpenStreamingUrlAsync(rawUrl); }
+            catch (Exception error) { MessageBox.Show(this, error.Message, "Streamy"); }
+        }
+
+        private async Task OpenStreamingUrlAsync(string rawUrl)
+        {
             var uri = Routes.TryParseUri(rawUrl);
-            if (uri == null || !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return;
+            if (uri == null || !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Streamy requires an HTTPS link.");
 
             var src = Routes.FindSource(rawUrl);
             if (src != null) _activeSourceId = src.Id;
@@ -2212,10 +2241,8 @@ namespace Streamy
                 await InitializePlayerAsync();
             }
 
-            if (PlayerWebView.CoreWebView2 != null)
-            {
-                PlayerWebView.CoreWebView2.Navigate(uri.AbsoluteUri);
-            }
+            if (PlayerWebView.CoreWebView2 == null) throw new InvalidOperationException("Streamy's browser is unavailable.");
+            PlayerWebView.CoreWebView2.Navigate(uri.AbsoluteUri);
         }
 
         // prefs.json holds per-PC preferences plus this PC's copy of the onboarding choices (services, order, region,
@@ -2556,6 +2583,22 @@ namespace Streamy
                             });
                         };
                         e.MenuItems.Insert(insertIdx++, sharedItem);
+                    }
+                    if (_backend.OtherDevices.Count > 0)
+                    {
+                        var playOn = core.Environment.CreateContextMenuItem("Play On", null, CoreWebView2ContextMenuItemKind.Submenu);
+                        foreach (var device in _backend.OtherDevices)
+                        {
+                            var target = device;
+                            var choice = core.Environment.CreateContextMenuItem(target.Name, null, CoreWebView2ContextMenuItemKind.Command);
+                            choice.CustomItemSelected += (sender2, args2) => Dispatcher.Invoke(async () =>
+                            {
+                                try { await SendPlayOnAsync(saveTitle, targetUrl, target); }
+                                catch (Exception error) { MessageBox.Show(this, error.Message, "Play On"); }
+                            });
+                            playOn.Children.Add(choice);
+                        }
+                        e.MenuItems.Insert(insertIdx++, playOn);
                     }
                     e.MenuItems.Insert(insertIdx++, partyItem);
                     e.MenuItems.Insert(insertIdx++, sep);

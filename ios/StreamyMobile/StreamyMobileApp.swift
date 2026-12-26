@@ -25,6 +25,8 @@ final class MobileWorkspace {
         PlayRequests.open = { NativePlayback.open($0) }
         PlayRequests.startListening()
         WatchPartyStore.shared.onOpenMedia = { url, _ in NativePlayback.open(url) }
+        RemotePlaybackController.shared.onStatesChanged = { LockScreenRemote.shared.sync($0) }
+        RemotePlaybackController.shared.startWatchingStates()
         Self.removeYouTubeSession()
     }
 

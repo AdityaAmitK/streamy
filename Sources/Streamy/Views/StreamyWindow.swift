@@ -23,9 +23,16 @@ final class StreamyWorkspace {
 
     init() {
         AccountSync.shared.configure(sources: [favorites, history, followed, settingsSync])
-        StreamyAccount.shared.beforeSignOut = { await AccountSync.shared.prepareForSignOut() }
+        StreamyAccount.shared.beforeSignOut = {
+            await RemotePlaybackController.shared.clearHostState()
+            await AccountSync.shared.prepareForSignOut()
+        }
         PlayRequests.open = { [weak self] url in self?.openReceived(url) }
         PlayRequests.startListening()
+        RemotePlaybackController.shared.onCommand = { [weak self] action, value in
+            self?.handleRemoteCommand(action, value: value)
+        }
+        RemotePlaybackController.shared.startHostListening()
     }
 
     /// A title sent from another device: opens in the active window's player when Streamy handles that service,
@@ -46,6 +53,12 @@ final class StreamyWorkspace {
         } else {
             pendingPlayURL = url
         }
+    }
+
+    /// A playback command sent from another signed-in device (e.g. iPhone/iPad remote control).
+    private func handleRemoteCommand(_ action: String, value: Double) {
+        guard let store = activeStore ?? windowSessions.values.first?.store else { return }
+        store.handleRemoteCommand(action, value: value)
     }
 
     func newWindowID() -> UUID {
@@ -107,6 +120,9 @@ final class StreamyWorkspace {
         store.closeWindowSession()
         if activeStore === store { activeStore = nil }
         if let id = windowSessions.first(where: { $0.value.store === store })?.key { windowSessions.removeValue(forKey: id) }
+        if windowSessions.isEmpty {
+            Task { await RemotePlaybackController.shared.clearHostState() }
+        }
     }
 }
 

@@ -146,6 +146,19 @@ struct CatalogDetail: View {
                 .help(following ? "Stop following this series" : "Show upcoming episodes on Home")
             }
             watchlistMenu
+            if !DeviceDirectory.shared.others.isEmpty {
+                Menu {
+                    ForEach(DeviceDirectory.shared.others) { device in
+                        Button(device.name, systemImage: device.symbol) {
+                            playTitleOn(device, preferred: sources.first?.service)
+                        }
+                    }
+                } label: {
+                    Label("Play On", systemImage: "arrow.up.forward.app")
+                }
+                .fixedSize().controlSize(.large)
+                .help("Finds the best link and plays this title on another device")
+            }
             if let first = sources.first {
                 watchPartyControl(defaultService: first.service)
             }
@@ -476,6 +489,18 @@ struct CatalogDetail: View {
             ServiceBadge(service: service, size: 32)
             providerText(service.displayName, access.joined(separator: " · "))
             Spacer()
+            if !DeviceDirectory.shared.others.isEmpty {
+                Menu {
+                    ForEach(DeviceDirectory.shared.others) { device in
+                        Button(device.name, systemImage: device.symbol) { playTitleOn(device, preferred: service) }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.forward.app")
+                }
+                .menuStyle(.borderlessButton).fixedSize()
+                .help("Play \(service.displayName) on another device")
+                .accessibilityLabel("Play \(service.displayName) on another device")
+            }
             if primary {
                 // Already the main button above; repeating it here read as two different actions.
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
@@ -514,10 +539,49 @@ struct CatalogDetail: View {
                     .buttonStyle(.borderless)
                     .help("Save this link to your watchlist").accessibilityLabel("Save \(option.service.name) link")
             }
+            if let url = option.url, !DeviceDirectory.shared.others.isEmpty {
+                Menu {
+                    ForEach(DeviceDirectory.shared.others) { device in
+                        Button(device.name, systemImage: device.symbol) { sendURL(url, serviceName: option.service.name, to: device) }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.forward.app")
+                }
+                .menuStyle(.borderlessButton).fixedSize()
+                .help("Play \(option.service.name) link on another device")
+                .accessibilityLabel("Play \(option.service.name) link on another device")
+            }
             Button(source == nil ? "Open in Browser" : "Open") { store.openDestination(option); dismiss() }.buttonStyle(.borderedProminent)
         }
         .padding(10)
         .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private func playTitleOn(_ device: StreamyDevice, preferred: StreamingService? = nil) {
+        if let preferred, let url = exactLink(for: preferred)?.url {
+            sendURL(url, serviceName: preferred.displayName, to: device)
+            return
+        }
+        if preferred == nil, let first = watchSources.first, let url = exactLink(for: first.service)?.url {
+            sendURL(url, serviceName: first.service.displayName, to: device)
+            return
+        }
+        Task {
+            let result = await CatalogWatchlist.playOn(title, to: device, in: preferred, catalog: catalog, store: store, country: country) { notice = $0 }
+            destinationResult = catalog.destinations.cachedResult(title, country: country) ?? destinationResult
+            notice = result
+        }
+    }
+
+    private func sendURL(_ url: URL, serviceName: String, to device: StreamyDevice) {
+        Task {
+            do {
+                try await PlayRequests.send(title: title.displayTitle, url: url, to: device)
+                notice = CatalogNotice(text: "Sent to \(device.name) · \(serviceName)")
+            } catch {
+                notice = CatalogNotice(text: "Couldn’t send to \(device.name): \(error.localizedDescription)", isConfirmation: false)
+            }
+        }
     }
 
     private func loadMetadata() async {

@@ -484,6 +484,9 @@ private struct SharedWatchlistCard: View {
         .contextMenu {
             Button("Watch Together", systemImage: "person.2.wave.2.fill", action: onWatchTogether)
             Button("Open Solo", systemImage: "arrow.up.right", action: onOpenSolo)
+            if let url = URL(string: item.mediaUrl) {
+                PlayOnDeviceMenu(title: item.title, url: url)
+            }
             Divider()
             if !item.isWatched {
                 if index > 0 {
