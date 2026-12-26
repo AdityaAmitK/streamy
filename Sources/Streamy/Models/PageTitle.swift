@@ -6,10 +6,12 @@ enum PageTitle {
     static func clean(_ raw: String, service: StreamingService) -> String? {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         // "(235) YouTube" → "YouTube": a leading unread-notification count.
-        if let range = value.range(of: #"^\(\d+\+?\)\s*"#, options: .regularExpression) { value.removeSubrange(range) }
+        if value.utf8.first == UInt8(ascii: "("),
+           let range = value.range(of: #"^\(\d+\+?\)\s*"#, options: .regularExpression) { value.removeSubrange(range) }
         value = strippingProviderSuffixes(value)
         // Video titles are written by people, so only provider catalog pages get the "Watch … Online" treatment.
         if service != .youtube {
+            let stripped = value
             if value.lowercased().hasPrefix("watch ") { value = String(value.dropFirst(6)) }
             // "Scam 2003: The Telgi Story Web Series Online - All Episodes in Full HD on…" → "Scam 2003: The Telgi Story"
             // "… Episode no. 771 TV Series Online - SonyLIV" → "… Episode no. 771"
@@ -18,10 +20,11 @@ enum PageTitle {
                     value = String(value[..<range.lowerBound])
                 }
             }
-            value = strippingProviderSuffixes(value)
+            if value != stripped { value = strippingProviderSuffixes(value) }
         }
         // Trailing hashtags ("… #ballondor #harrykane") are search tags, not part of the name.
-        if let range = value.range(of: #"(\s+#[^\s#]+)+\s*$"#, options: .regularExpression), range.lowerBound > value.startIndex {
+        if value.utf8.contains(UInt8(ascii: "#")),
+           let range = value.range(of: #"(\s+#[^\s#]+)+\s*$"#, options: .regularExpression), range.lowerBound > value.startIndex {
             value = String(value[..<range.lowerBound])
         }
         value = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -43,9 +46,15 @@ enum PageTitle {
         return (words(first), slugs.dropFirst().first.map(words))
     }
 
-    private static var providerNames: [String] {
-        StreamingService.allCases.map(\.displayName) + ["Hotstar", "Disney+ Hotstar", "Amazon Prime Video", "Amazon.in", "Amazon.com"]
+    private static let providerNames = StreamingService.allCases.map(\.displayName)
+        + ["Hotstar", "Disney+ Hotstar", "Amazon Prime Video", "Amazon.in", "Amazon.com"]
+
+    private static let providerSuffixes = providerNames.flatMap { name in
+        [" - ", " | ", " – ", " on "].map { $0 + name }
     }
+    private static let asciiProviderSuffixes = providerSuffixes
+        .filter { $0.utf8.allSatisfy { $0 < 128 } }
+        .map { $0.lowercased() }
 
     private static func isProviderName(_ value: String) -> Bool {
         providerNames.contains { $0.caseInsensitiveCompare(value) == .orderedSame }
@@ -54,16 +63,28 @@ enum PageTitle {
     /// Removes " - Netflix", " | JioHotstar", " on Prime Video" and similar, repeatedly ("… | Netflix - Netflix").
     private static func strippingProviderSuffixes(_ title: String) -> String {
         var value = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Printable ASCII needs neither canonical matching nor Unicode case folding.
+        if value.utf8.allSatisfy({ (32...126).contains($0) }) {
+            var folded = value.lowercased()
+            var changed = true
+            while changed {
+                changed = false
+                for suffix in asciiProviderSuffixes where folded.hasSuffix(suffix) && folded.utf8.count > suffix.utf8.count {
+                    value = String(value.dropLast(suffix.utf8.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    folded = value.lowercased()
+                    changed = true
+                }
+            }
+            return value
+        }
+
         var changed = true
         while changed {
             changed = false
-            for name in providerNames {
-                for separator in [" - ", " | ", " – ", " on "] {
-                    let suffix = separator + name
-                    if let range = value.range(of: suffix, options: [.caseInsensitive, .anchored, .backwards]), range.lowerBound > value.startIndex {
-                        value = String(value[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                        changed = true
-                    }
+            for suffix in providerSuffixes {
+                if let range = value.range(of: suffix, options: [.caseInsensitive, .anchored, .backwards]), range.lowerBound > value.startIndex {
+                    value = String(value[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    changed = true
                 }
             }
         }

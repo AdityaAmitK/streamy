@@ -26,12 +26,22 @@ struct SearchScreen: View {
     private var gridColumns: [GridItem] { [GridItem(.adaptive(minimum: 104, maximum: 150), spacing: 14, alignment: .top)] }
 
     private var libraryMatches: [LibraryMatch] {
+        let term = term
         var seen = Set<String>()
-        let history = workspace.history.items
-            .filter { $0.title.localizedStandardContains(term) || $0.displayTitle.localizedStandardContains(term) }
-            .map(LibraryMatch.history)
-        let saved = favorites.items.filter { $0.displayTitle.localizedStandardContains(term) }.map(LibraryMatch.saved)
-        return Array((history + saved).filter { seen.insert($0.dedupeKey).inserted }.prefix(12))
+        var matches: [LibraryMatch] = []
+        for item in workspace.history.items where item.title.localizedStandardContains(term) || item.displayTitle.localizedStandardContains(term) {
+            let match = LibraryMatch.history(item)
+            guard seen.insert(match.dedupeKey).inserted else { continue }
+            matches.append(match)
+            if matches.count == 12 { return matches }
+        }
+        for item in favorites.items where item.displayTitle.localizedStandardContains(term) {
+            let match = LibraryMatch.saved(item)
+            guard seen.insert(match.dedupeKey).inserted else { continue }
+            matches.append(match)
+            if matches.count == 12 { break }
+        }
+        return matches
     }
 
     private var catalogResults: [CatalogTitle] {
