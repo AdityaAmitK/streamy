@@ -26,12 +26,27 @@ import os
     var syncType: String { get }
     var syncIDs: [String] { get }
     func syncPayload(for id: String) -> (data: Data, modified: Date)?
-    /// Returns the local modification date of an item, used to keep a newer local edit over an older remote one.
-    func syncModified(for id: String) -> Date?
-    func applySynced(id: String, data: Data, modified: Date)
-    func applySyncedDeletion(id: String)
+    /// Applies this store's rows in feed order. Returns false if accepted changes could not be persisted.
+    func applySyncPage(_ changes: [LibrarySyncChange]) -> Bool
     /// Empties the local copy when a different account signs in on this device.
     func resetSynced()
+}
+
+struct LibrarySyncChange: Decodable {
+    let type: String
+    let itemId: String
+    let data: String
+    let deleted: Bool
+    let modified: Double
+    let seq: Double
+
+    var modifiedDate: Date { Date(timeIntervalSince1970: modified / 1000) }
+
+    /// A newer local edit, or our own write coming back, stays.
+    func shouldApply(over local: Date?) -> Bool {
+        guard let local else { return true }
+        return local.timeIntervalSince1970 * 1000 < modified - 0.5
+    }
 }
 
 /// The Streamy account (Streamy's backend) is the only home of the watchlist, history, followed series, synced settings and the
@@ -205,23 +220,16 @@ final class AccountSync {
 
     // MARK: Pulling
 
-    private struct Change: Decodable {
-        let type: String
-        let itemId: String
-        let data: String
-        let deleted: Bool
-        let modified: Double
-        let seq: Double
-    }
     private static let pageSize = 200
 
     private func subscribe(after cursor: Double) {
         guard let client, subscribedCursor != cursor else { return }
         subscribedCursor = cursor
-        changes = client.subscribe(to: "sync:changes", args: ["since": cursor], onUpdate: { [weak self] (page: [Change]) in
-            self?.apply(page)
+        changes = client.subscribe(to: "sync:changes", args: ["since": cursor], onUpdate: { [weak self] (page: [LibrarySyncChange]) in
+            guard let self, self.subscribedCursor == cursor else { return }
+            self.apply(page)
         }, onError: { [weak self] error in
-            guard let self else { return }
+            guard let self, self.subscribedCursor == cursor else { return }
             Self.log.error("Sync feed ended: \(error.localizedDescription, privacy: .public)")
             self.status = "Sync error: \(error.localizedDescription)"
             self.subscribedCursor = nil
@@ -229,16 +237,18 @@ final class AccountSync {
         })
     }
 
-    private func apply(_ page: [Change]) {
+    private func apply(_ page: [LibrarySyncChange]) {
+        var byType = Dictionary(grouping: page, by: \.type)
         for change in page {
-            guard let source = sources[change.type] else { continue }
-            let remote = Date(timeIntervalSince1970: change.modified / 1000)
-            // A newer local edit (still waiting to upload, or our own write coming back) stays.
-            if let local = source.syncModified(for: change.itemId), local.timeIntervalSince1970 * 1000 >= change.modified - 0.5 { continue }
-            if change.deleted {
-                if source.syncIDs.contains(change.itemId) { source.applySyncedDeletion(id: change.itemId) }
-            } else {
-                source.applySynced(id: change.itemId, data: Data(change.data.utf8), modified: remote)
+            guard let rows = byType.removeValue(forKey: change.type), let source = sources[change.type] else { continue }
+            if !source.applySyncPage(rows) {
+                // Leave the last saved cursor in place so the subscription can fetch this page again.
+                Self.log.error("Couldn’t save synced \(change.type, privacy: .public)")
+                status = "Couldn’t save your library. Retrying…"
+                changes = nil
+                subscribedCursor = nil
+                retrySoon { self.subscribe(after: UserDefaults.standard.double(forKey: Self.cursorKey)) }
+                return
             }
         }
         let cursor = page.map(\.seq).max() ?? UserDefaults.standard.double(forKey: Self.cursorKey)

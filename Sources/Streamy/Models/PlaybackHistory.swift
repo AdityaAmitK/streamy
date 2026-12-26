@@ -176,9 +176,13 @@ final class PlaybackHistory {
 
     @discardableResult
     fileprivate func save() -> Bool {
+        save(items)
+    }
+
+    private func save(_ snapshot: [PlaybackItem]) -> Bool {
         guard canPersist else { return false }
         do {
-            try JSONEncoder().encode(items).write(to: file, options: .atomic)
+            try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
             lastSave = Date()
             error = nil
             return true
@@ -189,22 +193,37 @@ final class PlaybackHistory {
 extension PlaybackHistory: SyncSource {
     var syncType: String { "HistoryItem" }
     var syncIDs: [String] { items.map(\.id) }
-    func syncModified(for id: String) -> Date? { items.first { $0.id == id }?.updatedAt }
     func syncPayload(for id: String) -> (data: Data, modified: Date)? {
         guard let item = items.first(where: { $0.id == id }), let data = try? JSONEncoder().encode(item) else { return nil }
         return (data, item.updatedAt)
     }
-    func applySynced(id: String, data: Data, modified: Date) {
-        guard canPersist, let item = try? JSONDecoder().decode(PlaybackItem.self, from: data) else { return }
-        items.removeAll { $0.id == item.id }
-        items.insert(item, at: items.firstIndex { $0.updatedAt < item.updatedAt } ?? items.endIndex)
-        items = Array(items.prefix(100))
-        save()
-    }
-    func applySyncedDeletion(id: String) {
-        guard canPersist else { return }
-        items.removeAll { $0.id == id }
-        save()
+    func applySyncPage(_ changes: [LibrarySyncChange]) -> Bool {
+        guard canPersist else { return true }
+        let decoder = JSONDecoder()
+        var updated = items.map { (id: $0.id, item: $0) }
+        var changed = false
+        for change in changes {
+            let local = updated.first { $0.id == change.itemId }
+            guard change.shouldApply(over: local?.item.updatedAt) else { continue }
+            if change.deleted {
+                guard local != nil else { continue }
+                updated.removeAll { $0.id == change.itemId }
+            } else {
+                guard let item = try? decoder.decode(PlaybackItem.self, from: Data(change.data.utf8)) else { continue }
+                let id = item.id
+                updated.removeAll { $0.id == id }
+                let offset = updated.firstIndex { $0.item.updatedAt < item.updatedAt } ?? updated.endIndex
+                updated.insert((id, item), at: offset)
+                // Evictions affect the following rows in this page, just as they do on individual writes.
+                if updated.count > 100 { updated.removeLast(updated.count - 100) }
+            }
+            changed = true
+        }
+        guard changed else { return true }
+        let snapshot = updated.map(\.item)
+        guard save(snapshot) else { return false }
+        items = snapshot
+        return true
     }
     func resetSynced() {
         items.removeAll()
