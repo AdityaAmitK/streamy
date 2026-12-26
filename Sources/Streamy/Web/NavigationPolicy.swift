@@ -12,6 +12,24 @@ enum RouteDecision: Equatable, Sendable {
 
 /// Pure routing rules, kept out of the views and the delegate so they are easy to follow.
 enum NavigationPolicy {
+    static func isYouTubePage(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return host == "youtube.com" || host.hasSuffix(".youtube.com")
+    }
+
+    /// YouTube description and comment links often point at a same-site redirect.
+    /// Only unwrap ordinary web destinations, never app schemes supplied in the query.
+    static func youtubeDestination(_ url: URL) -> URL? {
+        guard isYouTubePage(url),
+              url.path == "/redirect",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              let value = items.first(where: { $0.name == "q" || $0.name == "url" })?.value,
+              let target = URL(string: value),
+              let scheme = target.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              target.host != nil, target.user == nil, target.password == nil else { return nil }
+        return target
+    }
+
     static func decide(for url: URL, current: StreamingService) -> RouteDecision {
         guard let scheme = url.scheme?.lowercased() else { return .external }
         guard scheme == "http" || scheme == "https" else {

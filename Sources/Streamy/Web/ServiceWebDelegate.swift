@@ -25,16 +25,26 @@ final class ServiceWebDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
     ) {
-        // Only user-clicked top-level links are routed. Subframes, form posts, scripted and
-        // redirect navigations stay put so sign-in flows and embedded players keep working.
-        guard navigationAction.navigationType == .linkActivated,
-              navigationAction.targetFrame?.isMainFrame ?? true,
-              let url = navigationAction.request.url else {
+        guard navigationAction.targetFrame?.isMainFrame ?? true,
+              let requested = navigationAction.request.url else {
             decisionHandler(.allow)
             return
         }
 
+        // YouTube also uses scripted top-level navigations for outbound clicks.
+        // Leave form submissions, history, sign-in redirects and embedded players alone.
+        let destination = NavigationPolicy.youtubeDestination(requested)
+        let url = destination ?? requested
         let decision = NavigationPolicy.decide(for: url, current: service)
+        let youtubeScript = service == .youtube && navigationAction.navigationType == .other
+            && navigationAction.sourceFrame.isMainFrame
+            && navigationAction.request.httpMethod == "GET"
+            && ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+            && (destination != nil || webView.url.map(NavigationPolicy.isYouTubePage) == true)
+        guard navigationAction.navigationType == .linkActivated || youtubeScript else {
+            decisionHandler(.allow)
+            return
+        }
         if decision == .stay {
             decisionHandler(.allow)
         } else {
@@ -67,11 +77,12 @@ final class ServiceWebDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        guard let url = navigationAction.request.url,
-              url.absoluteString != "about:blank" else {
+        guard let requested = navigationAction.request.url,
+              requested.absoluteString != "about:blank" else {
             return nil
         }
 
+        let url = NavigationPolicy.youtubeDestination(requested) ?? requested
         let decision = NavigationPolicy.decide(for: url, current: service)
         if decision == .stay {
             webView.load(navigationAction.request)
