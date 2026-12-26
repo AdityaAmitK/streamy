@@ -2659,7 +2659,9 @@ namespace Streamy
                     var src = Routes.FindSource(pageUrl);
                     if (!ad && src != null && dur > 30)
                     {
-                        _library.RecordHistory(src.Id, pageUrl, Routes.CleanTitle(pageTitle, src), pos, dur, !paused);
+                        var seeked = type == "MEDIA_EVENT" && st.TryGetProperty("event", out var ev) &&
+                            ev.ValueKind == JsonValueKind.String && ev.GetString() == "seek";
+                        _library.RecordHistory(src.Id, pageUrl, Routes.CleanTitle(pageTitle, src), pos, dur, !paused, seeked: seeked);
                     }
 
                     if (!ad && _party.IsInParty)

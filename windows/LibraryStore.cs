@@ -58,6 +58,7 @@ namespace Streamy
     {
         private const string SettingsType = "Settings";
         private const string SettingsId = "settings";
+        private const double PausedPositionTolerance = 0.25;
 
         private static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions
         {
@@ -80,6 +81,28 @@ namespace Streamy
         // "Settings" row, so the cursor may already be past it; one full pass picks it up.
         private bool _settingsBaseline;
         private int _syncDepth;
+        private bool _historyNeedsSave;
+        // A null report marks a video that was playing. Keep the player report separate from the
+        // history row so a remote edit does not make the next identical report look like a seek.
+        private readonly Dictionary<string, PausedHistoryReport> _pausedReports = new Dictionary<string, PausedHistoryReport>();
+        private readonly Dictionary<string, HistoryPush> _historyPushes = new Dictionary<string, HistoryPush>();
+
+        private sealed class PausedHistoryReport
+        {
+            public string Title;
+            public string Artwork;
+            public double Position;
+            public double Duration;
+        }
+
+        private sealed class HistoryPush
+        {
+            public string AccountId;
+            public HistoryItem Item;
+            public Task<bool> Request;
+            public int Failures;
+            public DateTime RetryAt;
+        }
 
         public List<WatchlistItem> Watchlist { get; } = new List<WatchlistItem>();
         public List<HistoryItem> History { get; } = new List<HistoryItem>();
@@ -225,8 +248,25 @@ namespace Streamy
         private void SaveLocal()
         {
             try { File.WriteAllText(_watchlistPath, JsonSerializer.Serialize(Watchlist, JsonOpts)); } catch { }
-            try { File.WriteAllText(_historyPath, JsonSerializer.Serialize(History, JsonOpts)); } catch { }
+            SaveHistoryLocal();
             try { File.WriteAllText(_cursorPath, _cursor.ToString(System.Globalization.CultureInfo.InvariantCulture)); } catch { }
+        }
+
+        private void SaveHistoryLocal()
+        {
+            var temporaryPath = _historyPath + ".tmp";
+            try
+            {
+                File.WriteAllText(temporaryPath, JsonSerializer.Serialize(History, JsonOpts));
+                if (File.Exists(_historyPath)) File.Replace(temporaryPath, _historyPath, null);
+                else File.Move(temporaryPath, _historyPath);
+                _historyNeedsSave = false;
+            }
+            catch
+            {
+                _historyNeedsSave = true;
+                try { File.Delete(temporaryPath); } catch { }
+            }
         }
 
         public bool IsInWatchlist(string url)
@@ -348,7 +388,7 @@ namespace Streamy
             _ = PushItemAsync("WatchlistItem", item.Id, item, false, now);
         }
 
-        public void RecordHistory(string serviceId, string url, string title, double position, double duration, bool playing, string artwork = null)
+        public void RecordHistory(string serviceId, string url, string title, double position, double duration, bool playing, string artwork = null, bool seeked = false)
         {
             if (string.IsNullOrEmpty(serviceId) || string.IsNullOrEmpty(url) || duration <= 30 || duration > 24 * 3600 || position <= 2)
                 return;
@@ -358,16 +398,62 @@ namespace Streamy
             if (!playing && existing == null) return;
 
             var now = DateTime.UtcNow;
-            if (existing != null && playing && (now - existing.UpdatedAt).TotalSeconds < 10) return;
+            var cleanTitle = string.IsNullOrWhiteSpace(title) ? null : title.Trim();
+            var nextTitle = cleanTitle ?? existing?.Title ?? serviceId;
+            var nextArtwork = artwork ?? existing?.Artwork;
+            var completed = position / duration >= 0.92;
+            if (playing)
+            {
+                _pausedReports[id] = null;
+                if (existing != null && (now - existing.UpdatedAt).TotalSeconds < 10)
+                {
+                    RetryHistoryCheckpoint(existing, now);
+                    return;
+                }
+            }
+            else
+            {
+                var justPaused = _pausedReports.TryGetValue(id, out var previous) && previous == null;
+                var previousPosition = previous?.Position ?? existing.Position;
+                var previousDuration = previous?.Duration ?? existing.Duration;
+                var positionChanged = Math.Abs(position - previousPosition) >
+                    (seeked || justPaused ? 0 : PausedPositionTolerance);
+                var durationChanged = duration != previousDuration;
+                var titleChanged = previous != null && cleanTitle != previous.Title;
+                var artworkChanged = previous != null && artwork != previous.Artwork;
+                if (previous == null || positionChanged || durationChanged || titleChanged || artworkChanged)
+                {
+                    _pausedReports[id] = new PausedHistoryReport
+                    {
+                        Position = positionChanged || previous == null ? position : previousPosition,
+                        Duration = duration,
+                        Title = cleanTitle,
+                        Artwork = artwork,
+                    };
+                }
+                if (!positionChanged) position = existing.Position;
+                if (!durationChanged) duration = existing.Duration;
+                if (previous != null && !titleChanged) nextTitle = existing.Title;
+                if (previous != null && !artworkChanged) nextArtwork = existing.Artwork;
+                completed = previous == null || positionChanged || durationChanged
+                    ? position / duration >= 0.92
+                    : existing.Completed;
+                if (!justPaused && position == existing.Position && duration == existing.Duration &&
+                    nextTitle == existing.Title && nextArtwork == existing.Artwork &&
+                    completed == existing.Completed)
+                {
+                    RetryHistoryCheckpoint(existing, now);
+                    return;
+                }
+            }
 
-            var completed = duration > 0 && position / duration >= 0.92;
             var item = new HistoryItem
             {
                 Id = id,
                 Service = serviceId,
                 Url = url,
-                Title = !string.IsNullOrWhiteSpace(title) ? title.Trim() : (existing?.Title ?? serviceId),
-                Artwork = artwork ?? existing?.Artwork,
+                Title = nextTitle,
+                Artwork = nextArtwork,
                 Position = position,
                 Duration = duration,
                 UpdatedAt = now,
@@ -375,15 +461,61 @@ namespace Streamy
             };
             History.RemoveAll(h => h.Id == id);
             History.Insert(0, item);
-            if (History.Count > 100) History.RemoveRange(100, History.Count - 100);
-            SaveLocal();
+            if (History.Count > 100)
+            {
+                for (int i = 100; i < History.Count; i++)
+                {
+                    _pausedReports.Remove(History[i].Id);
+                    _historyPushes.Remove(History[i].Id);
+                }
+                History.RemoveRange(100, History.Count - 100);
+            }
+            SaveHistoryLocal();
             LibraryChanged?.Invoke();
-            _ = PushItemAsync("HistoryItem", item.Id, item, false, now);
+            if (_backend.IsSignedIn)
+            {
+                _historyPushes[id] = new HistoryPush
+                {
+                    AccountId = _backend.CurrentUser?.Id,
+                    Item = item,
+                    Request = PushItemAsync("HistoryItem", item.Id, item, false, now),
+                };
+            }
+            else _historyPushes.Remove(id);
+        }
+
+        private void RetryHistoryCheckpoint(HistoryItem item, DateTime now)
+        {
+            if (_historyNeedsSave) SaveHistoryLocal();
+            if (!_historyPushes.TryGetValue(item.Id, out var pending)) return;
+            if (!_backend.IsSignedIn || pending.AccountId != _backend.CurrentUser?.Id || pending.Item != item)
+            {
+                _historyPushes.Remove(item.Id);
+                return;
+            }
+            if (pending.Request != null)
+            {
+                if (!pending.Request.IsCompleted) return;
+                if (pending.Request.Result)
+                {
+                    _historyPushes.Remove(item.Id);
+                    return;
+                }
+                // Retry once on the next report, then back off while the same checkpoint fails.
+                if (pending.Failures++ > 0)
+                    pending.RetryAt = now.AddSeconds(Math.Min(15, 1 << Math.Min(pending.Failures - 2, 4)));
+                pending.Request = null;
+            }
+            if (now < pending.RetryAt) return;
+            // Retain this checkpoint's timestamp. A delayed retry must not beat a newer remote edit.
+            pending.Request = PushItemAsync("HistoryItem", item.Id, item, false, item.UpdatedAt);
         }
 
         public void RemoveHistory(string id)
         {
             if (History.RemoveAll(h => h.Id == id) == 0) return;
+            _pausedReports.Remove(id);
+            _historyPushes.Remove(id);
             SaveLocal();
             LibraryChanged?.Invoke();
             _ = PushItemAsync("HistoryItem", id, null, true, DateTime.UtcNow);
@@ -505,9 +637,14 @@ namespace Streamy
             {
                 var existing = History.FirstOrDefault(h => h.Id == itemId);
                 if (existing != null && existing.UpdatedAt > remoteTime.AddSeconds(1)) return;
+                if (existing != null && _historyPushes.TryGetValue(itemId, out var pending) &&
+                    pending.Item == existing && pending.AccountId == _backend.CurrentUser?.Id &&
+                    existing.UpdatedAt >= remoteTime.AddMilliseconds(1)) return;
                 if (deleted)
                 {
                     History.RemoveAll(h => h.Id == itemId);
+                    _pausedReports.Remove(itemId);
+                    _historyPushes.Remove(itemId);
                     return;
                 }
                 if (string.IsNullOrEmpty(data)) return;
@@ -518,14 +655,15 @@ namespace Streamy
                     if (string.IsNullOrEmpty(item.Id)) item.Id = itemId;
                     History.RemoveAll(h => h.Id == item.Id);
                     History.Add(item);
+                    _historyPushes.Remove(item.Id);
                 }
                 catch { }
             }
         }
 
-        private async Task PushItemAsync(string type, string itemId, object item, bool deleted, DateTime modified)
+        private async Task<bool> PushItemAsync(string type, string itemId, object item, bool deleted, DateTime modified)
         {
-            if (!_backend.IsSignedIn) return;
+            if (!_backend.IsSignedIn) return false;
             try
             {
                 var payload = deleted ? string.Empty : JsonSerializer.Serialize(item, JsonOpts);
@@ -537,8 +675,9 @@ namespace Streamy
                         new { type, itemId, data = payload, deleted, modified = modifiedMs }
                     }
                 });
+                return true;
             }
-            catch { }
+            catch { return false; }
         }
     }
 }
