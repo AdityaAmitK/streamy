@@ -158,21 +158,28 @@ final class PlaybackHistory {
     static func normalizedURL(_ url: URL, service: StreamingService) -> URL {
         if url.baseURL == nil {
             let raw = url.absoluteString
-            if !raw.utf8.contains(UInt8(ascii: "#")) {
-                if !raw.utf8.contains(UInt8(ascii: "?")) {
-                    if service != .youtube {
-                        return url
-                    }
-                    if raw.hasPrefix("https://www.youtube.com/"),
-                       !raw.contains("/shorts/"), !raw.contains("/live/"), !raw.contains("/embed/") {
-                        return url
-                    }
-                } else if service == .youtube, raw.hasPrefix("https://www.youtube.com/watch?v=") {
-                    let tail = raw.dropFirst("https://www.youtube.com/watch?v=".count)
-                    if !tail.isEmpty, tail.utf8.allSatisfy({ b in
-                        (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
-                    }) {
-                        return url
+            let prefixLen = raw.hasPrefix("https://") ? 8 : (raw.hasPrefix("http://") ? 7 : 0)
+            if prefixLen > 0 {
+                let tailAll = raw.dropFirst(prefixLen)
+                if tailAll.utf8.allSatisfy({ b in
+                    b > 32 && b < 127 && b != UInt8(ascii: "#") && b != UInt8(ascii: "%")
+                        && b != UInt8(ascii: ":") && b != UInt8(ascii: "@")
+                }) {
+                    if !tailAll.utf8.contains(UInt8(ascii: "?")) {
+                        if service != .youtube {
+                            return url
+                        }
+                        if raw.hasPrefix("https://www.youtube.com/"),
+                           !raw.contains("/shorts/"), !raw.contains("/live/"), !raw.contains("/embed/") {
+                            return url
+                        }
+                    } else if service == .youtube, raw.hasPrefix("https://www.youtube.com/watch?v=") {
+                        let tail = raw.dropFirst("https://www.youtube.com/watch?v=".count)
+                        if !tail.isEmpty, tail.utf8.allSatisfy({ b in
+                            (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
+                        }) {
+                            return url
+                        }
                     }
                 }
             }
