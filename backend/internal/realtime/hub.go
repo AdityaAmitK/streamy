@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -24,21 +25,46 @@ type Hub struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 
-	mu       sync.Mutex
-	closed   bool
-	clients  sync.WaitGroup
-	watchers map[string]map[*subscriptionWake]int
+	mu         sync.Mutex
+	closed     bool
+	clients    sync.WaitGroup
+	watchers   map[string]map[*subscriptionWake]int
+	topicGen   map[string]uint64
+	broadcasts map[broadcastKey]*broadcastEntry
+}
+
+type broadcastKey struct {
+	topic        string
+	excludeQueue bool
+}
+
+type broadcastEntry struct {
+	gen   uint64
+	epoch uint64
+	done  chan struct{}
+	snap  *store.WatchPartySnapshot
+	err   error
 }
 
 type subscriptionWake struct {
 	wake chan struct{}
 	// pending is protected by the hub mutex and bounded by the subscriptions on this wake channel.
-	pending map[string]bool
+	pending map[string]uint64
 }
 
 func New(db *store.Store, verifier *auth.Verifier, origins map[string]bool, callRPC func(context.Context, auth.Identity, string, json.RawMessage) (any, error)) *Hub {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Hub{store: db, auth: verifier, origins: origins, callRPC: callRPC, ctx: ctx, cancel: cancel, watchers: make(map[string]map[*subscriptionWake]int)}
+	return &Hub{
+		store:      db,
+		auth:       verifier,
+		origins:    origins,
+		callRPC:    callRPC,
+		ctx:        ctx,
+		cancel:     cancel,
+		watchers:   make(map[string]map[*subscriptionWake]int),
+		topicGen:   make(map[string]uint64),
+		broadcasts: make(map[broadcastKey]*broadcastEntry),
+	}
 }
 
 func (h *Hub) Close() {
@@ -52,8 +78,16 @@ func (h *Hub) Close() {
 func (h *Hub) Publish(topic string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for c := range h.watchers[topic] {
-		c.pending[topic] = true
+	watchers := h.watchers[topic]
+	if len(watchers) == 0 {
+		return
+	}
+	gen := h.topicGen[topic] + 1
+	h.topicGen[topic] = gen
+	delete(h.broadcasts, broadcastKey{topic: topic, excludeQueue: false})
+	delete(h.broadcasts, broadcastKey{topic: topic, excludeQueue: true})
+	for c := range watchers {
+		c.pending[topic] = gen
 		select {
 		case c.wake <- struct{}{}:
 		default:
@@ -82,15 +116,97 @@ func (h *Hub) unwatch(c *subscriptionWake, topic string) {
 	}
 	if len(watched) == 0 {
 		delete(h.watchers, topic)
+		delete(h.topicGen, topic)
+		delete(h.broadcasts, broadcastKey{topic: topic, excludeQueue: false})
+		delete(h.broadcasts, broadcastKey{topic: topic, excludeQueue: true})
 	}
 }
 
-func (h *Hub) drain(c *subscriptionWake) map[string]bool {
+func (h *Hub) drain(c *subscriptionWake) map[string]uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	pending := c.pending
-	c.pending = make(map[string]bool)
+	c.pending = make(map[string]uint64)
 	return pending
+}
+
+func (h *Hub) sharedPartySnapshot(ctx context.Context, topic string, gen uint64, fn, code string, excludeQueue bool) (*store.WatchPartySnapshot, error) {
+	epoch, stable := h.store.PartyReadEpoch()
+	if !stable {
+		return h.store.WatchPartyBroadcast(ctx, fn, code, excludeQueue)
+	}
+	key := broadcastKey{topic: topic, excludeQueue: excludeQueue}
+	h.mu.Lock()
+	if len(h.watchers[topic]) == 0 {
+		h.mu.Unlock()
+		return h.store.WatchPartyBroadcast(ctx, fn, code, excludeQueue)
+	}
+	currentGen := h.topicGen[topic]
+	if currentGen == 0 {
+		currentGen = gen
+	}
+	entry := h.broadcasts[key]
+	if entry == nil || entry.gen != currentGen || entry.epoch != epoch {
+		entry = &broadcastEntry{gen: currentGen, epoch: epoch, done: make(chan struct{})}
+		h.broadcasts[key] = entry
+		h.mu.Unlock()
+
+		loadCtx, cancel := context.WithTimeout(h.ctx, 10*time.Second)
+		entry.snap, entry.err = h.store.WatchPartyBroadcast(loadCtx, fn, code, excludeQueue)
+		cancel()
+		endEpoch, endStable := h.store.PartyReadEpoch()
+		h.mu.Lock()
+		if h.broadcasts[key] == entry && (entry.err != nil || !endStable || endEpoch != epoch || len(h.watchers[topic]) == 0) {
+			delete(h.broadcasts, key)
+		}
+		h.mu.Unlock()
+		close(entry.done)
+		return entry.snap, entry.err
+	}
+	h.mu.Unlock()
+
+	select {
+	case <-entry.done:
+		// If a write started or committed while waiting on an in-flight snapshot, take a fresh read so
+		// this subscriber never receives a state older than a fresh read at delivery time.
+		afterEpoch, afterStable := h.store.PartyReadEpoch()
+		if !afterStable || afterEpoch != epoch {
+			return h.store.WatchPartyBroadcast(ctx, fn, code, excludeQueue)
+		}
+		return entry.snap, entry.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func marshalUpdateFrame(id string, payload []byte) ([]byte, error) {
+	idJSON, err := json.Marshal(id)
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 0, 32+len(idJSON)+len(payload))
+	buf = append(buf, `{"type":"update","id":`...)
+	buf = append(buf, idJSON...)
+	buf = append(buf, `,"value":`...)
+	buf = append(buf, payload...)
+	buf = append(buf, '}')
+	return buf, nil
+}
+
+func marshalStateUpdateFrame(id string, comparison []byte, serverNow int64) ([]byte, error) {
+	idJSON, err := json.Marshal(id)
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 0, 48+len(idJSON)+len(comparison))
+	buf = append(buf, `{"type":"update","id":`...)
+	buf = append(buf, idJSON...)
+	buf = append(buf, `,"value":`...)
+	buf = append(buf, comparison[:len(comparison)-1]...)
+	buf = append(buf, `,"serverNow":`...)
+	buf = strconv.AppendInt(buf, serverNow, 10)
+	buf = append(buf, `}}`...)
+	return buf, nil
 }
 
 type input struct {
@@ -201,8 +317,8 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	wake := &subscriptionWake{wake: make(chan struct{}, 1), pending: make(map[string]bool)}
-	signalWake := &subscriptionWake{wake: make(chan struct{}, 1), pending: make(map[string]bool)}
+	wake := &subscriptionWake{wake: make(chan struct{}, 1), pending: make(map[string]uint64)}
+	signalWake := &subscriptionWake{wake: make(chan struct{}, 1), pending: make(map[string]uint64)}
 	var subsMu sync.Mutex
 	subs := make(map[string]*subscription)
 	var identity auth.Identity
@@ -230,11 +346,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	subError := func(id, message string) bool {
 		return write(map[string]any{"type": "sub_error", "id": id, "error": message})
 	}
-	writeUpdate := func(sub *subscription, frame map[string]any, last json.RawMessage, lastError string) bool {
-		data, err := json.Marshal(frame)
-		if err != nil {
-			return false
-		}
+	writeRawUpdate := func(sub *subscription, data []byte, last json.RawMessage, lastError string) bool {
 		subsMu.Lock()
 		// A query can finish after its ID is reused, its subscription is removed, or auth expires.
 		active := subs[sub.id] == sub && signedIn(identity)
@@ -254,7 +366,14 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		subsMu.Unlock()
 		return true
 	}
-	update := func(sub *subscription) bool {
+	writeUpdate := func(sub *subscription, frame map[string]any, last json.RawMessage, lastError string) bool {
+		data, err := json.Marshal(frame)
+		if err != nil {
+			return false
+		}
+		return writeRawUpdate(sub, data, last, lastError)
+	}
+	update := func(sub *subscription, publishGen uint64) bool {
 		sub.started = true
 		subsMu.Lock()
 		current := identity
@@ -264,8 +383,52 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !active || !signedIn(current) {
 			return true
 		}
-		value, err := h.store.Call(ctx, current, sub.fn, sub.args)
-		var comparison []byte
+		var comparison, payload []byte
+		var err error
+		if publishGen > 0 {
+			if partyArgs, ok, parseErr := store.ParseWatchPartySubArgs(sub.fn, sub.args); ok {
+				if parseErr != nil {
+					err = parseErr
+				} else if deleted, delErr := h.store.IsDeletedAccount(ctx, current.Subject); delErr != nil {
+					err = delErr
+				} else if deleted {
+					err = auth.ErrUnauthenticated
+				} else {
+					var snap *store.WatchPartySnapshot
+					snap, err = h.sharedPartySnapshot(ctx, sub.topic, publishGen, sub.fn, partyArgs.Code, partyArgs.ExcludeQueue)
+					if err == nil {
+						comparison, payload, err = snap.ForSubscriber(sub.fn, current.Subject, partyArgs.PeerID)
+					}
+				}
+				if err != nil {
+					message := "Request failed."
+					if store.IsInputError(err) {
+						message = err.Error()
+					} else if ctx.Err() == nil {
+						log.Printf("subscription %s: %v", sub.fn, err)
+					}
+					if lastError == message {
+						return true
+					}
+					return writeUpdate(sub, map[string]any{"type": "sub_error", "id": sub.id, "error": message}, nil, message)
+				}
+				if bytes.Equal(last, comparison) {
+					return true
+				}
+				var data []byte
+				if sub.fn == "watchParty:state" && len(payload) == 0 && len(comparison) > 0 && comparison[0] == '{' {
+					data, err = marshalStateUpdateFrame(sub.id, comparison, time.Now().UnixMilli())
+				} else {
+					data, err = marshalUpdateFrame(sub.id, payload)
+				}
+				if err != nil {
+					return false
+				}
+				return writeRawUpdate(sub, data, comparison, "")
+			}
+		}
+		var value any
+		value, err = h.store.Call(ctx, current, sub.fn, sub.args)
 		var frameValue any
 		if err == nil {
 			state, isState := value.(map[string]any)
@@ -300,15 +463,21 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	refresh := func(wake *subscriptionWake) bool {
 		pending := h.drain(wake)
 		subsMu.Lock()
-		var dirty []*subscription
+		type dirtySub struct {
+			sub *subscription
+			gen uint64
+		}
+		var dirty []dirtySub
 		for _, sub := range subs {
-			if sub.wake == wake && pending[sub.topic] && sub.started {
-				dirty = append(dirty, sub)
+			if sub.wake == wake && sub.started {
+				if gen := pending[sub.topic]; gen > 0 {
+					dirty = append(dirty, dirtySub{sub: sub, gen: gen})
+				}
 			}
 		}
 		subsMu.Unlock()
-		for _, sub := range dirty {
-			if !update(sub) {
+		for _, item := range dirty {
+			if !update(item.sub, item.gen) {
 				return false
 			}
 		}
@@ -349,7 +518,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			case request := <-dbRequests:
 				if request.sub != nil {
-					if !update(request.sub) {
+					if !update(request.sub, 0) {
 						return
 					}
 				} else if !replyDatabaseRPC(request) {
@@ -445,7 +614,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				h.watch(sub.wake, topic)
 				subsMu.Unlock()
 				if sub.wake == signalWake {
-					if !update(sub) {
+					if !update(sub, 0) {
 						return
 					}
 				} else if !enqueueDB(databaseRequest{sub: sub}) {

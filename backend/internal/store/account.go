@@ -320,11 +320,6 @@ func (s *Store) DeleteAccount(ctx context.Context, subject string) error {
 	if subject == "" {
 		return InputError("Missing account.")
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	statements := []string{
 		// Rooms it created go entirely; their members, messages, queue and saved entries cascade.
 		"DELETE FROM watch_parties WHERE json_extract(data,'$.creatorSubject')=?",
@@ -346,12 +341,14 @@ func (s *Store) DeleteAccount(ctx context.Context, subject string) error {
 		"DELETE FROM apple_tokens WHERE subject=?",
 		"INSERT INTO deleted_accounts(subject,deleted_at) VALUES(?,strftime('%s','now')*1000) ON CONFLICT(subject) DO NOTHING",
 	}
-	for _, statement := range statements {
-		if _, err := tx.ExecContext(ctx, statement, subject); err != nil {
-			return err
+	return s.partyTransaction(ctx, func(tx *sql.Tx) error {
+		for _, statement := range statements {
+			if _, err := tx.ExecContext(ctx, statement, subject); err != nil {
+				return err
+			}
 		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // SaveAppleToken keeps the Sign in with Apple refresh token for an account, to revoke when it is deleted.

@@ -100,7 +100,12 @@ enum WatchlistStatus: String, CaseIterable, Identifiable, Sendable {
 @Observable
 final class FavoritesStore {
     /// Newest first.
-    private(set) var items: [FavoriteItem] = []
+    private(set) var items: [FavoriteItem] = [] {
+        didSet {
+            indexByID = nil
+            indexByURL = nil
+        }
+    }
     /// Last load/save error, shown in the watchlist UI.
     private(set) var lastError: String?
 
@@ -108,6 +113,8 @@ final class FavoritesStore {
     @ObservationIgnored fileprivate var canPersist = true
     /// Netflix items already looked up this session, so a failed lookup is not repeated.
     @ObservationIgnored private var lookedUp = Set<FavoriteItem.ID>()
+    @ObservationIgnored private var indexByID: [String: Int]?
+    @ObservationIgnored private var indexByURL: [StreamingService: [URL: Int]]?
 
     init(fileURL: URL? = nil) {
         self.fileURL = fileURL ?? Self.defaultFileURL()
@@ -135,8 +142,41 @@ final class FavoritesStore {
 
     /// Normalize both sides so watchlists saved by earlier versions still match.
     func item(for url: URL) -> FavoriteItem? {
-        items.first { PlaybackHistory.normalizedURL($0.url, service: $0.service)
-            == PlaybackHistory.normalizedURL(url, service: $0.service) }
+        guard !items.isEmpty else { return nil }
+        let byURL = ensureURLIndex()
+        var bestIndex: Int?
+        for (service, table) in byURL {
+            let key = PlaybackHistory.normalizedURL(url, service: service)
+            if let index = table[key], bestIndex.map({ index < $0 }) ?? true {
+                bestIndex = index
+            }
+        }
+        return bestIndex.map { items[$0] }
+    }
+
+    private func ensureIDIndex() -> [String: Int] {
+        if let indexByID { return indexByID }
+        var map: [String: Int] = [:]
+        map.reserveCapacity(items.count)
+        for (index, item) in items.enumerated() {
+            let key = item.id.uuidString
+            if map[key] == nil { map[key] = index }
+        }
+        indexByID = map
+        return map
+    }
+
+    private func ensureURLIndex() -> [StreamingService: [URL: Int]] {
+        if let indexByURL { return indexByURL }
+        var map: [StreamingService: [URL: Int]] = [:]
+        for (index, item) in items.enumerated() {
+            let key = PlaybackHistory.normalizedURL(item.url, service: item.service)
+            if map[item.service]?[key] == nil {
+                map[item.service, default: [:]][key] = index
+            }
+        }
+        indexByURL = map
+        return map
     }
 
     /// Adds a page unless its URL is already saved. Returns `false` for duplicates.
@@ -296,7 +336,9 @@ extension FavoritesStore: SyncSource {
     var syncType: String { "WatchlistItem" }
     var syncIDs: [String] { items.map(\.id.uuidString) }
     func syncPayload(for id: String) -> (data: Data, modified: Date)? {
-        guard let item = items.first(where: { $0.id.uuidString == id }), let data = try? Self.encoder.encode(item) else { return nil }
+        guard let index = ensureIDIndex()[id] else { return nil }
+        let item = items[index]
+        guard let data = try? Self.encoder.encode(item) else { return nil }
         return (data, item.lastModified)
     }
     func applySyncPage(_ changes: [LibrarySyncChange]) -> Bool {

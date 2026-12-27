@@ -563,7 +563,7 @@ func (s *Store) createParty(ctx context.Context, subject string, a partyArgs) (a
 		p.Code = string(code[:])
 		unlock := s.lockParty(p.Code)
 		created := false
-		err := s.transaction(ctx, func(tx *sql.Tx) error {
+		err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 			data, err := json.Marshal(p)
 			if err != nil {
 				return err
@@ -616,11 +616,19 @@ func joinedParty(p Party, peerID string) any {
 }
 
 type partyLock struct {
-	mu    sync.Mutex
+	mu    sync.RWMutex
 	users int
 }
 
 func (s *Store) lockParty(code string) func() {
+	return s.acquirePartyLock(code, false)
+}
+
+func (s *Store) lockPartyRead(code string) func() {
+	return s.acquirePartyLock(code, true)
+}
+
+func (s *Store) acquirePartyLock(code string, shared bool) func() {
 	s.partyLocksMu.Lock()
 	lock := s.partyLocks[code]
 	if lock == nil {
@@ -630,9 +638,17 @@ func (s *Store) lockParty(code string) func() {
 	lock.users++
 	s.partyLocksMu.Unlock()
 
-	lock.mu.Lock()
+	if shared {
+		lock.mu.RLock()
+	} else {
+		lock.mu.Lock()
+	}
 	return func() {
-		lock.mu.Unlock()
+		if shared {
+			lock.mu.RUnlock()
+		} else {
+			lock.mu.Unlock()
+		}
 		s.partyLocksMu.Lock()
 		lock.users--
 		if lock.users == 0 {
@@ -663,7 +679,7 @@ func (s *Store) partyCall(ctx context.Context, subject, fn string, raw json.RawM
 	case "myRooms":
 		return s.myRooms(ctx, subject)
 	case "preview", "state", "messages":
-		unlock := s.lockParty(a.Code)
+		unlock := s.lockPartyRead(a.Code)
 		defer unlock()
 		return s.partyRead(ctx, subject, name, a)
 	case "signals", "sendSignal", "ackSignals":
@@ -704,6 +720,177 @@ const (
 	errPartyInactive   = InputError("This watch party is no longer active.")
 	errPartyMembership = InputError("You are not a member of this watch party.")
 )
+
+type WatchPartySubArgs struct {
+	Code         string
+	PeerID       string
+	ExcludeQueue bool
+}
+
+// ParseWatchPartySubArgs validates subscription arguments for broadcastable Watch Party read queries.
+func ParseWatchPartySubArgs(fn string, raw json.RawMessage) (WatchPartySubArgs, bool, error) {
+	if !strings.HasPrefix(fn, "watchParty:") {
+		return WatchPartySubArgs{}, false, nil
+	}
+	name := strings.TrimPrefix(fn, "watchParty:")
+	if name != "preview" && name != "state" && name != "messages" {
+		return WatchPartySubArgs{}, false, nil
+	}
+	op := partyOperations[name]
+	var a partyArgs
+	if err := decodeParty(op, raw, &a); err != nil {
+		return WatchPartySubArgs{}, true, err
+	}
+	return WatchPartySubArgs{
+		Code:         normalizeCode(a.Code),
+		PeerID:       a.PeerID,
+		ExcludeQueue: a.ExcludeQueue != nil && *a.ExcludeQueue,
+	}, true, nil
+}
+
+type WatchPartySnapshot struct {
+	Found       bool
+	MemberOwner map[string]string
+	Comparison  []byte
+	Payload     []byte
+}
+
+func (snap *WatchPartySnapshot) ForSubscriber(fn, subject, peerID string) ([]byte, []byte, error) {
+	switch fn {
+	case "watchParty:preview":
+		if !snap.Found {
+			return []byte("null"), []byte("null"), nil
+		}
+		return snap.Comparison, snap.Payload, nil
+	case "watchParty:state":
+		if !snap.Found {
+			return []byte("null"), []byte("null"), nil
+		}
+		if err := validatePeer(peerID); err != nil {
+			return nil, nil, err
+		}
+		if snap.MemberOwner[peerID] != subject {
+			return []byte("null"), []byte("null"), nil
+		}
+		return snap.Comparison, snap.Payload, nil
+	case "watchParty:messages":
+		if !snap.Found {
+			return nil, nil, errPartyMissing
+		}
+		if err := validatePeer(peerID); err != nil {
+			return nil, nil, err
+		}
+		if snap.MemberOwner[peerID] != subject {
+			return nil, nil, errPartyMembership
+		}
+		return snap.Comparison, snap.Payload, nil
+	default:
+		return nil, nil, InputError("Unknown function.")
+	}
+}
+
+// WatchPartyBroadcast reads and marshals a Watch Party room snapshot once so all subscribers woken by a broadcast
+// can share the query and JSON encoding while still enforcing per-subscriber membership.
+func (s *Store) WatchPartyBroadcast(ctx context.Context, fn, code string, excludeQueue bool) (*WatchPartySnapshot, error) {
+	name := strings.TrimPrefix(fn, "watchParty:")
+	unlock := s.lockPartyRead(code)
+	defer unlock()
+
+	p, err := lookupParty(ctx, s.DB, code)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &WatchPartySnapshot{Found: false}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	switch name {
+	case "preview":
+		var n, qn int
+		if err := s.DB.QueryRowContext(ctx, "SELECT count(*) FROM watch_party_members WHERE party_id=?", p.ID).Scan(&n); err != nil {
+			return nil, err
+		}
+		if err := s.DB.QueryRowContext(ctx, "SELECT count(*) FROM watch_party_queue WHERE party_id=?", p.ID).Scan(&qn); err != nil {
+			return nil, err
+		}
+		result := map[string]any{"code": p.Code, "name": p.Name, "title": p.Title, "hostName": p.HostName, "memberCount": n, "queueCount": qn, "status": p.Status}
+		if p.Service != nil {
+			result["service"] = *p.Service
+		}
+		if p.PosterURL != nil {
+			result["posterUrl"] = *p.PosterURL
+		}
+		encoded, err := json.Marshal(result)
+		if err != nil {
+			return nil, err
+		}
+		return &WatchPartySnapshot{Found: true, Comparison: encoded, Payload: encoded}, nil
+
+	case "state":
+		members, err := collect(ctx, s.DB, document[Member], "SELECT data FROM watch_party_members WHERE party_id=? ORDER BY rowid", p.ID)
+		if err != nil {
+			return nil, err
+		}
+		owners := make(map[string]string, len(members))
+		for _, m := range members {
+			owners[m.PeerID] = m.Subject
+		}
+		state := map[string]any{"party": p, "members": members}
+		if !excludeQueue {
+			var queue []QueueItem
+			if p.WatchlistID != nil && *p.WatchlistID != "" {
+				queue, err = loadWatchlistToWatchAsQueueTx(ctx, s.DB, *p.WatchlistID)
+			} else {
+				queue, err = loadQueue(ctx, s.DB, p.ID)
+			}
+			if err != nil {
+				return nil, err
+			}
+			state["queue"] = queue
+		}
+		comparison, err := json.Marshal(state)
+		if err != nil {
+			return nil, err
+		}
+		return &WatchPartySnapshot{Found: true, MemberOwner: owners, Comparison: comparison}, nil
+
+	case "messages":
+		members, err := collect(ctx, s.DB, func(row scanner) (struct{ peerID, subject string }, error) {
+			var peerID, subject string
+			err := row.Scan(&peerID, &subject)
+			return struct{ peerID, subject string }{peerID, subject}, err
+		}, "SELECT peer_id, json_extract(data,'$.subject') FROM watch_party_members WHERE party_id=?", p.ID)
+		if err != nil {
+			return nil, err
+		}
+		owners := make(map[string]string, len(members))
+		for _, m := range members {
+			owners[m.peerID] = m.subject
+		}
+		messages, err := collect(ctx, s.DB, document[Message], `WITH history AS (
+		 SELECT rowid,created_at,data FROM watch_party_messages
+		 WHERE party_id=? AND json_extract(data,'$.kind') IN ('chat','system')
+		 ORDER BY created_at DESC,rowid DESC LIMIT 100
+		), reactions AS (
+		 SELECT rowid,created_at,data FROM watch_party_messages
+		 WHERE party_id=? AND json_extract(data,'$.kind')='reaction'
+		 ORDER BY created_at DESC,rowid DESC LIMIT 30
+		)
+		SELECT data FROM (SELECT * FROM history UNION ALL SELECT * FROM reactions)
+		ORDER BY created_at,rowid`, p.ID, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		encoded, err := json.Marshal(messages)
+		if err != nil {
+			return nil, err
+		}
+		return &WatchPartySnapshot{Found: true, MemberOwner: owners, Comparison: encoded, Payload: encoded}, nil
+
+	default:
+		return nil, InputError("Unknown function.")
+	}
+}
 
 func (s *Store) partyRead(ctx context.Context, subject, name string, a partyArgs) (any, error) {
 	p, err := lookupParty(ctx, s.DB, a.Code)
@@ -1039,7 +1226,7 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 			s.publishWatchlistList(notifyWatchlistSubjects)
 		}
 	}()
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		receivedAt = time.Now()
 		now := receivedAt.UnixMilli()
 		var err error
@@ -1823,7 +2010,7 @@ func (s *Store) pruneParty(ctx context.Context, code string, now, memberCutoff, 
 			s.publishWatchlistList(notifyWatchlistSubjects)
 		}
 	}()
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		var err error
 		p, err = lookupParty(ctx, tx, code)
 		if errors.Is(err, sql.ErrNoRows) {
