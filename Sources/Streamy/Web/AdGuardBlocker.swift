@@ -45,8 +45,6 @@ final class AdGuardBlocker {
         let size: Int64
         let mtimeSec: Int
         let mtimeNsec: Int
-        let ctimeSec: Int
-        let ctimeNsec: Int
 
         nonisolated static func capture(at url: URL) -> BundleFingerprint? {
             var st = stat()
@@ -56,9 +54,7 @@ final class AdGuardBlocker {
                 ino: st.st_ino,
                 size: st.st_size,
                 mtimeSec: st.st_mtimespec.tv_sec,
-                mtimeNsec: st.st_mtimespec.tv_nsec,
-                ctimeSec: st.st_ctimespec.tv_sec,
-                ctimeNsec: st.st_ctimespec.tv_nsec
+                mtimeNsec: st.st_mtimespec.tv_nsec
             )
         }
     }
@@ -117,6 +113,7 @@ final class AdGuardBlocker {
     @ObservationIgnored private var compiledRuleList: WKContentRuleList?
     @ObservationIgnored private var compileTask: Task<WKContentRuleList?, Never>?
     @ObservationIgnored private var updateTask: Task<Void, Never>?
+    @ObservationIgnored private var rulesGeneration = 0
 
     private init() {
         let defaults = UserDefaults.standard
@@ -249,42 +246,56 @@ final class AdGuardBlocker {
                     return
                 }
 
-                try Self.saveCachedBundleData(data)
-                if let bundleURL = Self.cachedBundleFileURL, let fp = BundleFingerprint.capture(at: bundleURL) {
+                if let fp = try Self.saveCachedBundleData(data) {
                     Self.saveCachedScripts(parsed.scripts, for: fp)
                 } else {
                     Self.removeCachedScripts()
                 }
                 let responseETag = parsed.scripts.etag ?? http.value(forHTTPHeaderField: "ETag")
 
-                do {
-                    if let list = try await WKContentRuleListStore.default().compileContentRuleList(
-                        forIdentifier: Self.ruleListIdentifier,
-                        encodedContentRuleList: parsed.rulesJSON
-                    ) {
-                        self.cachedScripts = parsed.scripts
-                        self.compiledRuleList = list
-                        self.ruleCount = parsed.scripts.ruleCount
-                        self.lastUpdated = Date()
-                        UserDefaults.standard.set(self.lastUpdated, forKey: Self.lastUpdatedKey)
-                        UserDefaults.standard.set(parsed.scripts.ruleCount, forKey: Self.ruleCountKey)
-                        if let responseETag {
-                            UserDefaults.standard.set(responseETag, forKey: Self.bundleETagKey)
-                        }
-                        NotificationCenter.default.post(name: Self.changed, object: nil)
-                    }
-                } catch {
-                    self.lastError = error.localizedDescription
-                    // Fall back to curated bundled rules so ad blocking never silently drops to 0 rules.
-                    if let bundled = Self.loadBundledRulesJSON(),
-                       let fallbackList = try? await WKContentRuleListStore.default().compileContentRuleList(
-                        forIdentifier: Self.ruleListIdentifier,
-                        encodedContentRuleList: bundled
-                       ) {
-                        self.compiledRuleList = fallbackList
-                        NotificationCenter.default.post(name: Self.changed, object: nil)
-                    }
+                // Invalidate any older warm-up compile and wait for it to finish before compiling the refreshed bundle.
+                self.rulesGeneration += 1
+                let previousCompile = self.compileTask
+                if let previousCompile {
+                    _ = await previousCompile.value
                 }
+
+                let compileB = Task<WKContentRuleList?, Never> { @MainActor in
+                    do {
+                        if let list = try await WKContentRuleListStore.default().compileContentRuleList(
+                            forIdentifier: Self.ruleListIdentifier,
+                            encodedContentRuleList: parsed.rulesJSON
+                        ) {
+                            self.cachedScripts = parsed.scripts
+                            self.compiledRuleList = list
+                            self.ruleCount = parsed.scripts.ruleCount
+                            self.lastUpdated = Date()
+                            UserDefaults.standard.set(self.lastUpdated, forKey: Self.lastUpdatedKey)
+                            UserDefaults.standard.set(parsed.scripts.ruleCount, forKey: Self.ruleCountKey)
+                            if let responseETag {
+                                UserDefaults.standard.set(responseETag, forKey: Self.bundleETagKey)
+                            }
+                            NotificationCenter.default.post(name: Self.changed, object: nil)
+                            return list
+                        }
+                    } catch {
+                        self.lastError = error.localizedDescription
+                        // Fall back to curated bundled rules so ad blocking never silently drops to 0 rules.
+                        if let bundled = Self.loadBundledRulesJSON(),
+                           let fallbackList = try? await WKContentRuleListStore.default().compileContentRuleList(
+                            forIdentifier: Self.ruleListIdentifier,
+                            encodedContentRuleList: bundled
+                           ) {
+                            self.compiledRuleList = fallbackList
+                            NotificationCenter.default.post(name: Self.changed, object: nil)
+                            return fallbackList
+                        }
+                    }
+                    self.compileTask = nil
+                    return nil
+                }
+                self.compileTask = compileB
+                _ = await compileB.value
             } catch {
                 self.lastError = error.localizedDescription
             }
@@ -297,11 +308,15 @@ final class AdGuardBlocker {
 
     private func ensureRuleList() -> Task<WKContentRuleList?, Never> {
         if let existing = compileTask { return existing }
+        let generation = rulesGeneration
         let task = Task<WKContentRuleList?, Never> { @MainActor in
+            if let existing = self.compiledRuleList { return existing }
             if let existing = try? await WKContentRuleListStore.default().contentRuleList(forIdentifier: Self.ruleListIdentifier) {
+                guard self.rulesGeneration == generation else { return self.compiledRuleList }
                 self.compiledRuleList = existing
                 return existing
             }
+            guard self.rulesGeneration == generation else { return self.compiledRuleList }
             let cachedURL = Self.cachedBundleFileURL
             let cachedResult: (parsed: ParsedBundle, fingerprint: BundleFingerprint?)? = await Task.detached(priority: .userInitiated) {
                 guard let cachedURL else { return nil }
@@ -311,6 +326,7 @@ final class AdGuardBlocker {
                 let stableFP = (fpBefore != nil && fpBefore == fpAfter) ? fpBefore : nil
                 return (parsed, stableFP)
             }.value
+            guard self.rulesGeneration == generation else { return self.compiledRuleList }
             if let cachedResult, self.cachedScripts == nil {
                 self.cachedScripts = cachedResult.parsed.scripts
                 if let fp = cachedResult.fingerprint {
@@ -318,12 +334,16 @@ final class AdGuardBlocker {
                 }
             }
             let json = cachedResult?.parsed.rulesJSON ?? Self.loadBundledRulesJSON()
-            guard let json else { self.compileTask = nil; return nil }
+            guard let json else {
+                if self.rulesGeneration == generation { self.compileTask = nil }
+                return self.compiledRuleList
+            }
             do {
                 if let list = try await WKContentRuleListStore.default().compileContentRuleList(
                     forIdentifier: Self.ruleListIdentifier,
                     encodedContentRuleList: json
                 ) {
+                    guard self.rulesGeneration == generation else { return self.compiledRuleList }
                     self.compiledRuleList = list
                     if self.ruleCount == 0,
                        let data = json.data(using: .utf8),
@@ -334,19 +354,21 @@ final class AdGuardBlocker {
                     return list
                 }
             } catch {
+                guard self.rulesGeneration == generation else { return self.compiledRuleList }
                 self.lastError = error.localizedDescription
                 if let bundled = Self.loadBundledRulesJSON(), bundled != json,
                    let fallbackList = try? await WKContentRuleListStore.default().compileContentRuleList(
                     forIdentifier: Self.ruleListIdentifier,
                     encodedContentRuleList: bundled
                    ) {
+                    guard self.rulesGeneration == generation else { return self.compiledRuleList }
                     self.compiledRuleList = fallbackList
                     return fallbackList
                 }
             }
             // Let the next player try again instead of remembering the failure until relaunch.
-            self.compileTask = nil
-            return nil
+            if self.rulesGeneration == generation { self.compileTask = nil }
+            return self.compiledRuleList
         }
         compileTask = task
         return task
@@ -406,10 +428,20 @@ final class AdGuardBlocker {
         return stored.scripts
     }
 
-    private static func saveCachedBundleData(_ data: Data) throws {
-        guard let url = cachedBundleFileURL else { return }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
+    @discardableResult
+    private static func saveCachedBundleData(_ data: Data) throws -> BundleFingerprint? {
+        guard let url = cachedBundleFileURL else { return nil }
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tempURL = dir.appendingPathComponent(".adguard-bundle-\(UUID().uuidString).tmp")
+        try data.write(to: tempURL)
+        let fp = BundleFingerprint.capture(at: tempURL)
+        guard Darwin.rename(tempURL.path, url.path) == 0 else {
+            let err = POSIXErrorCode(rawValue: errno) ?? .EIO
+            try? FileManager.default.removeItem(at: tempURL)
+            throw POSIXError(err)
+        }
+        return fp
     }
 
     private static func saveCachedScripts(_ scripts: CachedScripts, for bundle: BundleFingerprint) {
