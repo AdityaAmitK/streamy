@@ -142,7 +142,7 @@ func (s *Store) migrateSavedRoomsToWatchlists(ctx context.Context) error {
 		if err := json.Unmarshal(r.raw, &p); err != nil {
 			continue
 		}
-		err := s.transaction(ctx, func(tx *sql.Tx) error {
+		err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 			// Skip if already migrated concurrently.
 			var existing sql.NullString
 			if err := tx.QueryRowContext(ctx, "SELECT watchlist_id FROM watch_parties WHERE id=?", r.partyID).Scan(&existing); err != nil {
@@ -797,7 +797,7 @@ func (s *Store) createWatchlist(ctx context.Context, subject, rawName string) (a
 	now := nowMS()
 	id := newID()
 	var code string
-	err = s.transaction(ctx, func(tx *sql.Tx) error {
+	err = s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		created := false
 		for range 32 {
 			code = randomShareCode()
@@ -845,7 +845,7 @@ func (s *Store) joinWatchlistByCode(ctx context.Context, subject, code string) (
 	now := nowMS()
 	var notifySubjects []string
 	var joined bool
-	err = s.transaction(ctx, func(tx *sql.Tx) error {
+	err = s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		var existingRole string
 		err := tx.QueryRowContext(ctx, "SELECT role FROM watchlist_members WHERE watchlist_id=? AND subject=?", watchlistID, subject).Scan(&existingRole)
 		if err == nil {
@@ -900,7 +900,7 @@ func (s *Store) renameWatchlist(ctx context.Context, subject, watchlistID, rawNa
 	now := nowMS()
 	var notifySubjects []string
 	var linkedPartyCode string
-	err = s.transaction(ctx, func(tx *sql.Tx) error {
+	err = s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		if _, err := requireWatchlistMember(ctx, tx, watchlistID, subject); err != nil {
 			return err
 		}
@@ -982,7 +982,7 @@ func (s *Store) addWatchlistItem(
 	var duplicateItem *WatchlistItem
 	var notifySubjects []string
 
-	err = s.transaction(ctx, func(tx *sql.Tx) error {
+	err = s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		if _, err := requireWatchlistMember(ctx, tx, watchlistID, subject); err != nil {
 			return err
 		}
@@ -1093,7 +1093,7 @@ func (s *Store) updateWatchlistItem(ctx context.Context, subject, watchlistID, i
 	var updated WatchlistItem
 	var notifySubjects []string
 
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		if _, err := requireWatchlistMember(ctx, tx, watchlistID, subject); err != nil {
 			return err
 		}
@@ -1186,7 +1186,7 @@ func (s *Store) moveWatchlistItem(ctx context.Context, subject, watchlistID, ite
 
 	now := nowMS()
 	var newPos float64
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		if _, err := requireWatchlistMember(ctx, tx, watchlistID, subject); err != nil {
 			return err
 		}
@@ -1340,7 +1340,7 @@ func (s *Store) removeWatchlistItem(ctx context.Context, subject, watchlistID, i
 	now := nowMS()
 	var notifySubjects []string
 	var removed bool
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		if _, err := requireWatchlistMember(ctx, tx, watchlistID, subject); err != nil {
 			return err
 		}
@@ -1399,7 +1399,7 @@ func (s *Store) rotateWatchlistInvite(ctx context.Context, subject, watchlistID 
 	now := nowMS()
 	var newCode string
 	var notifySubjects []string
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		role, err := requireWatchlistMember(ctx, tx, watchlistID, subject)
 		if err != nil {
 			return err
@@ -1440,7 +1440,7 @@ func (s *Store) leaveWatchlist(ctx context.Context, subject, watchlistID string)
 
 	now := nowMS()
 	var notifySubjects []string
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		role, err := requireWatchlistMember(ctx, tx, watchlistID, subject)
 		if err != nil {
 			return err
@@ -1485,7 +1485,7 @@ func (s *Store) deleteWatchlist(ctx context.Context, subject, watchlistID string
 	now := nowMS()
 	var notifySubjects []string
 	var linkedPartyCode string
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		role, err := requireWatchlistMember(ctx, tx, watchlistID, subject)
 		if err != nil {
 			return err
@@ -1532,7 +1532,7 @@ func (s *Store) startWatchlistLive(ctx context.Context, subject, watchlistID, pe
 	var listName string
 	var initialItem *WatchlistItem
 
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		if _, err := requireWatchlistMember(ctx, tx, watchlistID, subject); err != nil {
 			return err
 		}
