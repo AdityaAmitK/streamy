@@ -763,13 +763,22 @@ func (snap *WatchPartySnapshot) ForSubscriber(fn, subject, peerID string) ([]byt
 		}
 		return snap.Comparison, snap.Payload, nil
 	case "watchParty:state":
-		if !snap.Found || snap.MemberOwner[peerID] != subject {
+		if !snap.Found {
+			return []byte("null"), []byte("null"), nil
+		}
+		if err := validatePeer(peerID); err != nil {
+			return nil, nil, err
+		}
+		if snap.MemberOwner[peerID] != subject {
 			return []byte("null"), []byte("null"), nil
 		}
 		return snap.Comparison, snap.Payload, nil
 	case "watchParty:messages":
 		if !snap.Found {
 			return nil, nil, errPartyMissing
+		}
+		if err := validatePeer(peerID); err != nil {
+			return nil, nil, err
 		}
 		if snap.MemberOwner[peerID] != subject {
 			return nil, nil, errPartyMembership

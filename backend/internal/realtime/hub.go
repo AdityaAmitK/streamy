@@ -137,6 +137,10 @@ func (h *Hub) sharedPartySnapshot(ctx context.Context, topic string, gen uint64,
 	}
 	key := broadcastKey{topic: topic, excludeQueue: excludeQueue}
 	h.mu.Lock()
+	if len(h.watchers[topic]) == 0 {
+		h.mu.Unlock()
+		return h.store.WatchPartyBroadcast(ctx, fn, code, excludeQueue)
+	}
 	currentGen := h.topicGen[topic]
 	if currentGen == 0 {
 		currentGen = gen
@@ -151,13 +155,11 @@ func (h *Hub) sharedPartySnapshot(ctx context.Context, topic string, gen uint64,
 		entry.snap, entry.err = h.store.WatchPartyBroadcast(loadCtx, fn, code, excludeQueue)
 		cancel()
 		endEpoch, endStable := h.store.PartyReadEpoch()
-		if entry.err != nil || !endStable || endEpoch != epoch {
-			h.mu.Lock()
-			if h.broadcasts[key] == entry {
-				delete(h.broadcasts, key)
-			}
-			h.mu.Unlock()
+		h.mu.Lock()
+		if h.broadcasts[key] == entry && (entry.err != nil || !endStable || endEpoch != epoch || len(h.watchers[topic]) == 0) {
+			delete(h.broadcasts, key)
 		}
+		h.mu.Unlock()
 		close(entry.done)
 		return entry.snap, entry.err
 	}
