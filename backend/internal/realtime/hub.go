@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -38,10 +39,11 @@ type broadcastKey struct {
 }
 
 type broadcastEntry struct {
-	gen  uint64
-	done chan struct{}
-	snap *store.WatchPartySnapshot
-	err  error
+	gen   uint64
+	epoch uint64
+	done  chan struct{}
+	snap  *store.WatchPartySnapshot
+	err   error
 }
 
 type subscriptionWake struct {
@@ -129,6 +131,10 @@ func (h *Hub) drain(c *subscriptionWake) map[string]uint64 {
 }
 
 func (h *Hub) sharedPartySnapshot(ctx context.Context, topic string, gen uint64, fn, code string, excludeQueue bool) (*store.WatchPartySnapshot, error) {
+	epoch, stable := h.store.PartyReadEpoch()
+	if !stable {
+		return h.store.WatchPartyBroadcast(ctx, fn, code, excludeQueue)
+	}
 	key := broadcastKey{topic: topic, excludeQueue: excludeQueue}
 	h.mu.Lock()
 	currentGen := h.topicGen[topic]
@@ -136,15 +142,16 @@ func (h *Hub) sharedPartySnapshot(ctx context.Context, topic string, gen uint64,
 		currentGen = gen
 	}
 	entry := h.broadcasts[key]
-	if entry == nil || entry.gen != currentGen {
-		entry = &broadcastEntry{gen: currentGen, done: make(chan struct{})}
+	if entry == nil || entry.gen != currentGen || entry.epoch != epoch {
+		entry = &broadcastEntry{gen: currentGen, epoch: epoch, done: make(chan struct{})}
 		h.broadcasts[key] = entry
 		h.mu.Unlock()
 
 		loadCtx, cancel := context.WithTimeout(h.ctx, 10*time.Second)
 		entry.snap, entry.err = h.store.WatchPartyBroadcast(loadCtx, fn, code, excludeQueue)
 		cancel()
-		if entry.err != nil {
+		endEpoch, endStable := h.store.PartyReadEpoch()
+		if entry.err != nil || !endStable || endEpoch != epoch {
 			h.mu.Lock()
 			if h.broadcasts[key] == entry {
 				delete(h.broadcasts, key)
@@ -158,6 +165,12 @@ func (h *Hub) sharedPartySnapshot(ctx context.Context, topic string, gen uint64,
 
 	select {
 	case <-entry.done:
+		// If a write started or committed while waiting on an in-flight snapshot, take a fresh read so
+		// this subscriber never receives a state older than a fresh read at delivery time.
+		afterEpoch, afterStable := h.store.PartyReadEpoch()
+		if !afterStable || afterEpoch != epoch {
+			return h.store.WatchPartyBroadcast(ctx, fn, code, excludeQueue)
+		}
 		return entry.snap, entry.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -175,6 +188,22 @@ func marshalUpdateFrame(id string, payload []byte) ([]byte, error) {
 	buf = append(buf, `,"value":`...)
 	buf = append(buf, payload...)
 	buf = append(buf, '}')
+	return buf, nil
+}
+
+func marshalStateUpdateFrame(id string, comparison []byte, serverNow int64) ([]byte, error) {
+	idJSON, err := json.Marshal(id)
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 0, 48+len(idJSON)+len(comparison))
+	buf = append(buf, `{"type":"update","id":`...)
+	buf = append(buf, idJSON...)
+	buf = append(buf, `,"value":`...)
+	buf = append(buf, comparison[:len(comparison)-1]...)
+	buf = append(buf, `,"serverNow":`...)
+	buf = strconv.AppendInt(buf, serverNow, 10)
+	buf = append(buf, `}}`...)
 	return buf, nil
 }
 
@@ -384,7 +413,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if bytes.Equal(last, comparison) {
 					return true
 				}
-				data, err := marshalUpdateFrame(sub.id, payload)
+				var data []byte
+				if sub.fn == "watchParty:state" && len(payload) == 0 && len(comparison) > 0 && comparison[0] == '{' {
+					data, err = marshalStateUpdateFrame(sub.id, comparison, time.Now().UnixMilli())
+				} else {
+					data, err = marshalUpdateFrame(sub.id, payload)
+				}
 				if err != nil {
 					return false
 				}

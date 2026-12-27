@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -28,6 +29,10 @@ type Store struct {
 
 	partyLocksMu sync.Mutex
 	partyLocks   map[string]*partyLock
+
+	// Monotonic commit barrier for tables read by WatchPartyBroadcast (watch_parties*, watchlists*).
+	partyWriteEpoch      atomic.Uint64
+	partyWritersInFlight atomic.Int64
 
 	// Protect the signaling room registry. Each room locks its own queues.
 	signalMu     sync.RWMutex
@@ -393,6 +398,36 @@ func (s *Store) transaction(ctx context.Context, run func(*sql.Tx) error) error 
 		return err
 	}
 	return tx.Commit()
+}
+
+// PartyReadEpoch returns the current write epoch for Watch Party and Watchlist tables and whether no commit
+// is currently in progress. Cached broadcast snapshots are only reused when stable is true and epochs match.
+func (s *Store) PartyReadEpoch() (uint64, bool) {
+	e1 := s.partyWriteEpoch.Load()
+	if s.partyWritersInFlight.Load() != 0 {
+		return 0, false
+	}
+	e2 := s.partyWriteEpoch.Load()
+	return e2, e1 == e2
+}
+
+// partyTransaction runs a write transaction that may affect Watch Party or linked Watchlist reads.
+// Bumping the write barrier before and after Commit prevents any reader from reusing a pre-commit snapshot.
+func (s *Store) partyTransaction(ctx context.Context, run func(*sql.Tx) error) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := run(tx); err != nil {
+		return err
+	}
+	s.partyWritersInFlight.Add(1)
+	s.partyWriteEpoch.Add(1)
+	err = tx.Commit()
+	s.partyWriteEpoch.Add(1)
+	s.partyWritersInFlight.Add(-1)
+	return err
 }
 
 func (s *Store) PruneRelay(ctx context.Context) error {

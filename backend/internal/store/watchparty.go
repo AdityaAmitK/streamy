@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -564,7 +563,7 @@ func (s *Store) createParty(ctx context.Context, subject string, a partyArgs) (a
 		p.Code = string(code[:])
 		unlock := s.lockParty(p.Code)
 		created := false
-		err := s.transaction(ctx, func(tx *sql.Tx) error {
+		err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 			data, err := json.Marshal(p)
 			if err != nil {
 				return err
@@ -844,13 +843,7 @@ func (s *Store) WatchPartyBroadcast(ctx context.Context, fn, code string, exclud
 		if err != nil {
 			return nil, err
 		}
-		now := nowMS()
-		payload := make([]byte, 0, len(comparison)+32)
-		payload = append(payload, comparison[:len(comparison)-1]...)
-		payload = append(payload, `,"serverNow":`...)
-		payload = strconv.AppendInt(payload, now, 10)
-		payload = append(payload, '}')
-		return &WatchPartySnapshot{Found: true, MemberOwner: owners, Comparison: comparison, Payload: payload}, nil
+		return &WatchPartySnapshot{Found: true, MemberOwner: owners, Comparison: comparison}, nil
 
 	case "messages":
 		members, err := collect(ctx, s.DB, func(row scanner) (struct{ peerID, subject string }, error) {
@@ -1224,7 +1217,7 @@ func (s *Store) partyMutation(ctx context.Context, subject, name string, a party
 			s.publishWatchlistList(notifyWatchlistSubjects)
 		}
 	}()
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		receivedAt = time.Now()
 		now := receivedAt.UnixMilli()
 		var err error
@@ -2008,7 +2001,7 @@ func (s *Store) pruneParty(ctx context.Context, code string, now, memberCutoff, 
 			s.publishWatchlistList(notifyWatchlistSubjects)
 		}
 	}()
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err := s.partyTransaction(ctx, func(tx *sql.Tx) error {
 		var err error
 		p, err = lookupParty(ctx, tx, code)
 		if errors.Is(err, sql.ErrNoRows) {
