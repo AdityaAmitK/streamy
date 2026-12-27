@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Observation
 import WebKit
@@ -37,6 +38,35 @@ final class AdGuardBlocker {
     /// Sources with ad rules written for their players. Blocking starts off everywhere else, where the generic
     /// domain rules have no ads to remove and can stop a player that waits on a blocked request.
     static let supportedServices: Set<StreamingService> = [.youtube, .sonyliv, .zee5, .jiohotstar, .fancode]
+
+    private struct BundleFingerprint: Codable, Equatable, Sendable {
+        let dev: Int32
+        let ino: UInt64
+        let size: Int64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let ctimeSec: Int
+        let ctimeNsec: Int
+
+        nonisolated static func capture(at url: URL) -> BundleFingerprint? {
+            var st = stat()
+            guard stat(url.path, &st) == 0 else { return nil }
+            return BundleFingerprint(
+                dev: st.st_dev,
+                ino: st.st_ino,
+                size: st.st_size,
+                mtimeSec: st.st_mtimespec.tv_sec,
+                mtimeNsec: st.st_mtimespec.tv_nsec,
+                ctimeSec: st.st_ctimespec.tv_sec,
+                ctimeNsec: st.st_ctimespec.tv_nsec
+            )
+        }
+    }
+
+    private struct StoredScripts: Codable, Sendable {
+        let bundle: BundleFingerprint
+        let scripts: CachedScripts
+    }
 
     private struct CachedScripts: Codable, Sendable {
         let etag: String?
@@ -112,9 +142,14 @@ final class AdGuardBlocker {
             defaults.set(Self.currentRulesVersion, forKey: Self.rulesVersionKey)
         } else if let scripts = Self.loadCachedScripts() {
             self.cachedScripts = scripts
-        } else if let data = Self.loadCachedBundleData(), let parsed = Self.parseBundle(data: data) {
+        } else if let bundleURL = Self.cachedBundleFileURL,
+                  let fpBefore = BundleFingerprint.capture(at: bundleURL),
+                  let data = try? Data(contentsOf: bundleURL),
+                  let parsed = Self.parseBundle(data: data) {
             self.cachedScripts = parsed.scripts
-            try? Self.saveCachedScripts(parsed.scripts)
+            if BundleFingerprint.capture(at: bundleURL) == fpBefore {
+                Self.saveCachedScripts(parsed.scripts, for: fpBefore)
+            }
         }
     }
 
@@ -215,7 +250,11 @@ final class AdGuardBlocker {
                 }
 
                 try Self.saveCachedBundleData(data)
-                try? Self.saveCachedScripts(parsed.scripts)
+                if let bundleURL = Self.cachedBundleFileURL, let fp = BundleFingerprint.capture(at: bundleURL) {
+                    Self.saveCachedScripts(parsed.scripts, for: fp)
+                } else {
+                    Self.removeCachedScripts()
+                }
                 let responseETag = parsed.scripts.etag ?? http.value(forHTTPHeaderField: "ETag")
 
                 do {
@@ -264,15 +303,21 @@ final class AdGuardBlocker {
                 return existing
             }
             let cachedURL = Self.cachedBundleFileURL
-            let cachedParsed: ParsedBundle? = await Task.detached(priority: .userInitiated) {
-                guard let cachedURL, let data = try? Data(contentsOf: cachedURL) else { return nil }
-                return Self.parseBundle(data: data)
+            let cachedResult: (parsed: ParsedBundle, fingerprint: BundleFingerprint?)? = await Task.detached(priority: .userInitiated) {
+                guard let cachedURL else { return nil }
+                let fpBefore = BundleFingerprint.capture(at: cachedURL)
+                guard let data = try? Data(contentsOf: cachedURL), let parsed = Self.parseBundle(data: data) else { return nil }
+                let fpAfter = BundleFingerprint.capture(at: cachedURL)
+                let stableFP = (fpBefore != nil && fpBefore == fpAfter) ? fpBefore : nil
+                return (parsed, stableFP)
             }.value
-            if let cachedParsed, self.cachedScripts == nil {
-                self.cachedScripts = cachedParsed.scripts
-                try? Self.saveCachedScripts(cachedParsed.scripts)
+            if let cachedResult, self.cachedScripts == nil {
+                self.cachedScripts = cachedResult.parsed.scripts
+                if let fp = cachedResult.fingerprint {
+                    Self.saveCachedScripts(cachedResult.parsed.scripts, for: fp)
+                }
             }
-            let json = cachedParsed?.rulesJSON ?? Self.loadBundledRulesJSON()
+            let json = cachedResult?.parsed.rulesJSON ?? Self.loadBundledRulesJSON()
             guard let json else { self.compileTask = nil; return nil }
             do {
                 if let list = try await WKContentRuleListStore.default().compileContentRuleList(
@@ -349,14 +394,16 @@ final class AdGuardBlocker {
             .appendingPathComponent("adguard-scripts.json")
     }
 
-    private static func loadCachedBundleData() -> Data? {
-        guard let url = cachedBundleFileURL else { return nil }
-        return try? Data(contentsOf: url)
-    }
-
     private static func loadCachedScripts() -> CachedScripts? {
-        guard let url = cachedScriptsFileURL, let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(CachedScripts.self, from: data)
+        guard let bundleURL = cachedBundleFileURL,
+              let currentBundle = BundleFingerprint.capture(at: bundleURL),
+              let scriptsURL = cachedScriptsFileURL,
+              let data = try? Data(contentsOf: scriptsURL),
+              let stored = try? JSONDecoder().decode(StoredScripts.self, from: data),
+              stored.bundle == currentBundle else {
+            return nil
+        }
+        return stored.scripts
     }
 
     private static func saveCachedBundleData(_ data: Data) throws {
@@ -365,11 +412,20 @@ final class AdGuardBlocker {
         try data.write(to: url, options: .atomic)
     }
 
-    private static func saveCachedScripts(_ scripts: CachedScripts) throws {
+    private static func saveCachedScripts(_ scripts: CachedScripts, for bundle: BundleFingerprint) {
         guard let url = cachedScriptsFileURL else { return }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let data = try JSONEncoder().encode(scripts)
-        try data.write(to: url, options: .atomic)
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(StoredScripts(bundle: bundle, scripts: scripts))
+            try data.write(to: url, options: .atomic)
+        } catch {
+            removeCachedScripts()
+        }
+    }
+
+    private static func removeCachedScripts() {
+        guard let url = cachedScriptsFileURL else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 
     private static func loadBundledRulesJSON() -> String? {
