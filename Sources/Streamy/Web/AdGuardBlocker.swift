@@ -193,10 +193,23 @@ final class AdGuardBlocker {
             return nil
         }
 
-        let task = ensureRuleList()
+        let initialTask = ensureRuleList()
         return Task { @MainActor [weak webView] in
-            guard let list = await task.value, let webView, self.isEnabled(for: service) else { return }
-            webView.configuration.userContentController.add(list)
+            var task = initialTask
+            while true {
+                if let list = await task.value {
+                    guard let webView, self.isEnabled(for: service) else { return }
+                    webView.configuration.userContentController.add(self.compiledRuleList ?? list)
+                    return
+                }
+                if let existing = self.compiledRuleList {
+                    guard let webView, self.isEnabled(for: service) else { return }
+                    webView.configuration.userContentController.add(existing)
+                    return
+                }
+                guard let next = self.compileTask, next != task else { return }
+                task = next
+            }
         }
     }
 
@@ -253,14 +266,15 @@ final class AdGuardBlocker {
                 }
                 let responseETag = parsed.scripts.etag ?? http.value(forHTTPHeaderField: "ETag")
 
-                // Invalidate any older warm-up compile and wait for it to finish before compiling the refreshed bundle.
+                // Invalidate any older warm-up compile and chain the refreshed compile after it
+                // so a WebView awaiting `compileTask` never sees a gap without rules.
                 self.rulesGeneration += 1
+                let compileGeneration = self.rulesGeneration
                 let previousCompile = self.compileTask
-                if let previousCompile {
-                    _ = await previousCompile.value
-                }
-
                 let compileB = Task<WKContentRuleList?, Never> { @MainActor in
+                    if let previousCompile {
+                        _ = await previousCompile.value
+                    }
                     do {
                         if let list = try await WKContentRuleListStore.default().compileContentRuleList(
                             forIdentifier: Self.ruleListIdentifier,
@@ -291,8 +305,10 @@ final class AdGuardBlocker {
                             return fallbackList
                         }
                     }
-                    self.compileTask = nil
-                    return nil
+                    if self.rulesGeneration == compileGeneration {
+                        self.compileTask = nil
+                    }
+                    return self.compiledRuleList
                 }
                 self.compileTask = compileB
                 _ = await compileB.value
@@ -312,9 +328,10 @@ final class AdGuardBlocker {
         let task = Task<WKContentRuleList?, Never> { @MainActor in
             if let existing = self.compiledRuleList { return existing }
             if let existing = try? await WKContentRuleListStore.default().contentRuleList(forIdentifier: Self.ruleListIdentifier) {
-                guard self.rulesGeneration == generation else { return self.compiledRuleList }
-                self.compiledRuleList = existing
-                return existing
+                if self.rulesGeneration == generation || self.compiledRuleList == nil {
+                    self.compiledRuleList = existing
+                }
+                return self.compiledRuleList ?? existing
             }
             guard self.rulesGeneration == generation else { return self.compiledRuleList }
             let cachedURL = Self.cachedBundleFileURL
@@ -343,15 +360,20 @@ final class AdGuardBlocker {
                     forIdentifier: Self.ruleListIdentifier,
                     encodedContentRuleList: json
                 ) {
-                    guard self.rulesGeneration == generation else { return self.compiledRuleList }
-                    self.compiledRuleList = list
-                    if self.ruleCount == 0,
-                       let data = json.data(using: .utf8),
-                       let arr = try? JSONSerialization.jsonObject(with: data) as? [Any] {
-                        self.ruleCount = arr.count
-                        UserDefaults.standard.set(arr.count, forKey: Self.ruleCountKey)
+                    if self.rulesGeneration == generation {
+                        self.compiledRuleList = list
+                        if self.ruleCount == 0,
+                           let data = json.data(using: .utf8),
+                           let arr = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+                            self.ruleCount = arr.count
+                            UserDefaults.standard.set(arr.count, forKey: Self.ruleCountKey)
+                        }
+                        return list
                     }
-                    return list
+                    if self.compiledRuleList == nil {
+                        self.compiledRuleList = list
+                    }
+                    return self.compiledRuleList ?? list
                 }
             } catch {
                 guard self.rulesGeneration == generation else { return self.compiledRuleList }
@@ -361,9 +383,10 @@ final class AdGuardBlocker {
                     forIdentifier: Self.ruleListIdentifier,
                     encodedContentRuleList: bundled
                    ) {
-                    guard self.rulesGeneration == generation else { return self.compiledRuleList }
-                    self.compiledRuleList = fallbackList
-                    return fallbackList
+                    if self.rulesGeneration == generation || self.compiledRuleList == nil {
+                        self.compiledRuleList = fallbackList
+                    }
+                    return self.compiledRuleList ?? fallbackList
                 }
             }
             // Let the next player try again instead of remembering the failure until relaunch.
@@ -434,13 +457,19 @@ final class AdGuardBlocker {
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let tempURL = dir.appendingPathComponent(".adguard-bundle-\(UUID().uuidString).tmp")
+        var renamed = false
+        defer {
+            if !renamed {
+                try? FileManager.default.removeItem(at: tempURL)
+            }
+        }
         try data.write(to: tempURL)
         let fp = BundleFingerprint.capture(at: tempURL)
         guard Darwin.rename(tempURL.path, url.path) == 0 else {
             let err = POSIXErrorCode(rawValue: errno) ?? .EIO
-            try? FileManager.default.removeItem(at: tempURL)
             throw POSIXError(err)
         }
+        renamed = true
         return fp
     }
 
