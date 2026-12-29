@@ -149,7 +149,6 @@ final class WebViewStore {
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             window.standardWindowButton(button)?.isHidden = true
         }
-        window.ignoresScreenConstraint = true
         if window.isMainWindow { Self.setAppPresentation(fullscreen: true) }
         fitAppWindow(window, to: screen)
     }
@@ -158,7 +157,6 @@ final class WebViewStore {
         guard let window = mainWindow, let original = windowedAppFrame else { return }
         windowedAppFrame = nil
         appWindowTopInset = 0
-        window.ignoresScreenConstraint = false
         if window.isMainWindow { Self.setAppPresentation(fullscreen: false) }
         window.styleMask = original.style
         window.isMovable = original.movable
