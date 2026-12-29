@@ -10,11 +10,6 @@
 # and STREAMY_VPS + STREAMY_VPS_KEY for SSH upload.
 set -euo pipefail
 
-if [[ "${STREAMY_PERSONAL_BUILD:-0}" == "1" ]]; then
-  echo "Personal Streamy builds are local only. Use scripts/build-app.sh." >&2
-  exit 1
-fi
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 

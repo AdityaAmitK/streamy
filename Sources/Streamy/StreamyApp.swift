@@ -1,10 +1,6 @@
 import SwiftUI
 import UserNotifications
 
-enum StreamyBuild {
-    static let isPersonal = Bundle.main.object(forInfoDictionaryKey: "StreamyPersonalBuild") as? Bool == true
-}
-
 @main
 struct StreamyApp: App {
     @NSApplicationDelegateAdaptor(StreamyAppDelegate.self) private var appDelegate
@@ -26,7 +22,6 @@ struct StreamyApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 800)
-        .restorationBehavior(StreamyBuild.isPersonal ? .disabled : .automatic)
         .commands {
             StreamyWindowCommands(workspace: workspace)
             UpdateCommands()
@@ -153,9 +148,7 @@ struct StreamyCommands: Commands {
             Button("Full Screen Video") { store.toggleFullScreen() }
                 .keyboardShortcut("f", modifiers: [.command, .option])
                 .disabled(store.fullscreenTransitioning || !store.navigationController.abilities.hasVideo)
-            Button(store.appWindowFullscreen ? "Exit Full Screen Window" : "Full Screen Window") { store.toggleWindowFullScreen() }
-                .keyboardShortcut(StreamyBuild.isPersonal ? KeyboardShortcut("f", modifiers: [.control, .command]) : nil)
-                .disabled(store.fullscreenTransitioning)
+            Button("Full Screen Window") { store.toggleWindowFullScreen() }.disabled(store.fullscreenTransitioning)
             Toggle("Full Screen Video Around Notch", isOn: Binding(
                 get: { usesEntireDisplay },
                 set: { usesEntireDisplay = $0; store.setUsesEntireDisplay($0) }

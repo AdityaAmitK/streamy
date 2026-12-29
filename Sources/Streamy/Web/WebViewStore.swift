@@ -27,9 +27,6 @@ final class WebViewStore {
     private(set) var companionDetached = false
     @ObservationIgnored private var companionWindow: WatchalongWindowController?
     @ObservationIgnored private(set) weak var mainWindow: NSWindow?
-    private var windowedAppFrame: (frame: NSRect, style: NSWindow.StyleMask, movable: Bool)?
-    var appWindowFullscreen: Bool { windowedAppFrame != nil }
-    private(set) var appWindowTopInset: CGFloat = 0
     private var windowFullscreenTransitioning = false
     var fullscreenTransitioning: Bool {
         windowFullscreenTransitioning || selectedController.fullscreenTransitioning ||
@@ -125,61 +122,8 @@ final class WebViewStore {
         let companion = companionHasFocus
         guard !fullscreenTransitioning, let window = companion ? companionWindow?.window : mainWindow else { return }
         if !companion && miniPlayer { selectedController.showMessage("Exit Mini-player before entering full screen."); return }
-        if !companion && StreamyBuild.isPersonal {
-            if appWindowFullscreen { exitAppWindowFullscreen() }
-            else { enterAppWindowFullscreen(on: window.screen ?? NSScreen.main) }
-            return
-        }
         setFullscreenTransitioning(true, companion: companion)
         window.toggleFullScreen(nil)
-    }
-
-    static func setAppPresentation(fullscreen: Bool) {
-        let options: NSApplication.PresentationOptions = fullscreen ? [.autoHideDock, .autoHideMenuBar] : []
-        if NSApp.presentationOptions != options { NSApp.presentationOptions = options }
-    }
-
-    func enterAppWindowFullscreen(on screen: NSScreen?) {
-        guard let window = mainWindow, let screen, !appWindowFullscreen else { return }
-        windowedAppFrame = (window.frame, window.styleMask, window.isMovable)
-        // Keep the SwiftUI window and its responders while spanning the physical display.
-        window.styleMask.insert(.fullSizeContentView)
-        window.styleMask.remove(.resizable)
-        window.isMovable = false
-        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            window.standardWindowButton(button)?.isHidden = true
-        }
-        if window.isMainWindow { Self.setAppPresentation(fullscreen: true) }
-        fitAppWindow(window, to: screen)
-    }
-
-    private func exitAppWindowFullscreen() {
-        guard let window = mainWindow, let original = windowedAppFrame else { return }
-        windowedAppFrame = nil
-        appWindowTopInset = 0
-        if window.isMainWindow { Self.setAppPresentation(fullscreen: false) }
-        window.styleMask = original.style
-        window.isMovable = original.movable
-        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            window.standardWindowButton(button)?.isHidden = false
-        }
-        let visible = (window.screen ?? NSScreen.main)?.visibleFrame
-        if let visible, !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(original.frame) }) {
-            window.setFrame(visible.insetBy(dx: 40, dy: 40), display: true)
-        } else {
-            window.setFrame(original.frame, display: true)
-        }
-    }
-
-    func refitAppWindowFullscreen() {
-        guard appWindowFullscreen, let window = mainWindow, let screen = window.screen ?? NSScreen.main else { return }
-        fitAppWindow(window, to: screen)
-    }
-
-    private func fitAppWindow(_ window: NSWindow, to screen: NSScreen) {
-        if window.frame != screen.frame { window.setFrame(screen.frame, display: true) }
-        // The window background fills the strip alongside the camera while controls stay below it.
-        appWindowTopInset = max(0, screen.safeAreaInsets.top - (screen.frame.maxY - window.frame.maxY))
     }
 
     func activateMediaControls() {
@@ -552,7 +496,7 @@ final class WebViewStore {
             return
         }
         guard activeVideo?.hasVideo == true else { return }
-        if appWindowFullscreen || selectedController.fullscreenState != .notInFullscreen || selectedController.webView.window?.styleMask.contains(.fullScreen) == true || selectedController.video.inFullscreen {
+        if selectedController.fullscreenState != .notInFullscreen || selectedController.webView.window?.styleMask.contains(.fullScreen) == true || selectedController.video.inFullscreen {
             selectedController.showMessage("Exit full screen before entering Mini-player.")
             return
         }

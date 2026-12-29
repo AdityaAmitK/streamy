@@ -72,32 +72,22 @@ final class StreamyWorkspace {
         store.attachMainWindow(window)
         window.tabbingMode = .disallowed
         window.collectionBehavior.remove([.fullScreenAuxiliary, .fullScreenNone, .fullScreenAllowsTiling])
-        window.collectionBehavior.insert([StreamyBuild.isPersonal ? .fullScreenNone : .fullScreenPrimary, .fullScreenDisallowsTiling])
-        let requested = requestedScreens.removeValue(forKey: id)
-        // Apply after SwiftUI's initial placement, touching only this newly created window.
-        Task { @MainActor [weak window, weak store] in
-            guard let window, let store, self.windowSessions[id]?.store === store,
-                  !store.fullscreenTransitioning, !window.styleMask.contains(.fullScreen) else { return }
-            let screen = requested.flatMap { NSScreen.screens.contains($0) ? $0 : nil }
-            if let screen {
-                let area = screen.visibleFrame
-                let size = NSSize(width: min(window.frame.width, area.width), height: min(window.frame.height, area.height))
-                window.setFrame(NSRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height), display: true)
+        window.collectionBehavior.insert([.fullScreenPrimary, .fullScreenDisallowsTiling])
+        if let requested = requestedScreens.removeValue(forKey: id), NSScreen.screens.contains(requested) {
+            let area = requested.visibleFrame
+            let size = NSSize(width: min(window.frame.width, area.width), height: min(window.frame.height, area.height))
+            let frame = NSRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height)
+            // Apply after SwiftUI's initial placement, touching only this newly created window.
+            Task { @MainActor [weak window, weak store] in
+                guard let window, let store, !store.fullscreenTransitioning,
+                      !window.styleMask.contains(.fullScreen), NSScreen.screens.contains(requested) else { return }
+                window.setFrame(frame, display: true)
             }
-            if StreamyBuild.isPersonal { store.enterAppWindowFullscreen(on: screen ?? window.screen ?? NSScreen.main) }
         }
         if let pending = pendingPlayURL {
             pendingPlayURL = nil
             Task { @MainActor [weak self] in self?.openReceived(pending) }
         }
-    }
-
-    func updateAppPresentation() {
-        guard StreamyBuild.isPersonal else { return }
-        let fullscreen = windowSessions.values.contains { session in
-            session.store.appWindowFullscreen && session.store.mainWindow?.isMainWindow == true
-        }
-        WebViewStore.setAppPresentation(fullscreen: fullscreen)
     }
 
     func session(for id: UUID) -> StreamyWindowSession {
@@ -130,7 +120,6 @@ final class StreamyWorkspace {
         store.closeWindowSession()
         if activeStore === store { activeStore = nil }
         if let id = windowSessions.first(where: { $0.value.store === store })?.key { windowSessions.removeValue(forKey: id) }
-        updateAppPresentation()
         if windowSessions.isEmpty {
             Task { await RemotePlaybackController.shared.clearHostState() }
         }
@@ -162,10 +151,6 @@ struct StreamyWindow: View {
         AccountGate {
             ContentView(store: store, favorites: workspace.favorites, catalog: catalog, restoresSession: restoresSession)
         }
-            .safeAreaPadding(.top, store.appWindowTopInset)
-            .background {
-                if store.appWindowFullscreen { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
-            }
             // Signing out (from Settings) swaps the library for sign-in; stop whatever was playing behind it.
             .onChange(of: StreamyAccount.shared.user == nil) { _, signedOut in if signedOut { store.showHome() } }
             .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
@@ -190,13 +175,6 @@ struct StreamyWindow: View {
             .background(WindowLifecycle(onAttach: { workspace.attach($0, to: store, id: id) }, onActivate: { workspace.activate(store) }, onClose: { workspace.close(store) }, onFullscreenTransition: { store.setFullscreenTransitioning($0) }))
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
                 if let window = notification.object as? NSWindow, store.ownsPresentation(window) { workspace.activate(store) }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeMainNotification)) { notification in
-                workspace.updateAppPresentation()
-                if (notification.object as? NSWindow) === store.mainWindow { store.refitAppWindowFullscreen() }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
-                store.refitAppWindowFullscreen()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in store.flushHistory() }
             .onReceive(NotificationCenter.default.publisher(for: CatalogStore.credentialsChanged)) { _ in catalog.refreshCredentials() }

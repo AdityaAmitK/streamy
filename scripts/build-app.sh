@@ -2,7 +2,6 @@
 # Builds the release binary and assembles build/Streamy.app.
 #
 # Environment:
-#   STREAMY_PERSONAL_BUILD    1 for build/personal/Streamy.app, with full-screen launch and no update feed.
 #   STREAMY_SIGNING_IDENTITY  explicit certificate SHA-1 for the bundle; defaults to ad-hoc.
 #   STREAMY_WITH_PLAYER       1 to bundle Streamy Player (castLabs ECS Chromium, player-host/) at
 #                             Contents/Helpers/Streamy Player.app; off by default (every source uses WebKit).
@@ -25,21 +24,10 @@ BUNDLE_ID="com.aditya.streamy"
 APP_DIR="$ROOT/build/$APP_NAME.app"
 BUILD_NUMBER="${STREAMY_BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
 SHORT_VERSION="$(date +%Y.%-m.%-d)"
-if [[ "${STREAMY_PERSONAL_BUILD:-0}" == "1" ]]; then
-  APP_DIR="$ROOT/build/personal/$APP_NAME.app"
-  DISTRIBUTION_PLIST='
-    <key>StreamyPersonalBuild</key>
-    <true/>'
-else
-  # The private half of the update-signing key is in the login keychain (see scripts/release-mac.sh).
-  DISTRIBUTION_PLIST='
-    <key>SUFeedURL</key>
-    <string>https://streamy.adityakinjawadekar.com/appcast.xml</string>
-    <key>SUPublicEDKey</key>
-    <string>kyd7YeAK3eYxYc3m7fxIoWazclb9R0SM8raCJwBMuqk=</string>
-    <key>SUEnableAutomaticChecks</key>
-    <true/>'
-fi
+# Sparkle update feed on the owner's VPS, and the public half of the update-signing key (private half: login keychain,
+# account "streamy"; see scripts/release-mac.sh).
+UPDATE_FEED="https://streamy.adityakinjawadekar.com/appcast.xml"
+UPDATE_PUBLIC_KEY="kyd7YeAK3eYxYc3m7fxIoWazclb9R0SM8raCJwBMuqk="
 PLAYER_DIR="$ROOT/player-host"
 PLAYER_APP="$PLAYER_DIR/build/app/Streamy Player.app"
 VMP_PYTHON="${STREAMY_VMP_PYTHON:-python3}"
@@ -118,7 +106,12 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <string>$SHORT_VERSION</string>
     <key>CFBundleVersion</key>
     <string>$BUILD_NUMBER</string>
-$DISTRIBUTION_PLIST
+    <key>SUFeedURL</key>
+    <string>$UPDATE_FEED</string>
+    <key>SUPublicEDKey</key>
+    <string>$UPDATE_PUBLIC_KEY</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>CFBundleURLTypes</key>
